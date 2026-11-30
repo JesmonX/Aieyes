@@ -29,7 +29,8 @@ jobs:
           - os: ubuntu-22.04
             features: custom-protocol
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    # Linux packages perform a cold release build after the browser matrix.
+    timeout-minutes: ${{ matrix.os == 'ubuntu-22.04' && 50 || 35 }}
     steps:
       - uses: actions/checkout@v4
         with:
