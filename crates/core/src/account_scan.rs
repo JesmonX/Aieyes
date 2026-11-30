@@ -3889,6 +3889,25 @@ fn reload_verified(
     Ok(c)
 }
 
+#[cfg(unix)]
+pub(crate) fn same_native_login(
+    store: &crate::store::Store,
+    settings: &Settings,
+    source: &Source,
+    row: &NativeConnection,
+) -> bool {
+    let Some(expected) = row.identity_key.as_deref() else {
+        return false;
+    };
+    if source.provider == "antigravity" {
+        return crate::agy_identity::read_key(source, settings).as_deref() == Some(expected);
+    }
+    reload_verified(store, settings, row).is_ok_and(|current| {
+        current.connection.identity_key.as_deref() == Some(expected)
+            && current.connection.status != "stale"
+    })
+}
+
 const KIMI_CN: &str = "https://api.kimi.com/coding/v1";
 const KIMI_GLOBAL: &str = "https://api.kimi.ai/coding/v1";
 /// Kimi Code's region for its OAuth login, resolved like the CLI: the managed

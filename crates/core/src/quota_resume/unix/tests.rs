@@ -1,0 +1,208 @@
+use super::*;
+use std::{
+    cell::Cell,
+    os::unix::net::UnixListener,
+    sync::{Arc, Mutex, mpsc},
+};
+
+const THREAD: &str = "00000000-0000-7000-8000-000000000001";
+const TURN: &str = "00000000-0000-7000-8000-000000000002";
+const NEW: &str = "00000000-0000-7000-8000-000000000003";
+
+struct State {
+    allowed: Value,
+    user: &'static str,
+    latest: &'static str,
+    error: &'static str,
+    queue: Vec<Value>,
+    delivered: Vec<Value>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            allowed: json!(false),
+            user: "original-user",
+            latest: TURN,
+            error: "usageLimitExceeded",
+            queue: vec![],
+            delivered: vec![],
+        }
+    }
+}
+
+fn serve(root: &Path, state: Arc<Mutex<State>>) -> (mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    let path = root.join("app-server-control");
+    std::fs::create_dir_all(&path).unwrap();
+    let listener = UnixListener::bind(path.join("app-server-control.sock")).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let (stop, exit) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        while let Err(mpsc::TryRecvError::Empty) = exit.try_recv() {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .unwrap();
+                    let mut ws = tungstenite::accept(stream).unwrap();
+                    while let Ok(message) = ws.read() {
+                        let tungstenite::Message::Text(text) = message else {
+                            break;
+                        };
+                        let msg: Value = serde_json::from_str(&text).unwrap();
+                        if msg["id"].is_null() {
+                            continue;
+                        }
+                        let mut state = state.lock().unwrap();
+                        let result = match msg["method"].as_str().unwrap() {
+                            "initialize" => json!({}),
+                            "thread/loaded/list" => json!({"data":[THREAD],"nextCursor":null}),
+                            "thread/list" => {
+                                assert_eq!(msg["params"]["currentAccountOnly"], true);
+                                json!({"data":[{"id":THREAD}]})
+                            }
+                            "thread/read" => json!({"thread":{
+                                "id":THREAD, "source":"cli", "status":{"type":"systemError"},
+                                "canAcceptDirectInput":true, "modelProvider":"openai", "ephemeral":false
+                            }}),
+                            "thread/turns/list" => json!({"data":[{
+                                "id":state.latest, "status":"failed", "error":{"codexErrorInfo":state.error}
+                            }]}),
+                            "account/read" => {
+                                json!({"userId":state.user,"account":{"type":"chatgpt"}})
+                            }
+                            "account/rateLimits/read" => {
+                                json!({"accountId":"workspace","ordinaryUsageAllowed":state.allowed})
+                            }
+                            "thread/queue/list" => json!({"data":state.queue,"nextCursor":null}),
+                            "turn/start" => {
+                                state.delivered.push(msg["params"].clone());
+                                // The socket can drop after the server received the turn.
+                                break;
+                            }
+                            other => panic!("unexpected call {other}"),
+                        };
+                        ws.send(tungstenite::Message::text(
+                            json!({"id":msg["id"],"result":result}).to_string(),
+                        ))
+                        .unwrap();
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+    });
+    (stop, worker)
+}
+
+#[test]
+fn only_open_panes_can_prove_the_thread_is_displayed() {
+    let title = format!("{}...", &THREAD[..29]);
+    let rows = parse_panes(&format!(
+        "%0\t/dev/ttys010\t0\tcodex\t{title}\n%1\t/dev/ttys011\t1\tcodex\t{THREAD}\n%2\t/dev/ttys012\t0\tzsh\t{THREAD}\n%3\t/dev/ttys013\t0\tcodex\tConversation {THREAD}"
+    ));
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].shows(THREAD));
+    assert!(!rows[0].shows("00000000-0000-7000-8000-110000000001"));
+}
+
+#[test]
+fn recovery_rechecks_open_pane_account_turn_and_queue_and_claims_one_send() {
+    let temporary = tempfile::tempdir_in("/tmp").unwrap();
+    let home = temporary.path().join("codex");
+    let data = temporary.path().join("data");
+    let state = Arc::new(Mutex::new(State {
+        allowed: json!(true),
+        ..Default::default()
+    }));
+    let (stop, worker) = serve(&home, state.clone());
+    let store = Store::open(&data).unwrap();
+    let settings = Settings {
+        quota_auto_resume: true,
+        sources: vec![Source {
+            id: "codex-fixture".into(),
+            path: home.to_string_lossy().into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    store.save_settings(&settings).unwrap();
+    let open = parse_panes(&format!("%1\t/dev/ttys001\t0\tcodex\t{THREAD}"));
+    let read_panes = || Ok(open.clone());
+    let count = || state.lock().unwrap().delivered.len();
+
+    reconcile(&store, &settings, &read_panes, &Snapshot::default()).unwrap();
+    state.lock().unwrap().allowed = json!(false);
+    state.lock().unwrap().error = "rateLimitExceeded";
+    reconcile(&store, &settings, &read_panes, &Snapshot::default()).unwrap();
+    state.lock().unwrap().allowed = json!(true);
+    state.lock().unwrap().error = "usageLimitExceeded";
+    reconcile(&store, &settings, &read_panes, &Snapshot::default()).unwrap();
+    assert_eq!(count(), 0, "no previously verified exhaustion");
+    state.lock().unwrap().allowed = json!(false);
+    reconcile(&store, &settings, &read_panes, &Snapshot::default()).unwrap();
+
+    state.lock().unwrap().allowed = Value::Null;
+    reconcile(&store, &settings, &read_panes, &Snapshot::default()).unwrap();
+    state.lock().unwrap().allowed = json!(true);
+    state.lock().unwrap().user = "other-user-in-the-same-workspace";
+    reconcile(&store, &settings, &read_panes, &Snapshot::default()).unwrap();
+    state.lock().unwrap().user = "original-user";
+    state.lock().unwrap().latest = NEW;
+    reconcile(&store, &settings, &read_panes, &Snapshot::default()).unwrap();
+    state.lock().unwrap().latest = TURN;
+    state
+        .lock()
+        .unwrap()
+        .queue
+        .push(json!({"id":"pending-user-input"}));
+    reconcile(&store, &settings, &read_panes, &Snapshot::default()).unwrap();
+    state.lock().unwrap().queue.clear();
+
+    let reads = Cell::new(0);
+    reconcile(
+        &store,
+        &settings,
+        &|| {
+            reads.set(reads.get() + 1);
+            Ok(if reads.get() == 1 {
+                open.clone()
+            } else {
+                vec![]
+            })
+        },
+        &Snapshot::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        count(),
+        0,
+        "closed pane must block even when the thread remains loaded"
+    );
+
+    reconcile(&store, &settings, &read_panes, &Snapshot::default()).unwrap();
+    drop(store);
+    reconcile(
+        &Store::open(&data).unwrap(),
+        &settings,
+        &read_panes,
+        &Snapshot::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        count(),
+        1,
+        "an unacknowledged send must not be repeated on restart"
+    );
+    let sent = state.lock().unwrap().delivered[0].clone();
+    assert_eq!(
+        sent,
+        json!({"threadId":THREAD,"input":[{"type":"text","text":"继续","text_elements":[]}]})
+    );
+    stop.send(()).unwrap();
+    worker.join().unwrap();
+}

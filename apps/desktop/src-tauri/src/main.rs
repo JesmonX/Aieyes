@@ -503,6 +503,7 @@ fn main() {
             // concurrent first open fails with "database is locked" and aborts startup.
             Engine::spawn_store_maintenance(&root);
             aieyes_core::pricing::spawn_openrouter_sync(&root);
+            aieyes_core::quota_resume::start(&root);
             updates::setup(app.handle(), &root);
             app.manage(session_sounds::Sounds::default());
             notifications::start(app.handle(), &root);

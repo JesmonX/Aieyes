@@ -358,3 +358,17 @@ SSH 上的 Codex：inspect 时远程脚本返回原始请求（文件修改另�
 - 仍每次查询 `permission` 与 `form` 两个接口，没有改用 `/api/event` 事件流：事件流需要常驻连接、断线重连和与轮询结果对账，收益不足以抵消风险。
 
 终端里的 Codex（codex-cli 0.172.0 的 TUI）由它自己启动的 app-server 托管，同样提供来源目录下的控制接口，因此审批和问题走上面的路径，不需要也不安装 Codex 的 `PermissionRequest` hook。没有控制接口的旧版本保持只读。
+
+## 额度恢复后自动继续会话（Beta）
+
+在「设置 → 常规 → 桌宠与会话」开启「额度恢复后自动继续会话（Beta）」。Aieyes 每 15 秒核对本机仍开着的 CLI 会话。最新一轮因订阅额度用完而中断，且同一登录的原额度窗口确认恢复后，Aieyes 才向原会话发送一次「继续」。购买额外用量、充值、提高钱包余额和网络限流都不会触发。
+
+| Agent | 判断依据 | 投递方式 |
+| --- | --- | --- |
+| Codex | app-server 的 `usageLimitExceeded`，同一 ChatGPT 用户和工作区的 `ordinaryUsageAllowed` 恢复 | app-server 原线程。可通过原终端进程识别会话；tmux 的 `tui.terminal_title = ["session-id"]` 也可用于定位 |
+| Claude Code | `StopFailure` 里的订阅额度错误和同一进程的空闲通知，以及 5 小时、7 天或对应模型额度恢复 | 原终端。由 Aieyes 接管续跑时，在 Claude 的 `/config` 关闭自带的自动继续，退出限额选项菜单后保留原会话 |
+| Antigravity | CLI 最后一条错误步骤里的 `QUOTA_EXHAUSTED`、模型和重置时间，以及对应模型组的实时订阅额度 | 原终端 |
+| Kimi Code | 最后一轮的明确额度错误，模型走 `managed:kimi-code`，且对应的 5 小时、7 天或月额度恢复 | 原终端 |
+| ZCode | 原 CLI 会话最后一个 Coding Plan 请求的额度错误，以及同地区 GLM Coding Plan 模型额度恢复 | 原终端 |
+
+终端投递可用 macOS 原生版的 Ghostty、iTerm2、Terminal（在同一设置区授权终端自动化），或 macOS/Linux 的 tmux。额度来源须已启用查询并对应原会话登录。原会话关闭、已进入后续轮次、正在等审批，或无法核对进程时会跳过。发送前记下本轮投递，无法确认送达时保留记录，防止重复发送。

@@ -78,7 +78,7 @@ impl Client {
                 .retain(|r| r["id"] != value["params"]["requestId"]);
         }
     }
-    fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+    pub(crate) fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         self.sequence += 1;
         let id = format!("aieyes-{}", self.sequence);
         self.send(json!({"id":id,"method":method,"params":params}))?;
@@ -94,6 +94,21 @@ impl Client {
         }
         anyhow::bail!("原会话控制接口响应超时")
     }
+    pub(crate) fn latest_turn(&mut self, thread_id: &str) -> Result<Value> {
+        Ok(self.call(
+            "thread/turns/list",
+            json!({"threadId":thread_id,"limit":1,"sortDirection":"desc","itemsView":"notLoaded"}),
+        )?["data"][0]
+            .clone())
+    }
+
+    pub(crate) fn start_turn(&mut self, thread_id: &str, text: &str) -> Result<Value> {
+        self.call(
+            "turn/start",
+            json!({"threadId":thread_id,"input":[{"type":"text","text":text,"text_elements":[]}]}),
+        )
+    }
+
     pub fn attach(&mut self, target: &Session, only_loaded: bool) -> Result<Value> {
         ensure!(valid_id(&target.session.native_session), "原生会话标识无效");
         self.verify(target)?;
@@ -133,9 +148,9 @@ impl Client {
                 "原会话工作目录已改变或无法核对"
             );
         }
-        let turns = self.call("thread/turns/list",json!({"threadId":target.session.native_session,"limit":1,"sortDirection":"desc","itemsView":"notLoaded"}))?;
+        let turn = self.latest_turn(&target.session.native_session)?;
         ensure!(
-            turns["data"][0]["id"].as_str() == Some(&target.session.turn_id),
+            turn["id"].as_str() == Some(&target.session.turn_id),
             "原会话已进入其他轮次，请发送新指令"
         );
         Ok(thread)
@@ -197,10 +212,26 @@ impl Client {
             Err(error) => return Outcome::blocked(&error.to_string()),
         }
         // The turn response itself is evidence of a started turn; a timeout is not a rejection.
-        match self.call("turn/start",json!({"threadId":target.session.native_session,"input":[{"type":"text","text":text,"text_elements":[]}]})) {
-            Ok(result) if result["turn"]["id"].as_str().is_some_and(|id|!id.is_empty() && id!=target.session.turn_id) && matches!(result["turn"]["status"].as_str(),Some("inProgress"|"completed")) && result["turn"]["error"].is_null() => Outcome::confirmed("原会话已开始执行",json!({"turnId":result["turn"]["id"],"adapter":"codex"})),
+        match self.start_turn(&target.session.native_session, text) {
+            Ok(result)
+                if result["turn"]["id"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty() && id != target.session.turn_id)
+                    && matches!(
+                        result["turn"]["status"].as_str(),
+                        Some("inProgress" | "completed")
+                    )
+                    && result["turn"]["error"].is_null() =>
+            {
+                Outcome::confirmed(
+                    "原会话已开始执行",
+                    json!({"turnId":result["turn"]["id"],"adapter":"codex"}),
+                )
+            }
             Ok(_) => Outcome::uncertain("原会话返回的执行结果不完整，请核对原窗口"),
-            Err(error) if error.to_string()=="原会话控制接口拒绝此请求" => Outcome::blocked("原会话拒绝了指令，请核对原窗口"),
+            Err(error) if error.to_string() == "原会话控制接口拒绝此请求" => {
+                Outcome::blocked("原会话拒绝了指令，请核对原窗口")
+            }
             Err(_) => Outcome::uncertain("指令可能已提交，连接中断；请核对原会话，系统不会重发"),
         }
     }

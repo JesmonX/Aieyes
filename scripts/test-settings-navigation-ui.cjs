@@ -99,6 +99,16 @@ const {fixture}=require('./workspace-ui-fixture.cjs');
       assert.equal(await page.locator('[data-general-section=appearance] #material-main, [data-general-section=appearance] #material-floating').count(), platform === 'windows' ? 2 : 0, 'Windows material controls belong to Appearance');
       await openGeneralPage(page, 'desktop');
       assert.equal(await page.locator('#material-main, #material-floating').count(), 0, 'Pet settings contain no window material controls');
+      const quotaAutoResume = page.locator('[name=quotaAutoResume]');
+      if (platform === 'linux') {
+        assert(!(await quotaAutoResume.isChecked()));
+        await quotaAutoResume.check();
+        await page.waitForFunction(() => state.settings.quotaAutoResume === true);
+        await quotaAutoResume.uncheck();
+        await page.waitForFunction(() => state.settings.quotaAutoResume === false);
+      } else {
+        assert.equal(await quotaAutoResume.count(), 0);
+      }
       await openGeneralPage(page, 'appearance');
       if (platform === 'windows') {
         await page.locator('#material-main').selectOption('acrylic');

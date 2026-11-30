@@ -35,6 +35,7 @@
     entry("精确计数", 'general', 'refresh', ["fork", "history"]),
     entry("全量重扫", 'general', 'refresh', ["rescan", "history", `历史记录`]),
     entry("会话提示音", 'general', 'notifications', ["sound"]),
+    entry("额度恢复后自动继续会话（Beta）", 'general', 'desktop', ["quota", "resume", "codex", "tmux"], ['linux','macos']),
     entry("订阅额度重置提醒", 'general', 'notifications', ["quota", "reset", "notification"]),
     entry("系统通知", 'general', 'notifications', ["notification", "permission", `权限`]),
     entry("服务器告警", 'general', 'notifications', ["alert", "cpu", "memory", `内存`, `阈值`]),

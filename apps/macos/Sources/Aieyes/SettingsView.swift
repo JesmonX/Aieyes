@@ -357,6 +357,17 @@ struct SettingsView: View {
             Section(L("等待输入快捷交互")) {
                 PetInteractionSettingsView(store: model.interaction)
             }
+            Section {
+                Toggle(L("额度恢复后自动继续会话（Beta）"), isOn: Binding(
+                    get: { model.settingsDraft.quotaAutoResume ?? false },
+                    set: { model.settingsDraft.quotaAutoResume = $0 }
+                ))
+                if model.settingsDraft.quotaAutoResume == true, !SessionChannelAutomation.installed.isEmpty {
+                    Button(L("授权终端自动化")) { Task { await SessionChannelAutomation.authorize() } }
+                }
+                Text(L("支持本机 Codex、Claude Code、Antigravity、Kimi Code 和 ZCode 的 CLI 会话。原订阅额度恢复后，仍开着的中断会话会收到一次「继续」。"))
+                    .font(AppFont.secondary).foregroundStyle(.secondary)
+            }
             Section(L("菜单栏")) {
                 HelpNote(title: L("菜单栏"), text: L("菜单栏显示今日全部数据，独立于页面筛选。"))
                 Picker(L("显示内容"), selection: $model.settingsDraft.menuMetric) { Text(L("图标")).tag("icon"); Text(L("今日全部 Token")).tag("tokens"); Text(L("首个账户剩余额度")).tag("quota"); Text(L("首台服务器 CPU")).tag("cpu") }

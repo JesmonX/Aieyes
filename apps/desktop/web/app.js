@@ -890,6 +890,7 @@ function collectGeneralDraft(next, forms) {
     for (const [field, key] of [['needsInputSound', 'needsInput'], ['completeSound', 'complete']]) if (changed(field)) next.sessionSounds = { needsInput: true, complete: true, ...next.sessionSounds, [key]: data.get(field) === 'true' };
     for (const key of ['needsInputTone', 'completeTone']) if (changed(key)) next.sessionSounds = { ...next.sessionSounds, [key]: values[key] };
     if (changed('soundVolume')) next.sessionSounds = { ...next.sessionSounds, volume: Math.min(100, Math.max(0, Number(values.soundVolume))) / 100 };
+    if (changed('quotaAutoResume')) next.quotaAutoResume = Boolean(values.quotaAutoResume);
     for (const [field, key] of [['unexpectedResetNotification', 'unexpected'], ['naturalResetNotification', 'natural']]) if (changed(field)) next.quotaResetNotifications = { unexpected: true, natural: false, ...next.quotaResetNotifications, [key]: data.get(field) === 'true' };
     if (['serverAlertsEnabled', 'serverAlertCpu', 'serverAlertMemory', 'serverAlertDuration'].some(changed)) {
       const current = { enabled: false, cpuPercent: 90, memoryPercent: 90, durationSeconds: 300, ...next.serverAlerts },number = (key, fallback) => Object.hasOwn(values, key) && Number.isFinite(Number(values[key])) ? Number(values[key]) : fallback;
@@ -1689,7 +1690,13 @@ function generalSettingsHTML(s, tab = state.generalTab) {
     fields = `<div class="between"><h2>${AieyesI18n.t("会话提示音")}</h2>${helpHTML(AieyesI18n.t("会话提示音"), AieyesI18n.t("仅在新状态发生时播放；关闭面板后仍有效。音量相对于系统输出，0% 为静音。"))}</div>${sound('needsInputSound','needsInput',AieyesI18n.t("等待输入提示音"),s.sessionSounds?.needsInput !== false)}${sound('completeSound','complete',AieyesI18n.t("任务完成提示音"),s.sessionSounds?.complete !== false)}<div class="setting-row"><label for="field-soundVolume">${AieyesI18n.t("提示音音量")}</label><div class="sound-volume"><input id="field-soundVolume" type="range" name="soundVolume" min="0" max="100" step="1" value="${volume}"><output for="field-soundVolume" data-sound-volume>${volume}%</output></div></div><p data-sound-result role="status"></p><h3>${AieyesI18n.t("订阅额度重置提醒")}</h3><div class="setting-row"><label><input type="checkbox" role="switch" name="unexpectedResetNotification" ${s.quotaResetNotifications?.unexpected !== false ? 'checked' : ''}>${AieyesI18n.t("提前重置时提醒")}</label></div><div class="setting-row"><label><input type="checkbox" role="switch" name="naturalResetNotification" ${s.quotaResetNotifications?.natural ? 'checked' : ''}>${AieyesI18n.t("到期重置时提醒")}</label></div><details class="settings-details"><summary>${AieyesI18n.t("检测条件")}</summary><p>${AieyesI18n.t("账户可单独设置提醒规则。退出应用或电脑休眠时暂停检测。")}</p><p>${AieyesI18n.t("以实时查询确认的额度重置为准，按上次预计重置时间区分提前与到期。持续满额时不提醒；关闭窗口后仍会检测。")}</p></details>`;
     body = window.AieyesNotifications?.settingsHTML() ?? '';
   }
-  if (tab === 'desktop') {fields = trayRingSettingsHTML(s);body = window.AieyesDesktop?.settingsHTML() ?? '';}
+  if (tab === 'desktop') {
+    fields = trayRingSettingsHTML(s);
+    if (document.documentElement.dataset.platform !== 'windows') {
+      fields += `<div class="setting-row"><label><input type="checkbox" role="switch" name="quotaAutoResume" ${s.quotaAutoResume ? 'checked' : ''}>${AieyesI18n.t("额度恢复后自动继续会话（Beta）")}</label>${helpHTML(AieyesI18n.t("额度恢复后自动继续会话（Beta）"), AieyesI18n.t('支持本机 Codex、Claude Code、Antigravity、Kimi Code 和 ZCode 的 CLI 会话。原订阅额度恢复后，仍开着的中断会话会收到一次「继续」。'))}</div>`;
+    }
+    body = window.AieyesDesktop?.settingsHTML() ?? '';
+  }
   if (tab === 'updates') body = (window.AieyesUpdates?.settingsHTML() ?? `<div class="card"><p>${AieyesI18n.t("正在读取更新信息…")}</p></div>`) + `<section class="card"><h2>${AieyesI18n.t("关于")}</h2><p class="font-notice">${AieyesI18n.t("界面字体：HarmonyOS Sans SC（鸿蒙黑体）· © 2021 Huawei Device Co., Ltd. ")}<button type="button" id="font-license">${AieyesI18n.t("字体许可")}</button></p></section>`;
   fields += window.AieyesSettingsPages.fields(tab, s);body += window.AieyesSettingsPages.body(tab, s);
   if (fields) {const form = `<form id="general-form" data-draft-key="general-form:${tab}" class="card">${fields}</form>`;body = tab === 'desktop' ? body + form : form + body;}

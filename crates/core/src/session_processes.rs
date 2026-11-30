@@ -46,6 +46,7 @@ pub(crate) struct Evidence {
     pub(crate) pid: u32,
     pub(crate) start: u64,
     pub(crate) classification: Option<&'static str>,
+    pub(crate) exact: bool,
 }
 fn canonical(path: &Path) -> PathBuf {
     dunce::canonicalize(path).unwrap_or_else(|_| dunce::simplified(path).to_owned())
@@ -425,7 +426,26 @@ impl Snapshot {
                     classification,
                     selected_session: args
                         .as_ref()
-                        .and_then(|a| a.value(&["--session", "--session-id", "--resume", "-S"]))
+                        .and_then(|a| {
+                            a.value(&[
+                                "--session",
+                                "--session-id",
+                                "--conversation",
+                                "--resume",
+                                "-S",
+                            ])
+                            .or_else(|| {
+                                match a.positional.as_slice() {
+                                    ["resume", id, ..]
+                                        if *provider == "codex"
+                                            && crate::channels::codex::valid_id(id) =>
+                                    {
+                                        Some(*id)
+                                    }
+                                    _ => None,
+                                }
+                            })
+                        })
                         .map(str::to_string),
                     root,
                     root_observed,
@@ -562,6 +582,7 @@ impl Snapshot {
                     pid: p.pid,
                     start: p.start,
                     classification,
+                    exact: strength >= 2,
                 },
             );
         }

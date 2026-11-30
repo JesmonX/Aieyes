@@ -141,6 +141,9 @@ pub struct LiveSession {
     #[serde(skip)]
     #[doc(hidden)]
     pub control_process: Option<ControlProcess>,
+    #[serde(skip)]
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) exact_process: bool,
     /// Native session id that the provider's history import also records.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub native_session: String,
@@ -1024,7 +1027,7 @@ impl Reader {
             if cursor.activity.classification.is_empty() && cursor.activity.session == prior.0 {
                 cursor.activity.classification = prior.1;
             }
-            if let Some(process) = evidence.get(&f.key) {
+            let exact_process = if let Some(process) = evidence.get(&f.key) {
                 cursor.activity.pid = process.pid;
                 cursor.activity.process_start = process.start;
                 if cursor.activity.classification != session_events::INTERNAL
@@ -1032,7 +1035,10 @@ impl Reader {
                 {
                     cursor.activity.classification = classification.into();
                 }
-            }
+                process.exact
+            } else {
+                f.hook && cursor.activity.pid > 0 && cursor.activity.process_start > 0
+            };
             cursor.non_interactive = non_interactive(&source.provider, &cursor.activity)
                 || self.internal.contains(&internal_session_key(
                     &source.provider,
@@ -1200,6 +1206,7 @@ impl Reader {
                     pid: cursor.activity.pid,
                     start: cursor.activity.process_start,
                 }),
+                exact_process,
                 expired,
                 ..Default::default()
             });
@@ -2745,6 +2752,31 @@ impl CodexApprovalProbe {
     }
 }
 impl SessionMonitor {
+    #[cfg(unix)]
+    pub(crate) fn quota_resume_sessions(
+        &mut self,
+        settings: &Settings,
+        store: &crate::store::Store,
+    ) -> Snapshot {
+        let sources: Vec<_> = settings
+            .sources
+            .iter()
+            .filter(|s| {
+                s.host_id.is_none()
+                    && s.subscription.is_none()
+                    && settings.source_enabled(s)
+                    && matches!(
+                        s.provider.as_str(),
+                        "codex" | "claude" | "antigravity" | "kimi" | "zcode"
+                    )
+            })
+            .map(normalized_source)
+            .collect();
+        self.set_internal(store.internal_sessions().unwrap_or_default());
+        self.local
+            .local(&sources, crate::models::now() as u64, Some(&store.db))
+    }
+
     /// `read` plus token totals from imported history; active local sessions are imported promptly.
     pub fn read_with_usage(
         &mut self,

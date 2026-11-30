@@ -426,6 +426,7 @@ impl LocalMonitor {
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub session_sounds: crate::session_sounds::Preferences,
+    pub quota_auto_resume: bool,
     pub native_connections: Vec<crate::account_scan::NativeConnection>,
     /// macOS Keychain consent for Claude Code. Never holds the token.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -470,6 +471,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             session_sounds: Default::default(),
+            quota_auto_resume: false,
             native_connections: vec![],
             claude_keychain: None,
             quota_reset_notifications: Default::default(),

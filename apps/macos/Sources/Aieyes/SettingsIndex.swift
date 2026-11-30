@@ -76,6 +76,7 @@ enum SettingsIndex {
         Entry(title: "精确计数", category: "general", page: "refresh", keywords: ["fork", "history"]),
         Entry(title: "全量重扫", category: "general", page: "refresh", keywords: ["rescan", "history", #"历史记录"#]),
         Entry(title: "会话提示音", category: "general", page: "notifications", keywords: ["sound"]),
+        Entry(title: "额度恢复后自动继续会话（Beta）", category: "general", page: "desktop", keywords: ["quota", "resume", "codex", "tmux"]),
         Entry(title: "订阅额度重置提醒", category: "general", page: "notifications", keywords: ["quota", "reset", "notification"]),
         Entry(title: "系统通知", category: "general", page: "notifications", keywords: ["notification", "permission", #"权限"#]),
         Entry(title: "服务器告警", category: "general", page: "notifications", keywords: ["alert", "cpu", "memory", #"内存"#, #"阈值"#]),

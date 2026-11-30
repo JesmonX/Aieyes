@@ -273,6 +273,14 @@ fn local_codex(store: &Store, source: &Source, target: &Session, text: &str) -> 
 }
 
 pub(crate) fn tmux(target: &Session, text: &str) -> Option<Outcome> {
+    tmux_with_claim(target, text, || true)
+}
+
+pub(crate) fn tmux_with_claim(
+    target: &Session,
+    text: &str,
+    claim: impl FnOnce() -> bool,
+) -> Option<Outcome> {
     let pid = target.session.pid?;
     let start = target.session.process_start.filter(|n| *n > 0)?;
     let identity = sessions::focus_target(pid, start);
@@ -319,8 +327,11 @@ pub(crate) fn tmux(target: &Session, text: &str) -> Option<Outcome> {
     if process::run(load, text.as_bytes().to_vec(), Duration::from_secs(3)).is_err() {
         return Some(Outcome::blocked("无法准备 tmux 输入"));
     }
-    let outcome = if !sessions::process_matches(pid, start) {
+    let current = sessions::focus_target(pid, start);
+    let outcome = if current["tty"].as_str() != Some(tty) || current["foreground"] != true {
         Outcome::blocked("原会话进程已退出")
+    } else if !claim() {
+        Outcome::blocked("原终端状态已改变")
     } else {
         let mut paste = process::cli_command("tmux");
         // Targeted literal paste; the message is never shell code or part of the tmux format.
@@ -360,6 +371,7 @@ pub(crate) fn agent_foreground(provider: &str, name: &str) -> bool {
         .trim_end_matches(".exe")
         .to_ascii_lowercase();
     match provider {
+        "codex" => name == "codex",
         "claude" => matches!(name.as_str(), "claude"),
         "kimi" => matches!(name.as_str(), "kimi"),
         "pi" => matches!(name.as_str(), "pi"),
@@ -776,6 +788,9 @@ pub(super) fn recover(store: &Store) -> Result<()> {
 }
 
 pub(super) fn take_automation(store: &Store) -> Result<Value> {
+    if let Some(job) = crate::quota_resume::take_automation(store)? {
+        return Ok(json!({"job":job}));
+    }
     let _lock = db::config_lock(store)?;
     let c = configuration(&store.db)?;
     if !cfg!(target_os = "macos") || !c.enabled || !c.allow_terminal || c.owner.is_none() {
@@ -812,6 +827,12 @@ pub(super) fn take_automation(store: &Store) -> Result<Value> {
 }
 
 pub(super) fn finish_automation(store: &Store, input: &Value) -> Result<Value> {
+    if input["id"]
+        .as_str()
+        .is_some_and(|id| id.starts_with("quota-"))
+    {
+        return crate::quota_resume::finish_automation(store, input);
+    }
     let c = configuration(&store.db)?;
     let command = db::command_rows(&store.db, &c.epoch, Some("dispatching"))?
         .into_iter()

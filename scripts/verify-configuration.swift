@@ -143,9 +143,11 @@ import Foundation
         await model.configureAutomatic(enabled.sources[0], enabled: false, confirmed: false)
         precondition(model.automaticError == nil && model.settings.sources[0].autoValuation == nil)
         model.settingsDraft.quotaResetNotifications = QuotaResetNotificationSettings(unexpected: false, natural: true)
+        model.settingsDraft.quotaAutoResume = true
         await model.saveGeneralConfiguration()
         let notificationSettings: Settings = try await other.call("settings.get")
         precondition(notificationSettings.quotaResetNotifications?.unexpected == false && notificationSettings.quotaResetNotifications?.natural == true)
+        precondition(notificationSettings.quotaAutoResume == true)
         precondition(model.settingsDraft == notificationSettings, "Notification switches must settle after autosaving")
         for preferences in [QuotaResetNotificationSettings(unexpected: true, natural: false), QuotaResetNotificationSettings()] {
             var next = model.settings

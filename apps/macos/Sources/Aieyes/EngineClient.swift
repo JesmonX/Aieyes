@@ -30,9 +30,9 @@ final class EngineClient: @unchecked Sendable {
     private let configuration: EngineClient?
     private let queries: EngineClient?
     private let quotas: EngineClient?
-    private let syncPricesInBackground: Bool
-    init(configurationOnly: Bool = false, syncPricesInBackground: Bool = false) {
-        self.syncPricesInBackground = syncPricesInBackground
+    private let desktopWorkers: Bool
+    init(configurationOnly: Bool = false, desktopWorkers: Bool = false) {
+        self.desktopWorkers = desktopWorkers
         configuration = configurationOnly ? nil : EngineClient(configurationOnly: true)
         queries = configurationOnly ? nil : EngineClient(configurationOnly: true)
         quotas = configurationOnly ? nil : EngineClient(configurationOnly: true)
@@ -47,7 +47,7 @@ final class EngineClient: @unchecked Sendable {
         guard FileManager.default.isExecutableFile(atPath: executable) else { throw ClientError.message(L("未找到 Aieyes 核心")) }
         let p = Process(), stdin = Pipe(), stdout = Pipe()
         p.executableURL = URL(fileURLWithPath: executable)
-        if syncPricesInBackground { p.arguments = ["--sync-prices"] }
+        if desktopWorkers { p.arguments = ["--sync-prices", "--quota-auto-resume"] }
         p.standardInput = stdin; p.standardOutput = stdout; p.standardError = FileHandle.nullDevice
         var environment = ProcessInfo.processInfo.environment
         if environment["AIEYES_DATA_DIR"] == nil, let developmentPath = Bundle.main.object(forInfoDictionaryKey: "AieyesDevelopmentDataDirectory") as? String { environment["AIEYES_DATA_DIR"] = developmentPath }
@@ -321,7 +321,7 @@ struct AccountFlowResult {
             }
         }
     }
-    let engine = EngineClient(syncPricesInBackground: true)
+    let engine = EngineClient(desktopWorkers: true)
     let accountEngine = EngineClient()
     let accountStatusStore = AccountStatusStore()
     var accountStatuses: [AccountDeviceStatus] {

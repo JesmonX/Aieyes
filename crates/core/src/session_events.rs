@@ -37,6 +37,9 @@ pub struct Event {
     pub process_start: u64,
     pub fully_idle: Option<bool>,
     pub failed: bool,
+    /// Project a Claude subscription error without retaining the error message.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub subscription_exhausted: bool,
     pub interrupted: bool,
     pub notification: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -55,6 +58,20 @@ fn field(v: &Value, names: &[&str]) -> String {
         .chars()
         .take(256)
         .collect()
+}
+
+pub(crate) fn claude_subscription_error(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    [
+        "you've hit your limit",
+        "you’ve hit your limit",
+        "you've reached your usage limit",
+        "claude usage limit reached",
+        "usage limit reached",
+    ]
+    .iter()
+    .any(|prefix| text.starts_with(prefix))
+        && text.contains("reset")
 }
 pub const HEADLESS: &str = "headless";
 pub const INTERACTIVE: &str = "interactive";
@@ -209,7 +226,13 @@ pub(crate) fn cli_args<'a>(provider: &str, argv: &'a [String]) -> Option<CliArgs
                 | "--hostname"
                 | "--port"
                 | "--trajectory-file"
-        ) || (arg == "-p" && !matches!(provider, "pi" | "omp"))
+        ) || (provider == "codex"
+            && matches!(
+                arg,
+                "--remote" | "--ask-for-approval" | "--sandbox" | "-a" | "-s"
+            ))
+            || (provider == "antigravity" && arg == "--conversation")
+            || (arg == "-p" && !matches!(provider, "pi" | "omp"))
             || (arg == "-o" && crate::qoder_family::is_qoder(provider))
             || (arg == "-i" && provider == "antigravity")
             || (arg == "-t" && matches!(provider, "trae" | "trae-cn"));
@@ -433,6 +456,12 @@ pub fn hook(provider: &str, kind: &str, input: &Value, at: u64) -> Event {
             || (kind == "Stop"
                 && (input["terminationReason"] == "error"
                     || input["error"].as_str().is_some_and(|s| !s.is_empty()))),
+        subscription_exhausted: provider == "claude"
+            && kind == "StopFailure"
+            && input["error"] == "rate_limit"
+            && input["last_assistant_message"]
+                .as_str()
+                .is_some_and(claude_subscription_error),
         interrupted: input["terminationReason"]
             .as_str()
             .is_some_and(|s| s.contains("cancel") || s.contains("interrupt")),
@@ -504,6 +533,7 @@ pub fn codex(row: &Value) -> Option<Event> {
     let kind = match (row["type"].as_str()?, p["type"].as_str().unwrap_or("")) {
         ("session_meta", _) => "identity",
         ("event_msg", "task_started") => "start",
+        ("event_msg", "task_complete") if p["error"].is_object() => "failed",
         ("event_msg", "task_complete") => "complete",
         ("event_msg", "turn_aborted") => "interrupted",
         ("event_msg", "error") => "failed",

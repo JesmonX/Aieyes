@@ -96,6 +96,9 @@ fn run() -> anyhow::Result<()> {
     if args.iter().any(|arg| arg == "--sync-prices") {
         aieyes_core::pricing::spawn_openrouter_sync(&root);
     }
+    if args.iter().any(|arg| arg == "--quota-auto-resume") {
+        aieyes_core::quota_resume::start(&root);
+    }
     engine.set_host_event_sink(|state| {
         let mut out = io::stdout().lock();
         let _ = serde_json::to_writer(

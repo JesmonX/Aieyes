@@ -772,6 +772,7 @@ struct ServerAlertSettings: Codable, Equatable {
 }
 struct Settings: Codable, Equatable {
     var sessionSounds: SessionSoundSettings?
+    var quotaAutoResume: Bool?
     var quotaResetNotifications: QuotaResetNotificationSettings?
     var webhooks: WebhookSettings?
     var serverAlerts: ServerAlertSettings?

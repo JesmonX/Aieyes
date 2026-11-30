@@ -1,5 +1,8 @@
 {
   "本机": "Local",
+  "额度恢复后自动继续会话（Beta）": "Resume sessions after quota recovery (Beta)",
+  "支持本机 Codex、Claude Code、Antigravity、Kimi Code 和 ZCode 的 CLI 会话。原订阅额度恢复后，仍开着的中断会话会收到一次「继续」。": "Supports local CLI sessions for Codex, Claude Code, Antigravity, Kimi Code, and ZCode. An open interrupted session receives one continuation message when the original subscription quota recovers.",
+  "继续": "Continue",
   "原生 API 连接": "Native API connections",
   "已发现的原生登录凭据": "Discovered native sign-ins",
   "连接": "Connect",

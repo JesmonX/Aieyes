@@ -115,6 +115,32 @@ pub(crate) fn step_activity_at(raw: &[u8]) -> Option<u64> {
         .max()
 }
 
+/// The final error step embeds the provider's google.rpc.Status as JSON.
+#[cfg(unix)]
+pub(crate) fn step_quota_error(raw: &[u8]) -> Option<(String, i64)> {
+    let step = fields(raw).ok()?;
+    let error = fields(data(&step, 24)?).ok()?;
+    let report = fields(data(&error, 3)?).ok()?;
+    let raw: serde_json::Value = serde_json::from_slice(data(&report, 5)?).ok()?;
+    let status = raw.get("error").unwrap_or(&raw);
+    if status["code"] != 429 || status["status"] != "RESOURCE_EXHAUSTED" {
+        return None;
+    }
+    status["details"].as_array()?.iter().find_map(|detail| {
+        if detail["@type"] != "type.googleapis.com/google.rpc.ErrorInfo"
+            || detail["reason"] != "QUOTA_EXHAUSTED"
+            || detail["domain"] != "cloudcode-pa.googleapis.com"
+        {
+            return None;
+        }
+        let meta = &detail["metadata"];
+        Some((
+            meta["model"].as_str()?.to_owned(),
+            crate::models::timestamp(&meta["quotaResetTimeStamp"])?,
+        ))
+    })
+}
+
 pub fn group_for_model(model: &str) -> Option<&'static str> {
     let name = model
         .rsplit('/')
