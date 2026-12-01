@@ -568,3 +568,28 @@ fn rust_gateway_forwards_streams_and_preserves_interrupted_usage_without_secrets
         }
     }
 }
+
+#[test]
+fn direct_account_select_skips_noop_history_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let history = home.join(".aieyes/api/default-history.json");
+
+    // Unset model_provider defaults to openai; switching to account should not touch config or history.
+    std::fs::write(home.join("config.toml"), "model = \"kept\"\n").unwrap();
+    let prepared = direct::prepare(&home, &json!({"kind": "account"})).unwrap();
+    let written = direct::select(&home, &prepared).unwrap();
+    assert_eq!(written, prepared["configRevision"].as_str().unwrap());
+    assert!(!history.exists());
+
+    // Explicit model_provider = "openai" should also be a no-op.
+    std::fs::write(
+        home.join("config.toml"),
+        "model = \"kept\"\nmodel_provider = \"openai\"\n",
+    )
+    .unwrap();
+    let prepared = direct::prepare(&home, &json!({"kind": "account"})).unwrap();
+    let written = direct::select(&home, &prepared).unwrap();
+    assert_eq!(written, prepared["configRevision"].as_str().unwrap());
+    assert!(!history.exists());
+}

@@ -10,7 +10,7 @@
 - 两者均复用原生 PAT 或浏览器登录。Aieyes 不提供另一套登录流程，不复制原生登录凭据；CLI 自行读取和处理现有认证。界面分别展示 CLI/桌面客户端，以及 CLI 最近记录的认证方式。
 - 身份与额度通过 SDK v2 的 `daemon.initialize`、`daemon.account_info`、`daemon.get_usage_info` 获取；初始化使用 `auth.type=qodercli`，不创建模型会话。SDK 模式不能带旧版 print-only 参数，例如 `--no-session-persistence`。查询有超时、有限重试和至少 600 秒的后台轮询间隔。
 - 账户身份哈希包含 Agent 标识。两地同名、相同 email 或相同上游 ID 不合并；原有 `qoder` 数据、global Cookie 与 `cn-legacy`（qoder.com.cn）连接保持原归属，旧中国站不映射到 `qoder-cn`。
-- `.qoder-app-status.json` 仅用作桌面登录摘要。它不能证明与 CLI 是同一账户，因此不会自动关联 CLI 账户或以此查询额度。桌面库以只读方式打开并读取 WAL；当前版本从消息状态补充会话生命周期，不将 UI 上下文占用当作 Token 用量。
+- 桌宠先在本机桌面库中按会话和轮次确认系统模型请求，再使用 `.qoder-app-status.json` 中官方默认头像路径里的公开账户 ID，匹配本产品已验证的账户及其额度缓存。CLI 身份和额度查询仍走 SDK v2。桌面库以只读方式打开并读取 WAL，并从消息状态补充会话生命周期。Token 用量通过请求记录采集。
 - 桌面 App 的真实请求同样写入各自原生目录的 `projects/**/*.jsonl` 和会话 `state.json`，由下述共享解析器采集；存在原生 daemon transcript 表时也可导入其中的标准用量记录。事件身份负责去重，界面消息正文不写入 Aieyes 数据库。
 
 - 历史 JSONL 的 Token 可能为零；会话状态恢复的是累计总量。补偿量减去已采集的请求计数，真实计数补齐后自动缩减或删除，重复扫描不重复累计。

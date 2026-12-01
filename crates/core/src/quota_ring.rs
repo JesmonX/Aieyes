@@ -141,7 +141,7 @@ fn currency(code: &str) -> String {
     }
 }
 
-fn meter_amount(unit: &str, value: f64) -> String {
+pub(crate) fn meter_amount(unit: &str, value: f64) -> String {
     let text = if value.fract() == 0.0 {
         format!("{value:.0}")
     } else {

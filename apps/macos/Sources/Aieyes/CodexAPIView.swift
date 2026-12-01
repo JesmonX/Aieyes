@@ -191,7 +191,7 @@ private struct CodexConnectionSwitchSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(processes) { process in
-                        Text("\(process.name) · PID \(process.pid)")
+                        Text("\(process.name) · PID \(String(process.pid))")
                         if !process.canClose { Text(process.blockingReason ?? L("无法确认进程归属，请手动处理后重新检查")).foregroundStyle(Palette.warn) }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)

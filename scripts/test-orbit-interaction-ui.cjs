@@ -167,7 +167,7 @@ function fixture(options) {
   const providers = { 'sess-text': 'kiro' };
   const ids = options.sessions || ['sess-approval', 'sess-questions'];
   const session = (id, index) => ({
-    id, provider: providers[id] || 'claude',
+    id, provider: options.provider || providers[id] || 'claude',
     machine: options.machines?.[id] ? 'build-box' : '本机', machineId: options.machines?.[id] || 'local', sourceId: 'src-1',
     turnId: `t-${id}`, phase: options.phases?.[id] || 'needsInput', updatedAt: Date.now() / 1000, workspace: `/work/${id}`,
     pid: 1234 + index, processStart: 100 + index, nativeSession: `${id}-native`, inputStateKey: `needsInput:${id}`,
@@ -299,6 +299,21 @@ function fixture(options) {
   };
 
   try {
+    {
+      const page = await open({ provider: 'qoder-cn', card: false, sessions: ['sess-text'], phases: { 'sess-text': 'working' } });
+      await page.evaluate(() => {
+        const t = interactionTest;
+        t.emit({ petOrbit: t.info.petOrbit.map((agent) => ({ ...agent, quota: {
+          accountName: 'Qoder CN',
+          credits: [{ label: '加购 Credits', amount: '2200/2200' }, { label: '套餐 Credits', amount: '880.50/2000' }],
+        } })) });
+      });
+      await page.waitForFunction(() => document.querySelector('#orbit-quota').textContent.includes('880.50/2000'));
+      assert.equal(await page.locator('#orbit-quota').textContent(), '加购 Credits 2200/2200\n套餐 Credits 880.50/2000');
+      await noOverflow(page, 'Credit amounts');
+      await page.close();
+    }
+
     // 1. Approval: jump to the original window, approve once, and never answer the request twice.
     {
       const page = await open();

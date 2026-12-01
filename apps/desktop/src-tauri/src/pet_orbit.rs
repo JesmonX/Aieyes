@@ -125,10 +125,21 @@ pub fn node_tooltip(agent: &PetOrbitAgent) -> String {
     parts.push(
         crate::localization::label("{0} 个进行中").replace("{0}", &agent.active_count.to_string()),
     );
-    if let Some(quota) = &agent.quota
-        && !quota.summary.is_empty()
-    {
-        parts.push(quota.summary.clone());
+    if let Some(quota) = &agent.quota {
+        if quota.credits.is_empty() && !quota.summary.is_empty() {
+            parts.push(quota.summary.clone());
+        }
+        parts.extend(quota.credits.iter().map(|credit| {
+            if credit.label.is_empty() {
+                credit.amount.clone()
+            } else {
+                format!(
+                    "{} {}",
+                    crate::localization::text(&credit.label),
+                    credit.amount
+                )
+            }
+        }));
     }
     parts.push(crate::localization::label("单击查看会话").to_owned());
     parts.join(" · ")

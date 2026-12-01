@@ -102,7 +102,10 @@
 
     document.querySelector('#orbit-title').textContent = orbitProviderName(entry.displayProvider);
     document.querySelector('#orbit-subtitle').textContent = entry.quota?.accountName || (isOverflow ? AieyesI18n.t("还有 {0} 个运行中 Agent", (entry.overflowProviders || []).length) : AieyesI18n.t("进行中会话"));
-    document.querySelector('#orbit-quota').textContent = entry.quota?.summary || (isOverflow ? '' : AieyesI18n.t("暂无额度"));
+    const credits = entry.quota?.credits;
+    document.querySelector('#orbit-quota').textContent = credits?.length
+      ? credits.map(({ label, amount }) => [AieyesI18n.message(label), amount].filter(Boolean).join(' ')).join('\n')
+      : entry.quota?.summary || (isOverflow ? '' : AieyesI18n.t("暂无额度"));
 
     const sessionsApi = window.AieyesSessions;
     const rawSessions = Array.isArray(next?.sessions) ? next.sessions : [];

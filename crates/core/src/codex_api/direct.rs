@@ -219,6 +219,7 @@ pub(crate) fn select(home: &Path, target: &Value) -> Result<String> {
         "Codex 配置已变化，请重新检查"
     );
     let mut values = config(&root)?;
+    let before = values.clone();
     let backup = root.join("account-selection.json");
     if target["kind"] == "api" {
         let saved = latest(
@@ -257,22 +258,25 @@ pub(crate) fn select(home: &Path, target: &Value) -> Result<String> {
                 .and_then(|p| p.get("requires_openai_auth"))
                 .and_then(toml::Value::as_bool)
                 == Some(true);
-        values.insert(
-            "model_provider".into(),
-            if subscribed { provider } else { "openai" }.into(),
-        );
+        let next = if subscribed { provider } else { "openai" };
+        if values.contains_key("model_provider") || next != "openai" {
+            values.insert("model_provider".into(), next.into());
+        }
     }
     // Model, reasoning, proxy/network settings and auth.json are deliberately inherited.
-    write_default(&root, &values, expected)?;
+    if values != before {
+        write_default(&root, &values, expected)?;
+    }
     config_revision(&root)
 }
 
 pub(crate) fn restore(home: &Path, values: &toml::Value, written: &str) -> Result<()> {
-    write_default(
-        &root(home),
-        values.as_table().context("原配置格式无效")?,
-        written,
-    )
+    let root = root(home);
+    let table = values.as_table().context("原配置格式无效")?;
+    if &config(&root)? == table {
+        return Ok(());
+    }
+    write_default(&root, table, written)
 }
 
 pub fn key(root: &Path, id: &str, revision: &str) -> Result<()> {

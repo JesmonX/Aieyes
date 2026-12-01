@@ -2010,6 +2010,53 @@ fn modified(path: &Path) -> u64 {
     };
     stamp(path).max(stamp(&PathBuf::from(format!("{}-wal", path.display()))))
 }
+
+fn recover_qoder_turn(
+    reader: &mut std::io::BufReader<File>,
+    provider: &str,
+    session: &str,
+    tail_start: u64,
+) -> std::io::Result<(Option<Event>, u64)> {
+    use std::io::BufRead;
+
+    // Tool and thinking records omit the turn ID. On a cold read, look back
+    // for the current prompt without replaying an unbounded transcript.
+    const LOOKBACK: u64 = 2 * 1024 * 1024;
+    let start = tail_start.saturating_sub(LOOKBACK);
+    let offset = start.saturating_sub(1);
+    reader.seek(SeekFrom::Start(offset))?;
+    let length = tail_start - offset;
+    let mut earlier = reader.take(length);
+    if start > 0 {
+        earlier.skip_until(b'\n')?;
+    }
+    let mut start_event = None;
+    let mut activity = Activity::default();
+    while let crate::jsonl::LineRecord::Complete { parsed, .. } = crate::jsonl::read_line(
+        &mut earlier,
+        crate::jsonl::Mode::Session,
+        provider,
+        None,
+        None,
+    )? {
+        let Ok(value) = parsed else {
+            start_event = None;
+            continue;
+        };
+        for event in session_events::qoder(&value)
+            .into_iter()
+            .filter(|e| e.session == session)
+        {
+            if event.kind == "start" {
+                start_event = (!event.turn.is_empty()).then(|| event.clone());
+            }
+            activity.apply(event);
+        }
+    }
+    let event = start_event.filter(|_| activity.phase.is_some_and(Phase::active));
+    Ok((event, length - earlier.limit()))
+}
+
 fn read_file(
     path: &Path,
     provider: &str,
@@ -2205,6 +2252,8 @@ fn read_file(
                         events.extend(session_events::pi(&value));
                     } else if provider == "codex" {
                         events.extend(session_events::codex(&value));
+                    } else if crate::qoder_family::is_qoder(provider) {
+                        events.extend(session_events::qoder(&value));
                     } else {
                         events.extend(session_events::claude(&value));
                     }
@@ -2212,6 +2261,26 @@ fn read_file(
                 if offset - start >= BATCH {
                     break;
                 }
+            }
+        }
+    }
+    if reset
+        && !hook
+        && start > 0
+        && crate::qoder_family::is_qoder(provider)
+        && let Some(session) = path.file_stem().and_then(std::ffi::OsStr::to_str)
+    {
+        let mut tail = Activity::default();
+        for event in events.iter().filter(|e| e.session == session) {
+            tail.apply(event.clone());
+        }
+        if tail.turn.is_empty()
+            && tail.phase.is_some_and(Phase::active)
+            && let Ok((event, bytes)) = recover_qoder_turn(&mut reader, provider, session, start)
+        {
+            _read_bytes += bytes;
+            if let Some(event) = event {
+                events.insert(0, event);
             }
         }
     }
@@ -3115,6 +3184,54 @@ mod tests {
         state.apply(session_events::codex(&json!({"type":"response_item","payload":{"type":"function_call","name":"other","call_id":"other","internal_chat_message_metadata_passthrough":{"turn_id":"native-turn"}}})).unwrap());
         assert_eq!(state.phase, Some(Phase::NeedsInput));
         assert_eq!(state.input_request(), "ask");
+    }
+
+    #[test]
+    fn qoder_cold_tail_recovers_only_the_latest_unfinished_prompt() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("qoder-session.jsonl");
+        let line = |row: Value| row.to_string() + "\n";
+        let prompt = |id: &str| {
+            line(json!({
+                "type":"user", "uuid":id, "sessionId":"qoder-session",
+                "message":{"content":"prompt"}
+            }))
+        };
+        let completed = line(json!({
+            "type":"assistant", "sessionId":"qoder-session",
+            "message":{"stop_reason":"end_turn"}
+        }));
+        let prefix = prompt("earlier") + &completed + &prompt("current");
+        let attachment = line(json!({"type":"attachment", "padding":"x".repeat(100_000)}));
+        let padding = attachment.repeat(4);
+        let compact = line(json!({
+            "type":"user", "uuid":"summary", "sessionId":"qoder-session",
+            "isCompactSummary":true, "isCompactionPrefix":true,
+            "message":{"content":"synthetic summary"}
+        }));
+        let tool = line(json!({
+            "type":"assistant", "sessionId":"qoder-session",
+            "message":{"content":[{"type":"tool_use", "id":"pending"}]}
+        }));
+        let completed_current = prefix.clone() + &completed;
+        let older_than_limit = attachment.repeat(27);
+        for provider in ["qoder", "qoder-cn"] {
+            for (history, gap, expected) in [
+                (&prefix, &padding, "current"),
+                (&completed_current, &padding, ""),
+                (&prefix, &older_than_limit, ""),
+            ] {
+                fs::write(&path, format!("{history}{gap}{compact}{tool}")).unwrap();
+                let batch = read_file(&path, provider, false, None).unwrap();
+                let mut activity = Activity::default();
+                for event in batch.events {
+                    activity.apply(event);
+                }
+                assert_eq!(activity.phase, Some(Phase::Tool));
+                assert_eq!(activity.turn, expected);
+                assert_eq!(batch.offset, batch.size);
+            }
+        }
     }
 
     #[test]

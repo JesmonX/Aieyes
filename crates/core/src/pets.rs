@@ -1,6 +1,6 @@
 //! Shared pet projection using the public Codex 8 x 9 animation layout.
 use crate::contracts::{PET_FRAME_DURATIONS, PROVIDERS};
-use crate::models::{QuotaSnapshot, Settings, Source};
+use crate::models::{QuotaMeter, QuotaSnapshot, Settings, Source};
 use crate::quota_ring::{self, FIVE_HOURS, Ring, WEEK};
 use crate::sessions::{Phase, Snapshot};
 use serde::{Deserialize, Serialize};
@@ -122,6 +122,14 @@ pub struct PetOrbitQuota {
     pub provider: String,
     pub ring: Ring,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credits: Vec<PetOrbitCredit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PetOrbitCredit {
+    pub label: String,
+    pub amount: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -236,6 +244,98 @@ pub fn format_quota_summary(ring: &Ring, now: i64) -> String {
     }
 }
 
+fn project_orbit_quota(quota: &QuotaSnapshot, now: i64) -> Option<PetOrbitQuota> {
+    let mut ring = quota_ring::ring(quota);
+    let mut credits = Vec::new();
+    if quota.windows.is_empty() {
+        let meters: Vec<_> = quota
+            .meters
+            .iter()
+            .filter_map(|m| {
+                if m.unit != "credits" {
+                    return None;
+                }
+                let balance = m.remaining.or_else(|| {
+                    m.total
+                        .filter(|_| m.used_known != Some(false))
+                        .map(|total| (total - m.used).max(0.0))
+                })?;
+                Some((m, balance))
+            })
+            .collect();
+        let mut displayed = Vec::new();
+        if crate::qoder_family::is_qoder(&quota.provider) {
+            displayed.extend(
+                ["addOnQuota", "userQuota"]
+                    .into_iter()
+                    .filter_map(|id| meters.iter().copied().find(|(m, _)| m.id == id)),
+            );
+        }
+        if displayed.is_empty()
+            && let Some(meter) = meters
+                .iter()
+                .copied()
+                .find(|(m, _)| m.total.is_some_and(|total| total > 0.0))
+                .or_else(|| meters.first().copied())
+        {
+            displayed.push(meter);
+        }
+        let arc = |m: &QuotaMeter, balance: f64| quota_ring::Arc {
+            remaining: m
+                .total
+                .filter(|total| *total > 0.0)
+                .map_or(0.0, |total| 100.0 * (balance / total).clamp(0.0, 1.0)),
+            resets_at: m.resets_at.filter(|stamp| *stamp > 0),
+            window_minutes: None,
+            unused: false,
+        };
+        ring = match displayed.as_slice() {
+            [(top, top_balance), (bottom, bottom_balance)] => Ring::Duo {
+                top: arc(top, *top_balance),
+                bottom: arc(bottom, *bottom_balance),
+            },
+            [(meter, balance)] if meter.total.is_some_and(|total| total > 0.0) => Ring::Single {
+                top: arc(meter, *balance),
+            },
+            [(_, balance)] => Ring::Coin {
+                amount: quota_ring::meter_amount("credits", *balance),
+                low: quota.is_available == Some(false),
+            },
+            _ => ring,
+        };
+        for (meter, balance) in displayed {
+            let mut amount = quota_ring::meter_amount("credits", balance);
+            if let Some(total) = meter.total {
+                amount.push('/');
+                amount.push_str(&quota_ring::meter_amount("credits", total));
+            }
+            let reset = quota_ring::reset_text(&arc(meter, balance), now);
+            if reset != "—" {
+                amount.push_str(&format!(" ({reset})"));
+            }
+            credits.push(PetOrbitCredit {
+                label: meter.label.clone(),
+                amount,
+            });
+        }
+    }
+    (ring != Ring::Empty).then(|| PetOrbitQuota {
+        account_name: quota.name.clone(),
+        provider: quota.provider.clone(),
+        summary: if credits.is_empty() {
+            format_quota_summary(&ring, now)
+        } else {
+            credits
+                .iter()
+                .map(|credit| credit.amount.as_str())
+                .collect::<Vec<_>>()
+                .join(" · ")
+        },
+        ring,
+        credits,
+    })
+}
+
 pub(crate) fn assign_quota_accounts(
     snapshot: &mut Snapshot,
     settings: &Settings,
@@ -252,6 +352,18 @@ pub(crate) fn assign_quota_accounts(
         }) else {
             continue;
         };
+        if source.host_id.is_none()
+            && crate::qoder_family::is_qoder(&source.provider)
+            && let Some(identity) = crate::qoder_desktop::turn_quota_identity(
+                &source.provider,
+                &session.native_session,
+                &session.turn_id,
+            )
+        {
+            session.quota_account_key = identity
+                .and_then(|identity| quota_key_for_identity(settings, &source.provider, &identity));
+            continue;
+        }
         let model_provider = (!session.codex_model_provider.is_empty())
             .then_some(session.codex_model_provider.as_str());
         let subscription = if source.provider == "codex" {
@@ -269,6 +381,19 @@ pub(crate) fn assign_quota_accounts(
             })
             .clone();
     }
+}
+
+fn quota_key_for_identity(settings: &Settings, provider: &str, identity: &str) -> Option<String> {
+    if identity.is_empty() {
+        return None;
+    }
+    let mut keys = settings
+        .accounts
+        .iter()
+        .filter(|a| a.provider == provider && a.identity_key.as_deref() == Some(identity))
+        .map(crate::accounts::key);
+    let key = keys.next()?;
+    keys.next().is_none().then_some(key)
 }
 
 fn source_quota_account(
@@ -303,20 +428,7 @@ fn source_quota_account(
         return None;
     }
     let mut observed = observed.filter(|row| row.kind == "login").peekable();
-    let key_for_identity = |identity: &str| {
-        if identity.is_empty() {
-            return None;
-        }
-        let mut keys = settings
-            .accounts
-            .iter()
-            .filter(|a| {
-                a.provider == source.provider && a.identity_key.as_deref() == Some(identity)
-            })
-            .map(crate::accounts::key);
-        let key = keys.next()?;
-        keys.next().is_none().then_some(key)
-    };
+    let key_for_identity = |identity| quota_key_for_identity(settings, &source.provider, identity);
     if source.provider == "codex" {
         if source.host_id.is_none() {
             let path = if source.path.trim().is_empty() {
@@ -439,15 +551,7 @@ pub fn project_orbit(
                         key.split_once(':') == Some((q.provider.as_str(), q.account_id.as_str()))
                     })
                 })
-                .and_then(|q| {
-                    let ring = quota_ring::ring(q);
-                    (ring != Ring::Empty).then(|| PetOrbitQuota {
-                        account_name: q.name.clone(),
-                        provider: q.provider.clone(),
-                        summary: format_quota_summary(&ring, now),
-                        ring,
-                    })
-                });
+                .and_then(|q| project_orbit_quota(q, now));
             PetOrbitAgent {
                 provider: bucket.agent_id,
                 display_provider,
@@ -865,6 +969,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn orbit_shows_credit_balances_without_percentages() {
+        let meter = |id: &str, label: &str, used, total, remaining| QuotaMeter {
+            id: id.into(),
+            label: label.into(),
+            unit: "credits".into(),
+            used,
+            total,
+            remaining,
+            ..Default::default()
+        };
+        let mut quota = QuotaSnapshot {
+            provider: "qoder-cn".into(),
+            meters: vec![
+                meter("userQuota", "Plan", 21.5, Some(50.0), Some(28.5)),
+                meter("addOnQuota", "Add-on", 0.0, Some(25.0), Some(25.0)),
+            ],
+            ..Default::default()
+        };
+        let pet = project_orbit_quota(&quota, 0).unwrap();
+        assert!(matches!(pet.ring, Ring::Duo { .. }));
+        assert_eq!(pet.credits[0].label, "Add-on");
+        assert_eq!(pet.credits[1].label, "Plan");
+        assert_eq!(pet.summary, "25/25 · 28.50/50");
+
+        quota.provider = "kiro".into();
+        quota.meters = vec![meter("plan", "Plan", 2.5, Some(50.0), None)];
+        assert_eq!(project_orbit_quota(&quota, 0).unwrap().summary, "47.50/50");
+        quota.meters[0].total = None;
+        quota.meters[0].remaining = Some(7.0);
+        assert_eq!(project_orbit_quota(&quota, 0).unwrap().summary, "7");
     }
 
     #[test]

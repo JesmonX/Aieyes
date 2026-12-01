@@ -124,6 +124,15 @@ class APITests(unittest.TestCase):
         self.assertEqual(self.writes, 0)
         self.assertFalse((self.root/'meter.sqlite').exists())
 
+    def test_direct_account_select_skips_noop_history_write(self):
+        history = self.root / 'default-history.json'
+        for config_text in ('model = "kept"\n', 'model = "kept"\nmodel_provider = "openai"\n'):
+            (self.home / 'config.toml').write_text(config_text)
+            prepared = api.direct_prepare(self.home, dict(kind='account'))
+            written = api.direct_select(self.home, prepared)
+            self.assertEqual(written, prepared['configRevision'])
+            self.assertFalse(history.exists())
+
     def test_direct_rejects_corruption_and_removes_keys_without_erasing_the_ledger(self):
         self.direct('deploy', connection=self.connection, apiKey='PRIVATE_FIXTURE_KEY', baseRevision='')
         pointer=api.direct_index(self.root,'fixture')

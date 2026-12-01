@@ -6,6 +6,7 @@ use crate::{
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub(crate) fn database(path: &str) -> Option<PathBuf> {
@@ -13,6 +14,90 @@ pub(crate) fn database(path: &str) -> Option<PathBuf> {
     let p = if p.is_dir() { p.join("main.sqlite") } else { p };
     (p.file_name().is_some_and(|n| n == "main.sqlite") && p.is_file()).then_some(p)
 }
+
+/// Resolve the signed-in account for a turn owned by the local desktop app.
+/// A matched custom-model turn (or an unverifiable login) has no account quota.
+pub(crate) fn turn_quota_identity(
+    provider: &str,
+    session: &str,
+    turn: &str,
+) -> Option<Option<String>> {
+    if session.is_empty() || turn.is_empty() {
+        return None;
+    }
+    let db =
+        crate::sqlite_ro::open_ro(&crate::qoder_family::desktop_root(provider).join("main.sqlite"))
+            .ok()?;
+    let model_source = turn_model_source(&db, session, turn).ok()?;
+    if model_source.as_deref() != Some("system") {
+        return Some(None);
+    }
+    let path = expand(crate::qoder_family::spec(provider).root).join(".qoder-app-status.json");
+    let identity =
+        read_desktop_status(&path).and_then(|status| desktop_quota_identity(provider, &status));
+    Some(identity)
+}
+
+fn turn_model_source(
+    db: &Connection,
+    session: &str,
+    turn: &str,
+) -> rusqlite::Result<Option<String>> {
+    db.query_row(
+        "SELECT CASE WHEN json_valid(s.extra_json) THEN json_extract(s.extra_json, '$.modelSource.kind') END
+         FROM chat_sessions s
+         WHERE s.session_id=?1 AND s.deleted_at IS NULL AND EXISTS (
+             SELECT 1 FROM chat_session_messages m
+             WHERE m.session_id=s.session_id AND m.turn_id=?2 AND m.role='user'
+         )",
+        [session, turn],
+        |row| row.get(0),
+    )
+}
+
+fn read_desktop_status(path: &Path) -> Option<Value> {
+    const LIMIT: u64 = 16 * 1024;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > LIMIT {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn desktop_quota_identity(provider: &str, status: &Value) -> Option<String> {
+    let (product, avatar_prefix) = match provider {
+        "qoder" => ("qoder", "https://qoder.com/users/"),
+        "qoder-cn" => ("qodercn", "https://qoder.com.cn/users/"),
+        _ => return None,
+    };
+    if status["schema_version"] != 1
+        || status["product"] != product
+        || status["writer"] != "main"
+        || status["logged_in"] != true
+    {
+        return None;
+    }
+    // The app's first-party default avatar path contains the same public user ID as SDK v2.
+    let user = status["avatar_url"]
+        .as_str()?
+        .strip_prefix(avatar_prefix)?
+        .strip_suffix("/default/avatars")?;
+    if user.is_empty()
+        || user.len() > 512
+        || !user
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return None;
+    }
+    Some(format!("{provider}:{}", hash(user)))
+}
+
 fn has_table(db: &Connection, table: &str) -> bool {
     db.query_row(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1",
@@ -257,6 +342,74 @@ pub(crate) fn activity(path: &Path, now: u64) -> Result<Vec<crate::native_sessio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quota_identity_requires_the_products_own_default_avatar() {
+        let mut status = json!({
+            "schema_version": 1,
+            "product": "qodercn",
+            "writer": "main",
+            "logged_in": true,
+            "avatar_url": "https://qoder.com.cn/users/test-user/default/avatars",
+            "email": "desktop@example.test"
+        });
+        assert_eq!(
+            desktop_quota_identity("qoder-cn", &status),
+            Some(format!("qoder-cn:{}", hash("test-user")))
+        );
+        assert!(desktop_quota_identity("qoder", &status).is_none());
+        for avatar in [
+            "https://qoder.com/users/test-user/default/avatars",
+            "https://qoder.com.cn.example/users/test-user/default/avatars",
+            "https://qoder.com.cn/users/another/test-user/default/avatars",
+            "https://qoder.com.cn/users/test-user/custom/avatars",
+        ] {
+            status["avatar_url"] = json!(avatar);
+            assert!(desktop_quota_identity("qoder-cn", &status).is_none());
+        }
+        status["product"] = json!("qoder");
+        status["avatar_url"] = json!("https://qoder.com/users/test-user/default/avatars");
+        assert_eq!(
+            desktop_quota_identity("qoder", &status),
+            Some(format!("qoder:{}", hash("test-user")))
+        );
+        status["logged_in"] = json!(false);
+        assert!(desktop_quota_identity("qoder", &status).is_none());
+    }
+
+    #[test]
+    fn quota_lookup_requires_a_desktop_user_message_for_the_exact_turn() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            r#"CREATE TABLE chat_sessions (session_id TEXT, extra_json TEXT, deleted_at INTEGER);
+               CREATE TABLE chat_session_messages (session_id TEXT, turn_id TEXT, role TEXT);
+               INSERT INTO chat_sessions VALUES ('shared', '{"modelSource":{"kind":"system"}}', NULL);
+               INSERT INTO chat_session_messages VALUES ('shared', 'desktop-turn', 'user');
+               INSERT INTO chat_session_messages VALUES ('other', 'cli-turn', 'user');
+               INSERT INTO chat_session_messages VALUES ('shared', 'assistant-only', 'assistant');"#,
+        )
+        .unwrap();
+        assert_eq!(
+            turn_model_source(&db, "shared", "desktop-turn")
+                .unwrap()
+                .as_deref(),
+            Some("system")
+        );
+        assert!(turn_model_source(&db, "shared", "cli-turn").is_err());
+        assert!(turn_model_source(&db, "shared", "assistant-only").is_err());
+        db.execute(
+            "UPDATE chat_sessions SET extra_json=?1",
+            [r#"{"modelSource":{"kind":"custom"}}"#],
+        )
+        .unwrap();
+        assert_eq!(
+            turn_model_source(&db, "shared", "desktop-turn")
+                .unwrap()
+                .as_deref(),
+            Some("custom")
+        );
+    }
+
     #[test]
     fn wal_sessions_are_visible_and_foreign_database_is_read_only() {
         let root = tempfile::tempdir().unwrap();

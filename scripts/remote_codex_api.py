@@ -1,5 +1,6 @@
 """Aieyes loopback Responses gateway and API configuration, Python 3.8+ stdlib."""
 import contextlib
+import copy
 import hashlib
 import hmac
 import http.server
@@ -609,7 +610,7 @@ def direct_select(home, target):
     with open(root/'config.lock', 'a+') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if revision(home) != target.get('configRevision'): raise ValueError('Codex 配置已变化，请重新检查')
-        values = config(home); backup = root/'account-selection.json'
+        values = config(home); before = copy.deepcopy(values); backup = root/'account-selection.json'
         if target['kind'] == 'api':
             saved = direct_latest(root, target['connectionId']); c = saved['connection']
             if c['revision'] != target['revision']: raise ValueError('API 设置已变化，请重新检查')
@@ -623,12 +624,15 @@ def direct_select(home, target):
             saved = read(old) if old.exists() else {}
             name = saved.get('model_provider') or 'openai'
             if name != 'openai' and values.get('model_providers', {}).get(name, {}).get('requires_openai_auth') is not True: name = 'openai'
-            values['model_provider'] = name
-        write_default(home, root, values, target['configRevision'])
+            if 'model_provider' in values or name != 'openai':
+                values['model_provider'] = name
+        if values != before:
+            write_default(home, root, values, target['configRevision'])
         return revision(home)
 
 
 def direct_restore(home, values, written):
+    if config(home) == values: return
     write_default(home, home/'.aieyes/api', values, written)
 
 

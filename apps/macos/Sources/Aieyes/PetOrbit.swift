@@ -3,12 +3,22 @@ import Combine
 import QuartzCore
 import SwiftUI
 
+private extension QuotaMeter {
+    var orbitCreditAmount: String? {
+        guard unit == "credits",
+              let balance = remaining ?? total.flatMap({ usedKnown == false ? nil : max(0, $0 - used) })
+        else { return nil }
+        return qoderCreditNumber(balance) + (total.map { "/" + qoderCreditNumber($0) } ?? "")
+    }
+}
+
 struct PetOrbitQuota: Equatable {
     var accountName: String
     var provider: String
     var kind: QuotaRingKind
     var summary: String
     var refreshedAt: Double?
+    var creditMeters: [QuotaMeter]
 }
 
 struct PetOrbitAgent: Identifiable, Equatable {
@@ -263,13 +273,36 @@ enum PetOrbitLayout {
     }
 
     private static func orbitQuota(_ quota: Quota, now: Date) -> PetOrbitQuota? {
-        guard let item = QuotaRingModel.items(quota).first, item.kind != .empty else { return nil }
+        var kind = QuotaRingModel.items(quota).first?.kind ?? .empty
+        var creditMeters: [QuotaMeter] = []
+        if quota.windows.isEmpty {
+            let meters = quota.visibleMeters.filter { $0.orbitCreditAmount != nil }
+            if isQoderCredits(quota) {
+                creditMeters = ["addOnQuota", "userQuota"].compactMap { id in meters.first { $0.id == id } }
+            }
+            if creditMeters.isEmpty, let meter = meters.first(where: { $0.fraction != nil }) ?? meters.first {
+                creditMeters = [meter]
+            }
+            if let meter = creditMeters.first, kind == .empty || !isQoderCredits(quota) {
+                if let fraction = meter.fraction {
+                    kind = .single(QuotaRingArc(remaining: 100 - fraction * 100, resetsAt: meter.resetsAt,
+                                                windowMinutes: nil, unused: false, name: meter.label))
+                } else if let amount = meter.orbitCreditAmount {
+                    kind = .coin(amount: amount, low: quota.isAvailable == false)
+                }
+            }
+        }
+        guard kind != .empty else { return nil }
+        let creditSummary = creditMeters.compactMap { meter in
+            meter.orbitCreditAmount.map { L(meter.label) + " " + $0 }
+        }.joined(separator: " · ")
         return PetOrbitQuota(
             accountName: quota.name,
             provider: quota.provider,
-            kind: item.kind,
-            summary: PetOrbitLayout.formatQuotaSummary(item.kind, now: now),
-            refreshedAt: quota.snapshotAge
+            kind: kind,
+            summary: creditSummary.isEmpty ? PetOrbitLayout.formatQuotaSummary(kind, now: now) : creditSummary,
+            refreshedAt: quota.snapshotAge,
+            creditMeters: creditMeters
         )
     }
 
@@ -815,32 +848,46 @@ struct PetAgentSessionPopoverView: View {
     private func quotaBadge(_ quota: PetOrbitQuota) -> some View {
         SurfaceTimeline(interval: 30) { context in
             let now = context.date
-            switch quota.kind {
-            case .duo(let top, let bottom):
+            if !quota.creditMeters.isEmpty {
                 VStack(alignment: .trailing, spacing: 1) {
-                    Text("\(top.label) \(QuotaRingModel.remainingText(top)) · \(QuotaRingModel.resetText(top, now: now))")
+                    ForEach(quota.creditMeters) { meter in
+                        if let amount = meter.orbitCreditAmount {
+                            let reset = meter.resetsAt.flatMap { $0 > 0 ? Format.resetCountdown($0, now: now) : nil }
+                            Text(L(meter.label) + " " + amount + (reset.map { " · " + $0 } ?? ""))
+                                .font(AppFont.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(meter.fraction.map { Palette.quota($0 * 100) } ?? .primary)
+                        }
+                    }
+                }
+            } else {
+                switch quota.kind {
+                case .duo(let top, let bottom):
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text("\(top.label) \(QuotaRingModel.remainingText(top)) · \(QuotaRingModel.resetText(top, now: now))")
+                            .font(AppFont.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(Palette.quota(top.used))
+                        Text("\(bottom.label) \(QuotaRingModel.remainingText(bottom))")
+                            .font(.system(size: 11))
+                            .monospacedDigit()
+                            .foregroundStyle(Palette.quota(bottom.used))
+                    }
+                case .single(let top):
+                    Text("\(QuotaRingModel.remainingText(top)) · \(QuotaRingModel.resetText(top, now: now))")
                         .font(AppFont.caption)
                         .monospacedDigit()
                         .foregroundStyle(Palette.quota(top.used))
-                    Text("\(bottom.label) \(QuotaRingModel.remainingText(bottom))")
-                        .font(.system(size: 11))
+                case .coin(let amount, let low):
+                    Text(amount)
+                        .font(AppFont.caption)
                         .monospacedDigit()
-                        .foregroundStyle(Palette.quota(bottom.used))
+                        .foregroundStyle(low ? Palette.danger : .primary)
+                case .empty:
+                    Text(L("暂无额度"))
+                        .font(AppFont.caption)
+                        .foregroundStyle(.secondary)
                 }
-            case .single(let top):
-                Text("\(QuotaRingModel.remainingText(top)) · \(QuotaRingModel.resetText(top, now: now))")
-                    .font(AppFont.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(Palette.quota(top.used))
-            case .coin(let amount, let low):
-                Text(amount)
-                    .font(AppFont.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(low ? Palette.danger : .primary)
-            case .empty:
-                Text(L("暂无额度"))
-                    .font(AppFont.caption)
-                    .foregroundStyle(.secondary)
             }
         }
     }

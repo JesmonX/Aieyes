@@ -988,6 +988,17 @@ pub fn pi(row: &Value) -> Vec<Event> {
     }
 }
 
+pub fn qoder(row: &Value) -> Vec<Event> {
+    // Compaction logs the synthesized conversation prefix as a user record.
+    // Subsequent tool activity still belongs to the original user turn.
+    if row["type"] == "user"
+        && (row["isCompactSummary"] == true || row["isCompactionPrefix"] == true)
+    {
+        return vec![];
+    }
+    claude(row)
+}
+
 /// Read-only Claude recovery when hooks were not present at session start.
 pub fn claude(row: &Value) -> Vec<Event> {
     let session = field(row, &["sessionId"]);

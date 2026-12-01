@@ -187,6 +187,23 @@ fn classify(config: &toml::Value, env: &[u8]) -> Usage {
     }
 }
 
+fn apply_snapshot(base: &toml::Value, before: &serde_json::Value) -> Option<toml::Value> {
+    let before = before.as_object()?;
+    let mut next = base.clone();
+    let table = next.as_table_mut()?;
+    for key in ["model_provider", "model_providers"] {
+        match before.get(key) {
+            None | Some(serde_json::Value::Null) => {
+                table.remove(key);
+            }
+            Some(value) => {
+                table.insert(key.into(), serde_json::from_value(value.clone()).ok()?);
+            }
+        }
+    }
+    Some(next)
+}
+
 pub(super) fn inspect(args: &[String], env: &[u8], started: Option<SystemTime>) -> Usage {
     #[cfg(unix)]
     let system = std::path::PathBuf::from("/etc/codex/config.toml");
@@ -267,10 +284,12 @@ fn inspect_with_system(
             merge(&mut config, layer);
         }
     }
+    let mut base_configs = vec![config.clone()];
+    let mut history_ambiguous = false;
     if let Some(started) = started {
         let history = home.join(".aieyes/api/default-history.json");
         if history.exists() {
-            let snapshot = (|| -> Option<()> {
+            let candidates = (|| -> Option<Vec<toml::Value>> {
                 let bytes = std::fs::read(history).ok()?;
                 if bytes.len() > 4 * 1024 * 1024 {
                     return None;
@@ -280,36 +299,43 @@ fn inspect_with_system(
                     .duration_since(SystemTime::UNIX_EPOCH)
                     .ok()?
                     .as_secs_f64();
+                let mut candidates = Vec::new();
+                let mut matched = false;
                 for entry in entries {
-                    if started + 1.0 < entry["startedAt"].as_f64()? {
-                        let table = config.as_table_mut()?;
-                        for key in ["model_provider", "model_providers"] {
-                            if entry["before"][key].is_null() {
-                                table.remove(key);
-                            } else {
-                                table.insert(
-                                    key.into(),
-                                    serde_json::from_value(entry["before"][key].clone()).ok()?,
-                                );
-                            }
-                        }
-                        return Some(());
+                    let entry_start = entry["startedAt"].as_f64()?;
+                    if started + 1.0 < entry_start {
+                        candidates.push(apply_snapshot(&config, &entry["before"])?);
+                        matched = true;
+                        break;
                     }
-                    if started <= entry["completedAt"].as_f64()? + 1.0 {
-                        return None;
+                    let entry_end = entry["completedAt"].as_f64()?;
+                    if started <= entry_end + 1.0 {
+                        candidates.push(apply_snapshot(&config, &entry["before"])?);
                     }
                 }
-                Some(())
+                if !matched {
+                    candidates.push(config.clone());
+                }
+                Some(candidates)
             })();
-            if snapshot.is_none() {
-                if profile.is_none() {
-                    return Usage::UnknownProfile;
+            match candidates {
+                Some(candidates) => {
+                    history_ambiguous = candidates.len() > 1;
+                    base_configs = candidates;
                 }
-                incomplete_base = true;
-                config = toml::Value::Table(Default::default());
+                None => {
+                    incomplete_base = true;
+                    history_ambiguous = true;
+                    base_configs = vec![toml::Value::Table(Default::default())];
+                }
             }
         }
     }
+    let unconfirmed = if history_ambiguous {
+        Usage::UnknownProfile
+    } else {
+        fallback
+    };
     let mut alternatives = Vec::new();
     if let Some(profile) = profile {
         if profile.is_empty()
@@ -322,25 +348,27 @@ fn inspect_with_system(
         let Some(file) = read_config(&home.join(format!("{profile}.config.toml")), started) else {
             return Usage::UnknownProfile;
         };
-        let legacy = config.get("profiles").and_then(|v| v.get(profile)).cloned();
-        if file.is_none() && legacy.is_none() {
-            return Usage::UnknownProfile;
-        }
-        // If both generations of profile format exist, only exclude when both
-        // prove independent auth. Don't guess the running CLI's version.
-        for layer in [file, legacy].into_iter().flatten() {
-            let mut alternative = config.clone();
-            merge(&mut alternative, layer);
-            alternatives.push(alternative);
+        for base in &base_configs {
+            let legacy = base.get("profiles").and_then(|v| v.get(profile)).cloned();
+            if file.is_none() && legacy.is_none() {
+                return Usage::UnknownProfile;
+            }
+            // If both generations of profile format exist, only exclude when both
+            // prove independent auth. Don't guess the running CLI's version.
+            for layer in [file.as_ref(), legacy.as_ref()].into_iter().flatten() {
+                let mut alternative = base.clone();
+                merge(&mut alternative, layer.clone());
+                alternatives.push(alternative);
+            }
         }
     } else {
-        alternatives.push(config);
+        alternatives = base_configs;
     }
     let mut answer = None;
     for mut config in alternatives {
         for raw in &overrides {
             if override_value(&mut config, raw).is_none() {
-                return fallback;
+                return unconfirmed;
             }
         }
         let usage = classify(&config, env);
@@ -348,7 +376,7 @@ fn inspect_with_system(
         // profile, lack of an independent credential is not a reason to exempt or
         // block a normal app process from the existing close-and-switch flow.
         if usage == Usage::UnknownProfile && profile.is_none() {
-            return fallback;
+            return unconfirmed;
         }
         if incomplete_base {
             let selected = config.get("model_provider").and_then(toml::Value::as_str);
@@ -364,7 +392,7 @@ fn inspect_with_system(
             if !(usage == Usage::IndependentApi && explicit_independent
                 || selected == Some("openai"))
             {
-                return fallback;
+                return unconfirmed;
             }
         }
         if answer.is_some_and(|old| old != usage) {
@@ -372,7 +400,7 @@ fn inspect_with_system(
         }
         answer = Some(usage);
     }
-    answer.unwrap_or(fallback)
+    answer.unwrap_or(unconfirmed)
 }
 
 #[cfg(test)]
@@ -471,6 +499,85 @@ mod tests {
                 Some(SystemTime::UNIX_EPOCH),
                 &home.join("system.toml")
             ) == Usage::UnknownProfile
+        );
+    }
+
+    #[test]
+    fn default_history_overlap_allows_consistent_states_and_cli_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let api_dir = home.join(".aieyes/api");
+        std::fs::create_dir_all(&api_dir).unwrap();
+        let history = api_dir.join("default-history.json");
+        let system = home.join("system.toml");
+        let env = format!("CODEX_HOME={}\0", home.display());
+        let launched = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_795_695_274);
+        let plain = vec!["codex".into()];
+        let forced_openai = vec![
+            "codex".into(),
+            "app-server".into(),
+            "-c".into(),
+            "model_provider=\"openai\"".into(),
+        ];
+        let forced_api = vec![
+            "codex".into(),
+            "-c".into(),
+            "model_provider=\"gateway\"".into(),
+            "-c".into(),
+            "model_providers.gateway.base_url=\"https://fixture.invalid/v1\"".into(),
+            "-c".into(),
+            "model_providers.gateway.experimental_bearer_token=\"FIXTURE_SECRET\"".into(),
+            "-c".into(),
+            "model_providers.gateway.requires_openai_auth=false".into(),
+        ];
+
+        // Overlapping account -> account transition agrees on Usage::Account.
+        std::fs::write(home.join("config.toml"), "model_provider = \"openai\"\n").unwrap();
+        std::fs::write(
+            &history,
+            r#"[{"startedAt":1795695274.003,"completedAt":1795695274.019,"before":{"model_provider":"openai","model_providers":{}}}]"#,
+        )
+        .unwrap();
+        assert!(
+            inspect_with_system(&plain, env.as_bytes(), Some(launched), &system) == Usage::Account
+        );
+        assert!(
+            inspect_with_system(&forced_openai, env.as_bytes(), Some(launched), &system)
+                == Usage::Account
+        );
+
+        // Overlapping API -> account transition blocks plain launches, but explicit -c overrides still prove auth.
+        std::fs::write(
+            &history,
+            r#"[{"startedAt":1795695274.003,"completedAt":1795695274.019,"before":{"model_provider":"gateway","model_providers":{"gateway":{"base_url":"https://gateway.invalid","experimental_bearer_token":"present","requires_openai_auth":false}}}}]"#,
+        )
+        .unwrap();
+        assert!(
+            inspect_with_system(&plain, env.as_bytes(), Some(launched), &system)
+                == Usage::UnknownProfile
+        );
+        assert!(
+            inspect_with_system(&forced_openai, env.as_bytes(), Some(launched), &system)
+                == Usage::Account
+        );
+
+        // Incomplete history (missing completedAt) blocks plain launches, while complete -c overrides succeed.
+        std::fs::write(
+            &history,
+            r#"[{"startedAt":1795695274.003,"before":{"model_provider":"openai","model_providers":{}}}]"#,
+        )
+        .unwrap();
+        assert!(
+            inspect_with_system(&plain, env.as_bytes(), Some(launched), &system)
+                == Usage::UnknownProfile
+        );
+        assert!(
+            inspect_with_system(&forced_openai, env.as_bytes(), Some(launched), &system)
+                == Usage::Account
+        );
+        assert!(
+            inspect_with_system(&forced_api, env.as_bytes(), Some(launched), &system)
+                == Usage::IndependentApi
         );
     }
 }

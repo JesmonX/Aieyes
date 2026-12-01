@@ -319,51 +319,76 @@ def process_auth_usage(args, env, started, system=pathlib.Path('/etc/codex/confi
         credential = credential or isinstance(helper, str) and os.path.isabs(helper)
         return 'independentApi' if url.scheme in ('http', 'https') and url.hostname and credential else 'unknownProfile'
     import copy
+    import math
     import urllib.parse
+    unconfirmed = fallback
     try:
         home = pathlib.Path(env['CODEX_HOME']) if env.get('CODEX_HOME') else pathlib.Path(env['HOME']) / '.codex'
         if not home.is_absolute(): return fallback
-        config, incomplete_base = {}, False
+        config, incomplete_base, history_ambiguous = {}, False, False
         for path in (system, home / 'config.toml'):
             try: merge(config, load(path) or {})
             except (OSError, ValueError): config, incomplete_base = {}, True
+        base_configs = [config]
         history_path = home / '.aieyes/api/default-history.json'
         if started is not None and history_path.exists():
+            def apply_snapshot(base, before):
+                if not isinstance(before, dict): raise ValueError('invalid config history')
+                value = copy.deepcopy(base)
+                for key in ('model_provider', 'model_providers'):
+                    if before.get(key) is None: value.pop(key, None)
+                    else: value[key] = copy.deepcopy(before[key])
+                return value
+            def timestamp(value):
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                    raise ValueError('invalid config history timestamp')
+                return float(value)
             try:
                 if history_path.stat().st_size > 4*1024*1024: raise ValueError('unconfirmed config history')
-                for entry in json.loads(history_path.read_text()):
-                    if started + 1 < entry['startedAt']:
-                        for key in ('model_provider', 'model_providers'):
-                            if entry['before'].get(key) is None: config.pop(key, None)
-                            else: config[key] = entry['before'][key]
+                entries = json.loads(history_path.read_text())
+                if not isinstance(entries, list): raise ValueError('invalid config history')
+                candidates, matched = [], False
+                for entry in entries:
+                    entry_start = timestamp(entry['startedAt'])
+                    if started + 1 < entry_start:
+                        candidates.append(apply_snapshot(config, entry['before']))
+                        matched = True
                         break
-                    if started <= entry['completedAt'] + 1: raise ValueError('configuration changed during process launch')
+                    entry_end = timestamp(entry['completedAt'])
+                    if started <= entry_end + 1:
+                        candidates.append(apply_snapshot(config, entry['before']))
+                if not matched:
+                    candidates.append(config)
+                base_configs = candidates
+                history_ambiguous = len(base_configs) > 1
             except (OSError, ValueError, KeyError, TypeError):
-                if profile is None: return 'unknownProfile'
-                config, incomplete_base = {}, True
+                incomplete_base, history_ambiguous = True, True
+                base_configs = [{}]
+        unconfirmed = 'unknownProfile' if history_ambiguous else fallback
         alternatives = []
         if profile is not None:
             if not re.fullmatch(r'[A-Za-z0-9_-]+', profile): return 'unknownProfile'
             file = load(home / (profile + '.config.toml'), check_launch=True)
-            legacy = config.get('profiles', {}).get(profile)
-            if file is None and legacy is None: return 'unknownProfile'
-            for layer in (file, legacy):
-                if layer is not None:
-                    value = copy.deepcopy(config); merge(value, layer); alternatives.append(value)
-        else: alternatives.append(config)
+            for base in base_configs:
+                legacy = base.get('profiles', {}).get(profile)
+                if file is None and legacy is None: return 'unknownProfile'
+                for layer in (file, legacy):
+                    if layer is not None:
+                        value = copy.deepcopy(base); merge(value, layer); alternatives.append(value)
+        else: alternatives = [copy.deepcopy(base) for base in base_configs]
         answers = set()
         for config in alternatives:
             for text in overrides: override(config, text)
             usage = classify(config)
-            if usage == 'unknownProfile' and profile is None: return fallback
+            if usage == 'unknownProfile' and profile is None: return unconfirmed
             if incomplete_base:
                 selected = config.get('model_provider')
                 explicit = config.get('model_providers', {}).get(selected, {}).get('requires_openai_auth') is False
-                if not (usage == 'independentApi' and explicit or selected == 'openai'): return fallback
+                if not (usage == 'independentApi' and explicit or selected == 'openai'): return unconfirmed
             answers.add(usage)
         return answers.pop() if len(answers) == 1 else 'unknownProfile'
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return fallback
+        return unconfirmed
 
 
 def default_selection(args):

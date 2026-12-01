@@ -428,6 +428,9 @@ fn session_action(provider: &str, path: &[&str], key: &str) -> Action {
         "claude" | "qoder" | "qoder-cn" => match path {
             [] => match key {
                 "message" => Action::Filter,
+                "isCompactSummary" | "isCompactionPrefix" if provider != "claude" => {
+                    Action::KeepAll
+                }
                 "type" | "timestamp" | "sessionId" | "entrypoint" | "parentSessionId"
                 | "parent_session_id" | "isSidechain" | "agentId" | "isMeta"
                 | "isApiErrorMessage" | "uuid" | "parentUuid" | "subtype" => Action::KeepAll,

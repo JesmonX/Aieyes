@@ -222,7 +222,7 @@ struct CodexAccountsView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(prepared.processes ?? []) { process in
                             VStack(alignment: .leading, spacing: 3) {
-                                Text("\(process.name) · PID \(process.pid)")
+                                Text("\(process.name) · PID \(String(process.pid))")
                                 if let parent = process.parentPid { Text(L("父进程 PID {0}" , parent)).font(AppFont.secondary).foregroundStyle(.secondary) }
                                 if !process.canClose { Text(process.blockingReason ?? L("无法确认归属，请手动关闭后重新检查")).foregroundStyle(Palette.warn) }
                             }

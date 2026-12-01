@@ -118,6 +118,7 @@ def _session_action(provider, path, key):
     # claude / qoder / default
     if path == ():
         if key == 'message': return 'filter'
+        if provider in ('qoder', 'qoder-cn') and key in ('isCompactSummary','isCompactionPrefix'): return 'keep'
         if key in ('type', 'timestamp', 'sessionId', 'entrypoint', 'parentSessionId', 'parent_session_id',
                    'isSidechain', 'agentId', 'isMeta', 'isApiErrorMessage', 'uuid', 'parentUuid', 'subtype'):
             return 'keep'
@@ -823,6 +824,8 @@ def codex_async_answers(v):
 
 def metadata(v, provider, hook):
     if hook: return [{k: value for k, value in v.items() if k in EVENT_KEYS}]
+    if provider in ('qoder', 'qoder-cn') and v.get('type') == 'user' and (v.get('isCompactSummary') is True or v.get('isCompactionPrefix') is True):
+        return []
     if provider in ('pi','omp'):return pi_metadata(v)
     if provider in ('kimi','codebuddy','deepseek-harness','grok','copilot'):
         return native_metadata(v,provider)
@@ -831,6 +834,8 @@ def metadata(v, provider, hook):
         p = v.get('payload') or {}; key = (v.get('type'), p.get('type'))
         kinds = {('event_msg','task_started'):'start',('event_msg','task_complete'):'complete',('event_msg','turn_aborted'):'interrupted',('event_msg','error'):'failed',('response_item','reasoning'):'thinking',('response_item','function_call'):'tool',('response_item','custom_tool_call'):'tool',('response_item','function_call_output'):'output',('response_item','custom_tool_call_output'):'output'}
         kind = 'identity' if v.get('type') == 'session_meta' else kinds.get(key)
+        if key == ('event_msg', 'task_complete') and isinstance(p.get('error'), dict):
+            kind = 'failed'
         answered = codex_async_answers(v)
         if answered:kind = 'async_answers'
         if not kind:return []

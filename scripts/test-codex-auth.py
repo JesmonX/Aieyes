@@ -476,4 +476,33 @@ class CoordinatorTests(unittest.TestCase):
         self.assertTrue((self.root/'.aieyes/state/abandoned.cancel').exists())
         with self.assertRaises(ValueError): self.call('login.cancel',operationId='../outside')
 
+    def test_default_history_overlap_allows_consistent_states_and_cli_overrides(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = pathlib.Path(directory).resolve()
+            api_dir = home / '.aieyes/api'
+            api_dir.mkdir(parents=True)
+            history = api_dir / 'default-history.json'
+            system = home / 'system.toml'
+            env = dict(CODEX_HOME=str(home))
+            launched = 1795695274.0
+            plain = ['codex']
+            forced_openai = ['codex', 'app-server', '-c', 'model_provider="openai"']
+            forced_api = [
+                'codex', '-c', 'model_provider="gateway"',
+                '-c', 'model_providers.gateway.base_url="https://fixture.invalid/v1"',
+                '-c', 'model_providers.gateway.experimental_bearer_token="FIXTURE_SECRET"',
+                '-c', 'model_providers.gateway.requires_openai_auth=false',
+            ]
+            (home / 'config.toml').write_text('model_provider = "openai"\n')
+            history.write_text(json.dumps([dict(startedAt=1795695274.003, completedAt=1795695274.019, before=dict(model_provider='openai', model_providers={}))]))
+            self.assertEqual(a.process_auth_usage(plain, env, launched, system=system), 'account')
+            self.assertEqual(a.process_auth_usage(forced_openai, env, launched, system=system), 'account')
+            history.write_text(json.dumps([dict(startedAt=1795695274.003, completedAt=1795695274.019, before=dict(model_provider='gateway', model_providers=dict(gateway=dict(base_url='https://gateway.invalid', experimental_bearer_token='present', requires_openai_auth=False))))]))
+            self.assertEqual(a.process_auth_usage(plain, env, launched, system=system), 'unknownProfile')
+            self.assertEqual(a.process_auth_usage(forced_openai, env, launched, system=system), 'account')
+            history.write_text(json.dumps([dict(startedAt=1795695274.003, before=dict(model_provider='openai', model_providers={}))]))
+            self.assertEqual(a.process_auth_usage(plain, env, launched, system=system), 'unknownProfile')
+            self.assertEqual(a.process_auth_usage(forced_openai, env, launched, system=system), 'account')
+            self.assertEqual(a.process_auth_usage(forced_api, env, launched, system=system), 'independentApi')
+
 if __name__=='__main__': unittest.main()
