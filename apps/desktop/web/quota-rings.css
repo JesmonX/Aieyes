@@ -226,7 +226,6 @@ button.quota-tile:is(:hover,:focus-visible) .ring-swap-time { display:none; }
 .dial-credit-measure::after { content:attr(data-value); }
 .dial-credit > span + span { border-top:1px solid var(--border); padding-top:3px; }
 .dial-credit-buckets { display:flex; flex-wrap:wrap; justify-content:center; gap:0 2px; color:var(--muted); }
-.ring-credit-symbol { font-size:var(--font-secondary); color:var(--muted); }
 .meter-credit-ratio { white-space:normal; overflow-wrap:anywhere; }
 .quota-tile:is([data-provider=qoder],[data-provider=qoder-cn]) .tile-times { container-type:inline-size; }
 .qoder-credit-ratio { display:grid; grid-template-columns:auto minmax(0,1fr); column-gap:4px; align-items:baseline; font-size:var(--font-caption); line-height:1.25; }

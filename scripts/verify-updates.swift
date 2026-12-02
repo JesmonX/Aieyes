@@ -4,6 +4,36 @@ import Combine
 @testable import Aieyes
 
 @main struct VerifyUpdates {
+    static func verifyMarkdown() throws {
+        struct Fixture: Decodable { let markdown: String; let link: String }
+        let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("fixtures/update-notes.json")
+        let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: path))
+        let blocks = UpdateMarkdown.blocks(fixture.markdown)
+        let headings = blocks.compactMap { block -> Int? in if case .heading(let level, _) = block.content { return level }; return nil }
+        precondition(headings == [1, 2])
+        precondition(blocks.compactMap(\.marker) == ["•", "◦", "•", "3.", "4."])
+        precondition(blocks.contains { $0.depth == 2 } && blocks.contains { $0.quoted })
+        precondition(blocks.contains { if case .code(let text) = $0.content { return text == "echo '**literal** <script>code()</script>'\n" }; return false })
+        precondition(blocks.contains { if case .divider = $0.content { return true }; return false })
+        var links: [String] = [], hasBold = false, hasCode = false, hasImageText = false
+        for block in blocks {
+            if case .table(let rows) = block.content {
+                precondition(rows.count == 2 && rows[0].header && !rows[1].header && rows.allSatisfy { $0.cells.count == 2 })
+            }
+            guard case .paragraph(let text) = block.content else { continue }
+            hasImageText = hasImageText || String(text.characters) == "图片说明"
+            for run in text.runs {
+                precondition(run.imageURL == nil)
+                if let link = run.link { links.append(link.absoluteString) }
+                hasBold = hasBold || run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true
+                hasCode = hasCode || run.inlinePresentationIntent?.contains(.code) == true
+            }
+        }
+        precondition(links == [fixture.link] && hasBold && hasCode && hasImageText)
+        for value in ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,test", "aieyes://settings", "https://user:password@example.com"] {
+            precondition(!UpdateMarkdown.webURL(URL(string: value)!))
+        }
+    }
     /// Bundled release notes: each language heading selects its own part, in any order and any
     /// number of times (the same cases as scripts/test-experience-ui.cjs).
     static func verifyReleaseNotes() {
@@ -45,6 +75,7 @@ import Combine
         precondition(shipped.english.items.count == 3 && shipped.chinese.items.count == 3, "v0.2.14 lists Chinese before English")
     }
     @MainActor static func main() async {
+        try! verifyMarkdown()
         verifyReleaseNotes()
         let suite = "aieyes-updates-test-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
@@ -98,6 +129,6 @@ import Combine
         updater.finishedInstallationAttempt = { resumed = true }
         updater.dismissUpdateInstallation()
         precondition(resumed && acknowledgements == 5)
-        print("macOS update states, preferences, cancellation, signature failure and restart preparation passed")
+        print("macOS Markdown headings/lists/code/tables, safe links, update states, preferences, cancellation, signature failure and restart preparation passed")
     }
 }

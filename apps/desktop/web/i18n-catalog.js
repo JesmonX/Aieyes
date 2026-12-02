@@ -4098,6 +4098,7 @@ globalThis.AieyesMessages = {
   "复制失败": "Copy failed",
   "此版本没有变更记录链接": "This version has no changelog link",
   "无法打开浏览器：{0}": "Could not open the browser: {0}",
+  "更新说明链接无效": "Invalid release notes link",
   "正在计算用量": "Calculating usage",
   "查询已取消": "Query cancelled",
   "打开此会话": "Open this session",

@@ -430,6 +430,7 @@ fn main() {
         select_local_path,
         check_local_path,
         updates::updates_info,
+        updates::updates_open_link,
         updates::updates_check,
         updates::updates_panel_check,
         updates::updates_install,

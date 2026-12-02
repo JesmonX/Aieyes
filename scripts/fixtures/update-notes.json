@@ -1,0 +1,4 @@
+{
+  "markdown": "# Aieyes 更新\n\n## 改进与修复\n\n支持 **粗体**、*强调*、~~删除线~~ 和 `inline_code`。\n\n- 第一项\n  - 嵌套项目\n- 第二项\n\n3. 第三步\n4. 第四步\n\n> 更新后可继续使用已有配置。\n\n```sh\necho '**literal** <script>code()</script>'\n```\n\n| 平台 | 状态 |\n| --- | --- |\n| Windows | **已修复** |\n\n---\n\n[完整变更](https://github.com/JesmonX/Aieyes/compare/v0.2.18...v0.2.19)\n\n![图片说明](https://example.invalid/image.png)\n\n<script>globalThis.updateNotesExecuted = true</script>\n<img src=x onerror=bad()>\n\n[危险链接](javascript:alert%281%29) [本地文件](file:///etc/passwd) [内嵌页面](data:text/html,test) [应用链接](aieyes://settings)\n",
+  "link": "https://github.com/JesmonX/Aieyes/compare/v0.2.18...v0.2.19"
+}

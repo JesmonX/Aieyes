@@ -429,7 +429,7 @@ struct QuotaRingTile: View {
     @ViewBuilder private var center: some View {
         let font = Font.system(size: compact ? DesignTokens.fontCaption : DesignTokens.fontCaption + 1, weight: DesignTokens.weightStrong)
         if item.meter != nil || isQoderCredits(item.quota) && !item.quota.visibleMeters.isEmpty {
-            Image(systemName: "c.circle").font(AppFont.caption).foregroundStyle(.secondary)
+            ProviderMark(provider: item.quota.provider, size: size * 0.5)
         } else {
         switch item.kind {
         case .duo(let top, let bottom):

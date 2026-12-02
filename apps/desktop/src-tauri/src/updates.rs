@@ -331,6 +331,11 @@ pub fn updates_info(app: AppHandle) -> Status {
         .clone()
 }
 #[tauri::command]
+pub fn updates_open_link(window: tauri::WebviewWindow, url: String) -> Result<(), String> {
+    require_main(&window)?;
+    crate::whats_new::open_web_link(&url)
+}
+#[tauri::command]
 pub async fn updates_check(app: AppHandle, window: tauri::WebviewWindow) -> Result<Status, String> {
     require_main(&window)?;
     check(&app, true).await

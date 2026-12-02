@@ -1,8 +1,20 @@
 (() => {
   const escape = (value) => window.AieyesUI.escapeHTML(value);
   const invoke = (command, args) => window.__TAURI__.core.invoke(command, args);
+  const markdown = window.markdownit({ html: false, breaks: false, linkify: false });
+  // Release notes are remote text. Render Markdown without HTML or automatic image requests;
+  // only ordinary web links can leave the app, through the native browser command below.
+  markdown.validateLink = (value) => {
+    try {
+      const url = new URL(value);
+      return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password && !/[\u0000-\u0020\u007f]/.test(value);
+    } catch (_) {return false;}
+  };
+  markdown.renderer.rules.image = (tokens, index, options, env) => escape(markdown.renderer.renderInlineAsText(tokens[index].children ?? [], options, env));
+  markdown.renderer.rules.table_open = () => '<div class="update-notes-table" tabindex="0" role="region" aria-labelledby="update-title"><table>';
+  markdown.renderer.rules.table_close = () => '</table></div>';
   let status = { currentVersion: '', phase: 'idle', message: '', automatic: true, prompt: false };
-  let dialog = null,submitting = false,preparing = false,cancelled = false,answer = null,waited = '';
+  let dialog = null,renderedNotes = null,submitting = false,preparing = false,cancelled = false,answer = null,waited = '';
   const busy = () => preparing || submitting || ['checking', 'downloading', 'verifying', 'installing'].includes(status.phase);
   const installing = () => ['downloading', 'verifying', 'installing'].includes(status.phase);
   function settingsHTML() {
@@ -49,7 +61,8 @@
   }
   function renderDialog() {
     dialog.querySelector('#update-versions').textContent = AieyesI18n.t("当前版本 v{0} → 新版本 v{1}", status.currentVersion, status.latestVersion ?? '—');
-    dialog.querySelector('#update-notes').textContent = status.notes || AieyesI18n.t("此版本包含改进与修复。");
+    const notes = status.notes?.trim() ? status.notes : AieyesI18n.t("此版本包含改进与修复。");
+    if (notes !== renderedNotes) {dialog.querySelector('#update-notes').innerHTML = markdown.render(notes);renderedNotes = notes;}
     const message = dialog.querySelector('#update-message');if (status.phase === 'error') AieyesUI.showError(message, status.message, AieyesI18n.t("更新未完成"));else if (message.textContent !== AieyesI18n.message(status.message)) message.textContent = AieyesI18n.message(status.message);message.classList.toggle('error', status.phase === 'error');
     const progress = dialog.querySelector('progress');progress.hidden = !installing();
     if (status.total > 0) {progress.max = Math.max(status.total, status.downloaded);progress.value = status.downloaded;} else {progress.removeAttribute('value');}
@@ -62,11 +75,19 @@
   function present() {
     if (!dialog) {
       dialog = document.createElement('dialog');dialog.id = 'update-dialog';dialog.setAttribute('aria-labelledby', 'update-title');
-      dialog.innerHTML = `<div class="dialog-head"><h2 id="update-title">${AieyesI18n.t("Aieyes 更新")}</h2></div><p id="update-versions"></p><div id="update-notes"></div><p id="update-message" role="status"></p><progress hidden></progress><p id="update-bytes"></p><div class="dialog-foot"><button id="update-later">${AieyesI18n.t("稍后")}</button><button id="update-install" class="primary">${AieyesI18n.t("更新并重启")}</button></div>`;
+      dialog.innerHTML = `<div class="dialog-head"><h2 id="update-title">${AieyesI18n.t("Aieyes 更新")}</h2></div><p id="update-versions"></p><div id="update-notes" tabindex="0" role="region" aria-labelledby="update-title"></div><p id="update-message" role="status"></p><progress hidden></progress><p id="update-bytes"></p><div class="dialog-foot"><button id="update-later">${AieyesI18n.t("稍后")}</button><button id="update-install" class="primary">${AieyesI18n.t("更新并重启")}</button></div>`;
       document.body.append(dialog);
       dialog.oncancel = (event) => {event.preventDefault();if (!busy()) later();};
       dialog.querySelector('#update-later').onclick = later;
       dialog.querySelector('#update-install').onclick = install;
+      const openLink = (event) => {
+        const link = event.target.closest('a[href]');
+        if (!link || event.type === 'auxclick' && event.button !== 1) return;
+        event.preventDefault();
+        if (markdown.validateLink(link.href)) void invoke('updates_open_link', { url: link.href }).catch((error) => notify(String(error), 'error'));
+      };
+      dialog.querySelector('#update-notes').addEventListener('click', openLink);
+      dialog.querySelector('#update-notes').addEventListener('auxclick', openLink);
     }
     renderDialog();
     if (!dialog.open) dialog.showModal();

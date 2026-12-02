@@ -250,7 +250,7 @@ struct UpdateWindowView: View {
         VStack(alignment: .leading, spacing: 16) {
             Text(L("Aieyes 更新")).font(AppFont.title)
             Text(L("当前版本 v{0} → 新版本 v{1}" , updater.currentVersion, updater.latestVersion)).font(AppFont.section)
-            ScrollView { Text(updater.notes.isEmpty ? L("此版本包含改进与修复。") : updater.notes).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }.frame(maxHeight: .infinity)
+            ScrollView { UpdateNotesView(markdown: updater.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? L("此版本包含改进与修复。") : updater.notes) }.frame(maxHeight: .infinity)
             if updater.phase == "error" { ErrorNotice(message: updater.message, context: L("更新未完成")) }
             else { Text(L(updater.message)).font(AppFont.secondary).foregroundStyle(.secondary) }
             if updater.phase == "downloading" { UpdateProgressView(progress: updater.progress) }

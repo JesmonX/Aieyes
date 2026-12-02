@@ -331,7 +331,30 @@ body.editor-open { overflow: hidden; }
 #quota-dialog .quota-dialog-body { min-height: 0; overflow: auto; padding-top: 12px; }
 #update-dialog { width: min(540px, calc(100vw - 40px)); padding: 24px; font-size: var(--font-body); }
 #update-dialog::backdrop { background: rgb(0 0 0 / 25%); }
-#update-notes { max-height: 40vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
+#update-notes { max-height: 40vh; overflow: auto; overflow-wrap: anywhere; line-height: 1.6; }
+#update-notes > :first-child { margin-top: 0; }
+#update-notes > :last-child { margin-bottom: 0; }
+#update-notes :is(h1,h2,h3,h4,h5,h6) { margin: 18px 0 8px; font-family: inherit; font-weight: var(--weight-strong); line-height: 1.4; }
+#update-notes h1 { font-size: var(--font-title); }
+#update-notes h2 { font-size: var(--font-section); }
+#update-notes :is(h3,h4,h5,h6) { font-size: var(--font-body); }
+#update-notes :is(p,ul,ol,blockquote,pre,.update-notes-table) { margin: 0 0 12px; }
+#update-notes :is(ul,ol) { padding-left: 24px; }
+#update-notes li + li { margin-top: 8px; }
+#update-notes li > :is(ul,ol) { margin-top: 8px; margin-bottom: 0; }
+#update-notes li > p:last-child { margin-bottom: 0; }
+#update-notes a { color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }
+#update-notes code { font-family: var(--font-code); font-size: var(--font-secondary); padding: 1px 4px; border-radius: var(--radius-control); background: var(--surface-sunken); }
+#update-notes pre { max-width: 100%; overflow: auto; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-sunken); white-space: pre; overflow-wrap: normal; }
+#update-notes pre code { padding: 0; background: none; }
+#update-notes blockquote { padding-left: 12px; border-left: 3px solid var(--border); color: var(--muted); }
+#update-notes blockquote > :last-child { margin-bottom: 0; }
+#update-notes hr { border: 0; border-top: 1px solid var(--border); margin: 16px 0; }
+#update-notes .update-notes-table { overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-control); }
+#update-notes table { width: 100%; border-collapse: collapse; font-size: inherit; }
+#update-notes :is(th,td) { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border); }
+#update-notes th { background: var(--surface-sunken); font-weight: var(--weight-strong); }
+#update-notes tbody tr:last-child td { border-bottom: 0; }
 #update-dialog progress { width: 100%; }
 #update-message, #update-bytes { font-size: var(--font-secondary); overflow-wrap: anywhere; }
 .update-settings .actions { margin-top: 12px; }

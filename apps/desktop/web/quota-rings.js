@@ -290,7 +290,7 @@
   }
   function tileCenter(m) {
     const value = m.ring,number = (a) => `<span class="ring-num" data-level="${level(a.remaining)}">${Math.round(a.remaining)}</span>`;
-    if ((m.meter || isQoderCredits(m.q) && visibleMeters(m.q).length) && value.kind !== 'error') return '<span class="ring-credit-symbol" aria-hidden="true">Ⓒ</span>';
+    if ((m.meter || isQoderCredits(m.q) && visibleMeters(m.q).length) && value.kind !== 'error') return mark(m.q.provider);
     if (value.kind === 'duo') return number(value.top) + number(value.bottom);
     if (value.kind === 'single') return number(value.top);
     if (value.kind === 'coin' && ['deepseek','deepseek-harness'].includes(m.q.provider)) return `<span class="ring-amount tile-balance-total" title="${esc(value.amount)}"${value.low ? ' data-level="danger"' : ''}><span class="tile-balance-value">${esc(value.amount)}</span></span>`;
