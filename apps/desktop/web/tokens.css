@@ -345,7 +345,62 @@
 :root[data-platform=windows] {
   --font-ui:"Aieyes HarmonyOS Sans SC","Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif;
   --font-display:var(--font-ui);
+  --font-body:14px;
+  --font-secondary:12.5px;
+  --font-caption:11.5px;
+  --font-entry:12.5px;
+  --font-nav:13px;
+  --font-section:15.5px;
+  --font-title:20px;
+  --font-card-title:14px;
+  --font-panel-title:16.5px;
+  --font-panel-overview:15px;
+  --font-number:26px;
+  --font-hint:11.5px;
+  --line-body:21px;
+  --line-secondary:18px;
+  --line-caption:16px;
+  --line-section:21px;
+  --line-title:26px;
+  --line-number:30px;
+  --radius-control:8px;
+  --radius-account-switch:8px;
+  --radius-nav:9px;
+  --radius-sub:10px;
+  --radius-card:14px;
+  --radius-overlay:14px;
+  --radius-dialog:16px;
+  --radius-badge:5px;
+  --win-pill-track:color-mix(in srgb,var(--ink) 6%,transparent);
+  --win-pill-border:color-mix(in srgb,var(--ink) 8%,transparent);
+  --win-pill-hover:color-mix(in srgb,var(--ink) 5%,transparent);
+  --win-pill-thumb:#ffffff;
+  --win-pill-thumb-shadow:0 1px 3px rgba(20,24,34,.10),0 0 0 1px rgba(20,24,34,.05);
   --window-radius:8px;
+}
+:root[data-platform=windows][data-theme=dark] {
+  --win-pill-track:color-mix(in srgb,var(--ink) 7.5%,transparent);
+  --win-pill-border:color-mix(in srgb,var(--ink) 9%,transparent);
+  --win-pill-hover:color-mix(in srgb,var(--ink) 6%,transparent);
+  --win-pill-thumb:#36363f;
+  --win-pill-thumb-shadow:inset 0 1px 0 rgba(255,255,255,.10),0 2px 6px rgba(0,0,0,.35);
+}
+:root[data-platform=windows][data-surface=panel] {
+  --font-body:13px;
+  --font-secondary:12px;
+  --font-caption:11px;
+  --font-entry:12px;
+  --font-section:14px;
+  --font-card-title:13.5px;
+  --font-panel-title:15px;
+  --font-panel-overview:14px;
+  --font-number:20px;
+  --font-hint:11px;
+  --line-body:18px;
+  --line-secondary:16px;
+  --line-caption:14px;
+  --line-section:19px;
+  --line-number:24px;
 }
 /* Windows 10 windows are square (material.rs reshape), so the web pane drops its radius too. */
 :root[data-corners=square] { --window-radius:0px; }

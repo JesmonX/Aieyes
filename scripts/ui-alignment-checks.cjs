@@ -174,7 +174,7 @@ module.exports=async function verifyAlignment({browser,url,data,installFixture,o
         });
         assert(!panel.overflow,'compact panel fits its client area');
         near(panel.tabs.width,design['panel-tabs-width'],'visible segmented picker width');
-        near(panel.tabs.height,design['control-compact-height'],'visible segmented picker height');
+        near(panel.tabs.height,platform==='windows'?design['control-md-compact']:design['control-compact-height'],'visible segmented picker height');
         near(panel.head.height,design['panel-head-icon-size']+2*design['panel-head-padding-y']+design['border-width'],'header height');
         near(panel.tabs.x+panel.tabs.width/2,viewport.width/2,'segmented picker remains centered');
         near(panel.head.bottom,panel.body.y,'panel body begins below fixed header');

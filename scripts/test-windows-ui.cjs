@@ -54,7 +54,7 @@ function installFixture(data) {
           values:[...document.querySelectorAll('.stat-value')].map(el=>getComputedStyle(el).fontSize),
         }));
         for(const height of sizes.bars)assert.equal(height,'4px');
-        for(const fontSize of sizes.values)assert.equal(fontSize,'24px');
+        for(const fontSize of sizes.values)assert.equal(fontSize,'26px');
         if(scenario==='single'&&!dark){
           const width=await page.evaluate(()=>innerWidth);
           const initial=await page.locator('aside').evaluate(el=>el.getBoundingClientRect().width);

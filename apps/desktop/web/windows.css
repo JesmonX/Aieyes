@@ -40,6 +40,33 @@ html:is([data-platform=windows],[data-platform=linux])[data-theme=dark]:is([data
 /* The original select still owns its intrinsic width, form value and validity.
    Its proxy occupies exactly the same rectangle, including at fractional DPI. */
 /* Overlay enter/exit transitions are shared by every platform that supports them (controls.css). */
+/* Windows typography scale, rounder shapes, and capsule control geometry (v3 Nordic Glass). */
+html[data-platform=windows] :is(aside nav button,.workspace-help > summary) { font-size:var(--font-nav); border-radius:var(--radius-nav); }
+html[data-platform=windows] .quota-title h3 { font-size:var(--font-card-title); }
+html[data-platform=windows]:not([data-surface=panel]) :is(.quota-heading,.overview-heading) h2 { font-size:var(--font-panel-title); }
+html[data-platform=windows] .subscription-badge { font-size:var(--font-caption); padding:1px 8px; }
+html[data-platform=windows] :is(dialog,#quota-dialog) { border-radius:var(--radius-dialog); }
+html[data-platform=windows] .card :is(.resource-block,.server-gpu,.server-filesystems,.server-network-rates) { border-radius:var(--radius-sub); }
+html[data-platform=windows] .settings-categories button { border-radius:var(--radius-pill); padding-inline:12px; }
+html[data-platform=windows] .overview-usage .analysis-link { border-radius:var(--radius-pill); padding-inline:10px; }
+html[data-platform=windows]:not([data-surface=panel]) .agent-selector { width:fit-content; max-width:100%; padding:3px; border-radius:var(--radius-pill); }
+html[data-platform=windows]:not([data-surface=panel]) .agent-selector:has(> .tab-scroller) { padding:0; }
+html[data-platform=windows][data-surface=panel] .panel-body .agent-selector { width:100%; border-radius:var(--radius-pill); }
+html[data-platform=windows] .agent-selector .tab-scroller { padding:3px; gap:2px; }
+html[data-platform=windows][data-surface=panel] .panel-body .agent-selector .tab-scroller { padding:2px; gap:2px; }
+html[data-platform=windows] .agent-selector > [data-scroll-tabs] { border-radius:var(--radius-pill); }
+html[data-platform=windows] .agent-selector button:not([data-scroll-tabs]) { min-height:28px; padding:4px 13px; border-radius:var(--radius-pill); }
+html[data-platform=windows][data-surface=panel] .panel-body .agent-selector button:not([data-scroll-tabs]) { min-height:24px; padding:3px 10px; }
+html[data-platform=windows] .settings-agent-selector .agent-common { flex-basis:auto; gap:2px; }
+@container agent-settings (max-width:720px) {
+  html[data-platform=windows] .settings-agent-selector .agent-common { border-radius:var(--radius-card); }
+}
+html[data-platform=windows] :is(.segmented,.metric-picker,.panel-tabs) { display:inline-flex; align-items:center; gap:2px; padding:3px; border-radius:var(--radius-pill); }
+html[data-platform=windows] .panel-tabs { padding:2px; box-sizing:border-box; }
+html[data-platform=windows] :is(.segmented,.metric-picker,.panel-tabs) > button { min-height:var(--control-compact-height); padding:2px 11px; border-radius:var(--radius-pill); }
+html[data-platform=windows] .panel-tabs > button { min-height:22px; padding:1px 9px; }
+html[data-platform=windows] .quota-style-switch > button { width:28px; min-height:24px; padding:0; }
+html[data-platform=windows] :is(.quota-heading[data-show-labels],.quota-view-menu) .quota-style-switch > button { width:auto; padding:0 10px; gap:5px; }
 }
 
 @layer overrides {
@@ -68,6 +95,28 @@ html:is([data-platform=windows],[data-platform=linux])[data-theme=dark]:is([data
     background:var(--win-selected); box-shadow:none;
   }
   html[data-platform=windows] aside nav button.active { --win-selected:var(--accent); color:var(--accent-ink); }
+  /* Capsule track and elevated pill thumb surfaces (non-high-contrast). */
+  html[data-platform=windows] :is(.agent-selector,.segmented,.metric-picker,.panel-tabs) {
+    background:var(--win-pill-track); border:1px solid var(--win-pill-border); box-shadow:none;
+  }
+  html[data-platform=windows] :is(.agent-selector button:not([data-scroll-tabs]),.segmented > button,.metric-picker > button,.panel-tabs > button) {
+    color:var(--muted); border:0; box-shadow:none;
+  }
+  html[data-platform=windows] :is(.agent-selector button:not([data-scroll-tabs]),.segmented > button,.metric-picker > button,.panel-tabs > button):not(.active):not([aria-pressed=true]) {
+    background:transparent;
+  }
+  html[data-platform=windows] :is(.agent-selector button:not([data-scroll-tabs]),.segmented > button,.metric-picker > button,.panel-tabs > button):not(.active):not([aria-pressed=true]):enabled:hover {
+    background:var(--win-pill-hover); color:var(--ink);
+  }
+  html[data-platform=windows] :is(.agent-selector button[aria-pressed=true],.segmented > button[aria-pressed=true]) {
+    background:var(--win-pill-thumb); color:var(--ink); font-weight:var(--weight-medium); box-shadow:var(--win-pill-thumb-shadow);
+  }
+  html[data-platform=windows] :is(.agent-selector button.active,.metric-picker > button[aria-pressed=true],.panel-tabs > button.active) {
+    --win-selected:var(--win-pill-thumb); color:var(--ink); font-weight:var(--weight-medium);
+  }
+  html[data-platform=windows] :is(.agent-selector button.active,.metric-picker > button[aria-pressed=true],.panel-tabs > button.active)::before {
+    box-shadow:var(--win-pill-thumb-shadow);
+  }
   html:is([data-platform=windows],[data-platform=linux]) :is(.heading-refresh,.estimate-entry,#token-summary,#sidebar-toggle,.panel-actions > button,#panel-refresh,.window-controls button) { background-image:none; }
   /* Keep the shared finish at low specificity: IDs in :is() otherwise give
      every menu an ID-level rule that defeats the opaque menu policy below. */
