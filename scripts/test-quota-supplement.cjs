@@ -73,7 +73,7 @@ function fixture(){
  assert.equal(await page.locator('.tile-credit-facts,[data-ring-reset]').count(),0);
  if(style==='dial') {
    await page.evaluate(async()=>{await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));});
-   const readings=surface==='floating.html'?['1975','18/20']:['1975/2000','18/20'];
+   const readings=['1975/2000','18/20'];
    assert.deepEqual(await page.locator('.dial-credit-ratio').allTextContents(),readings,`${surface} ${width}: credit ratios at normal caption size`);
    await page.locator('.quota-tile').hover();
    assert.deepEqual(await page.locator('.dial-credit-ratio').allInnerTexts(),readings);
@@ -111,7 +111,7 @@ function fixture(){
    assert.equal(await page.evaluate(()=>AieyesQuotaRings.qoderCreditSum(qoderFixture)),'2100');
    if(style==='dial') {
      await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
-     assert.deepEqual(await page.locator('.dial-credit-ratio').allTextContents(),surface==='floating.html'?['2100']:['2100/2100']);
+     assert.deepEqual(await page.locator('.dial-credit-ratio').allTextContents(),['2100/2100']);
    }
    else assert.deepEqual(await page.locator('.qoder-credit-ratio strong').allTextContents(),['2100/2100']);
    await page.locator('button[data-quota-tile]').click();

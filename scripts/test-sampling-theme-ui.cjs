@@ -40,7 +40,7 @@ function fixture(){
    await disclosure.locator(':scope > summary').click();
   }
   assert.doesNotMatch(await card.innerText(),/52.15/,'Codex Plus hides historical direct weekly estimates');assert.match(await card.innerText(),/用量边界待确认/);assert.doesNotMatch(await card.innerText(),/样本不足/);
-  assert.equal(await card.locator('.subscription-badge').evaluate(e=>getComputedStyle(e).fontSize),'14px');
+  assert.equal(await card.locator('.subscription-badge').evaluate(e=>getComputedStyle(e).fontSize),surface==='floating.html'?'11px':'11.5px');
   assert(await page.locator('[data-quota="antigravity:new"]').isVisible());
   const selection=await page.evaluate(()=>{
    const settings=state.settings;
