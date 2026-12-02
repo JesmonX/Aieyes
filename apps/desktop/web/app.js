@@ -1307,6 +1307,7 @@ function quotaMeterAmount(m, value) {
 function quotaMeterSummary(m, remainingOnly = false) {
   if (remainingOnly) {
     const balance = Number.isFinite(m.remaining) ? m.remaining : Number.isFinite(m.total) && m.usedKnown !== false ? Math.max(0, m.total - m.used) : null;
+    if (balance == null && !Number.isFinite(m.total) && m.usedKnown !== false) return quotaMeterSummary(m);
     return quotaMeterAmount(m, balance) + (Number.isFinite(m.total) ? ' / ' + quotaMeterAmount(m, m.total) : '') + ' Credits';
   }
   const unit = { requests: AieyesI18n.t("次"), points: AieyesI18n.t("点"), credits: AieyesI18n.t("积分") }[m.unit] ?? '';

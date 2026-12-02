@@ -372,6 +372,7 @@ struct QuotaMeter: Codable, Equatable, Identifiable {
     }
     var availableCredits: Double? { remaining ?? total.flatMap { usedKnown == false ? nil : max(0, $0 - used) } }
     var remainingSummary: String {
+        if availableCredits == nil && total == nil && usedKnown != false { return summary }
         let suffix = unit == "credits" ? " Credits" : " " + unitLabel
         return (availableCredits.map(amount) ?? "—") + (total.map { " / " + amount($0) } ?? "") + suffix
     }

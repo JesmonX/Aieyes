@@ -106,6 +106,15 @@ private struct MasonryFixture: View {
         precondition(qoder.cardIdentity == nil)
         let creditMeter = QuotaMeter(id: "credits", label: "加购 Credits", used: 3, total: 100, remaining: 97, unit: "credits")
         precondition(qoder.meterSummary(creditMeter) == "97 / 100 Credits")
+        var workbuddy = groupedCodex
+        workbuddy.provider = "workbuddy"
+        var usageOnly = QuotaMeter(id: "month-credits", label: "本月已用", used: 120.5, unit: "credits", estimated: true)
+        precondition(workbuddy.meterSummary(usageOnly) == "120.50 " + L("积分") + L(" · 估算"), "Usage without a balance or capacity must remain visible")
+        precondition(workbuddy.meterSummary(creditMeter) == "97 / 100 Credits")
+        usageOnly.usedKnown = false
+        precondition(workbuddy.meterSummary(usageOnly) == "— Credits", "Unknown usage cannot become a known balance")
+        usageOnly.total = 500
+        precondition(workbuddy.meterSummary(usageOnly) == "— / 500 Credits")
         qoder.windows = []
         qoder.meters = [QuotaMeter(id: "addOnQuota", label: "Addon", used: 2, total: 20, remaining: 18, unit: "credits"), QuotaMeter(id: "userQuota", label: "Plan", used: 25, total: 2000, remaining: 1975, unit: "credits")]
         precondition(qoderCreditSum(qoder) == "1975+18")

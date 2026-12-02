@@ -275,11 +275,11 @@ function fixture(){
    await page.evaluate(()=>{quotaFixture.rolling=[];quotaFixture.automaticStatus=null;state.page='agent';render();});
    const meterCard=await page.evaluate(()=>{
     const now=Math.floor(Date.now()/1000),host=document.createElement('div');
-    host.innerHTML=quotaCard({provider:'workbuddy',accountId:'m',name:'Meters',sourceId:'m',updatedAt:now,origin:'live',windows:[],meters:[{id:'month',label:'本月已用',used:120.5,total:500,remaining:379.5,unit:'credits',estimated:false},{id:'over',label:'Overage',used:0,overage:3,unit:'usd',estimated:true}],snapshotAt:now-7200,staleSince:now-3600,notice:'打开 WorkBuddy 一次即可刷新'});
+    host.innerHTML=quotaCard({provider:'workbuddy',accountId:'m',name:'Meters',sourceId:'m',updatedAt:now,origin:'live',windows:[],meters:[{id:'plan',label:'套餐积分',used:120.5,total:500,remaining:379.5,unit:'credits',estimated:false},{id:'month-credits',label:'本月已用',used:120.5,unit:'credits',estimated:true},{id:'over',label:'Overage',used:0,overage:3,unit:'usd',estimated:true}],snapshotAt:now-7200,staleSince:now-3600,notice:'打开 WorkBuddy 一次即可刷新'});
     const grouped=quotaGroupsWindows({provider:'claude',windows:[{groupName:'Sonnet'},{groupName:'Sonnet'}]}),single=quotaGroupsWindows({provider:'codex',windows:[{groupName:'5h'},{groupName:'7d'}]});
-    return {meters:host.querySelectorAll('.quota-meter').length,bars:host.querySelectorAll('.quota-meter .resource-bar,.quota-meter [role=progressbar],.quota-meter progress').length,text:host.textContent,stale:!!host.querySelector('.quota-age.stale'),notice:!!host.querySelector('[data-quota-notice]'),attention:quotaNeedsAttention({notice:'x',staleSince:1}),grouped,single};
+    return {meters:host.querySelectorAll('.quota-meter').length,bars:host.querySelectorAll('.quota-meter .resource-bar,.quota-meter [role=progressbar],.quota-meter progress').length,remaining:host.querySelector('[data-meter=plan] strong').textContent,used:host.querySelector('[data-meter=month-credits] strong').textContent,text:host.textContent,stale:!!host.querySelector('.quota-age.stale'),notice:!!host.querySelector('[data-quota-notice]'),attention:quotaNeedsAttention({notice:'x',staleSince:1}),grouped,single};
    });
-   assert.equal(meterCard.meters,2);assert.match(meterCard.text,/120\.50 \/ 500/);assert.match(meterCard.text,/\$3/);
+   assert.equal(meterCard.meters,3);assert.equal(meterCard.remaining,'379.50 / 500 Credits');assert.equal(meterCard.used,'120.50 积分 · 估算');assert.match(meterCard.text,/\$3/);
    assert(meterCard.stale&&meterCard.notice,'Stale age and notice render');assert.equal(meterCard.attention,false,'Notice and stale data are not errors');
    assert.equal(meterCard.grouped,true);assert.equal(meterCard.single,false);
    const balanceOnly=await page.evaluate(()=>{

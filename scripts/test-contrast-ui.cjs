@@ -17,7 +17,16 @@ function measure() {
   const ratio = (a, b) => {const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);return (x + .05) / (y + .05);};
   const base = parse(getComputedStyle(document.documentElement).getPropertyValue('--window-base').trim() || '#fff');
   const backgroundOf = (el) => {const chain = [];for (let n = el; n && n !== document.documentElement; n = n.parentElement) chain.unshift(n);
-    let bg = base;for (const n of chain) bg = over(parse(getComputedStyle(n).backgroundColor), bg);return bg;};
+    let bg = base;for (const n of chain) {
+      const style = getComputedStyle(n);bg = over(parse(style.backgroundColor), bg);
+      // Isolated controls paint their full-size, negative-z pseudo background above
+      // their own fill and below the label. Decorative icons are not text backdrops.
+      const paint = getComputedStyle(n, '::before');
+      if (style.isolation === 'isolate' && !['none', 'normal'].includes(paint.content) && paint.display !== 'none' && paint.visibility !== 'hidden' &&
+          paint.position === 'absolute' && +paint.zIndex < 0 && ['top', 'right', 'bottom', 'left'].every(edge => parseFloat(paint[edge]) === 0)) {
+        const color = parse(paint.backgroundColor);color[3] *= +paint.opacity;bg = over(color, bg);
+      }
+    }return bg;};
   const rows = [];
   for (const el of document.body.querySelectorAll('*')) {
     if (![...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()) || !el.getClientRects().length) continue;
@@ -53,6 +62,19 @@ function measure() {
       const frame = page.frames().find((f) => f.url().includes('/app/'));
       await frame.evaluate(() => AieyesApp.ready);
       await frame.waitForFunction(() => state.settings && state.dashboard && !state.dashboardPending);
+      if (platform === 'windows') {
+        const label = frame.locator('aside nav button.active > span:not([data-ui-icon])').first();
+        const original = await label.evaluate(el => {
+          const value = { style: el.getAttribute('style'), text: el.textContent.trim() };
+          el.style.color = getComputedStyle(el.parentElement, '::before').backgroundColor;
+          return value;
+        });
+        try {
+          assert((await frame.evaluate(measure)).some(row => row.text === original.text && row.ratio === 1), 'Matching label and painted background colors must still fail contrast');
+        } finally {
+          await label.evaluate((el, style) => style === null ? el.removeAttribute('style') : el.setAttribute('style', style), original.style);
+        }
+      }
       for (const selector of PAGES) {
         await frame.locator(selector).first().click();await page.waitForTimeout(900);
         await frame.evaluate(() => document.querySelectorAll('details.server-more').forEach((d) => d.open = true));await page.waitForTimeout(300);
