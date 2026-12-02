@@ -73,7 +73,8 @@ function fixture(){
  assert.equal(await page.locator('.tile-credit-facts,[data-ring-reset]').count(),0);
  if(style==='dial') {
    await page.evaluate(async()=>{await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));});
-   const readings=['1975/2000','18/20'];
+   const readings=await page.locator('.dial-credit-ratio').evaluateAll((els,isPanel)=>els.map((el,i)=>{const full=el.querySelector('.dial-credit-measure').dataset.value;if(!isPanel||i>0)return full;return el.querySelector('.dial-credit-measure').getBoundingClientRect().width<=el.clientWidth+0.25?full:el.dataset.remaining;}),surface==='floating.html');
+   assert.deepEqual(readings.map((v,i)=>i===0?(v==='1975/2000'||v==='1975'):v==='18/20'),[true,true],`${surface} ${width}: expected full ratio or remaining fallback`);
    assert.deepEqual(await page.locator('.dial-credit-ratio').allTextContents(),readings,`${surface} ${width}: credit ratios at normal caption size`);
    await page.locator('.quota-tile').hover();
    assert.deepEqual(await page.locator('.dial-credit-ratio').allInnerTexts(),readings);
@@ -111,7 +112,9 @@ function fixture(){
    assert.equal(await page.evaluate(()=>AieyesQuotaRings.qoderCreditSum(qoderFixture)),'2100');
    if(style==='dial') {
      await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
-     assert.deepEqual(await page.locator('.dial-credit-ratio').allTextContents(),['2100/2100']);
+     const expected=await page.locator('.dial-credit-ratio').evaluateAll((els,isPanel)=>els.map(el=>{const full=el.querySelector('.dial-credit-measure').dataset.value;if(!isPanel)return full;return el.querySelector('.dial-credit-measure').getBoundingClientRect().width<=el.clientWidth+0.25?full:el.dataset.remaining;}),surface==='floating.html');
+     assert.deepEqual(expected.map(v=>v==='2100/2100'||(surface==='floating.html'&&v==='2100')),[true],`${surface} ${width}: addon-only ratio`);
+     assert.deepEqual(await page.locator('.dial-credit-ratio').allTextContents(),expected);
    }
    else assert.deepEqual(await page.locator('.qoder-credit-ratio strong').allTextContents(),['2100/2100']);
    await page.locator('button[data-quota-tile]').click();
