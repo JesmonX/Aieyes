@@ -22,6 +22,7 @@ function fixture(){
       case 'settings.patch':serverFixture.settings=structuredClone(args.params.settings);return structuredClone(serverFixture.settings);
       case 'settings.save':serverFixture.settings=structuredClone(args.params);return {};
       case 'hosts.sample':return [{id:host.id,sample:structuredClone(sample)}];
+      case 'hosts.history':return {hosts:[{id:host.id,minutes:Array.from({length:60},(_,i)=>({t:Math.floor(sample.timestamp/60)*60-(59-i)*60,cpu:i%2?95:35,memory:25+i/2}))}]};
       case 'dashboard':return {summary,quotas:[],sources:[],models:[],trendDays:[],heatmap:[],dayModels:[],pricingGaps:[],modelOptions:[]};
       default:return [];
     }
@@ -37,6 +38,7 @@ function fixture(){
    const panel=surface==='floating.html',page=await browser.newPage({viewport:{width:panel?420:1120,height:800}}),errors=[];
    page.on('pageerror',e=>errors.push(String(e)));await page.addInitScript(fixture);await page.goto(`http://127.0.0.1:${server.address().port}/${surface}`);await page.evaluate(()=>AieyesApp.ready);
    await page.locator('[data-page=servers]').click();await page.waitForFunction(()=>!state.serverBusy);
+   await page.evaluate(()=>AieyesHostTrend.refresh(true));
    const card=page.locator('.server-card'),summary=card.locator(':scope > .server-summary');
    assert.equal(await card.locator('.server-more').evaluate(el=>el.open),false);
    assert.equal(await card.locator('summary button').count(),0,'no control is nested inside a summary');
@@ -48,7 +50,9 @@ function fixture(){
    assert.equal(await summary.locator('[data-filesystem] .resource-bar').count(),3);
    assert.match(await summary.locator('[data-filesystem="/"]').textContent(),/25\/100 GiB.*25%/);
    assert.match(await summary.locator('[data-host-uptime]').textContent(),/1 天 1 小时 1 分/);
-   assert.match(await summary.locator('[data-network-total="eth0"]').textContent(),/3.0 GiB.*1.0 GiB/);
+   assert.equal(await summary.locator('.server-network-rates > div').count(),1);
+   assert.match(await summary.locator('.server-network-rates').textContent(),/eth0/);
+   assert.equal(await summary.locator('[data-network-total]').count(),0);
    // A viewport can shrink before the observer updates its column preference.
    await page.setViewportSize({width:panel?360:640,height:800});
    const staleOverflow=await summary.evaluate(el=>{
@@ -72,6 +76,17 @@ function fixture(){
      assert.deepEqual(overflow,[],`${surface} ${width} ${theme} has overflowing resources`);
      for(const language of ['en','zh-CN']){
       await page.evaluate(language=>setLanguage(language),language);
+      for(const highLoad of [false,true]){
+       await page.evaluate(high=>{state.hosts[0].sample.memory.available=high?0:serverFixture.sample.memory.available;renderServers();},highLoad);
+       const headings=await summary.locator('.server-system-metrics .resource-block > .between').evaluateAll(es=>es.map(e=>{
+        const label=e.firstElementChild,range=document.createRange();range.selectNodeContents(label);
+        const lines=[...range.getClientRects()].filter(r=>r.width&&r.height),trend=e.querySelector('.host-trend');
+        return {text:label.textContent,lines:lines.length,trend:!!trend,overflow:label.scrollWidth>label.clientWidth+1||e.scrollWidth>e.clientWidth+1};
+       }));
+       assert.equal(headings.length,2);
+       for(const h of headings){assert(h.trend,'fixture includes a real trend');assert.equal(h.lines,1,`${surface} ${width} ${theme} ${language} ${highLoad}: ${h.text} stays on one line`);assert.equal(h.overflow,false,`${h.text}: label, load mark and trend fit`);}
+      }
+      await page.evaluate(()=>{state.hosts[0].sample.memory.available=serverFixture.sample.memory.available;renderServers();});
       const clipped=await summary.locator('.server-gpu-metrics .resource-strip-heading > span').evaluateAll(es=>es.filter(e=>e.scrollWidth>e.clientWidth+1||e.getBoundingClientRect().right>e.closest('.server-gpu').getBoundingClientRect().right+1).map(e=>e.textContent));
       assert.deepEqual(clipped,[],`${surface} ${width} ${theme} ${language}: GPU labels are complete`);
      }
@@ -98,6 +113,7 @@ function fixture(){
    await card.locator('[data-metric="summary-host:cpu"] .resource-bar[aria-label="cpu0"]').waitFor();
    await card.locator('[data-metric="summary-host:network"] > summary').click();
    await card.locator('[data-metric="summary-host:network"] .metric-device').first().waitFor();
+   assert.match(await card.locator('[data-network-total="eth0"]').textContent(),/3.0 GiB.*1.0 GiB/);
    assert.match(await card.locator('[data-metric="summary-host:network"] .metric-detail').textContent(),/错误 \/ 丢包— \/ —/,'Missing network counters are not zero');
    assert.match(await page.evaluate(()=>serverGroupContent('network',[{id:'zero',rxErrors:0,txErrors:0,rxDrops:0,txDrops:0}],serverFixture.host)),/0 \/ 0/,'Known zero counters remain zero');
    await page.evaluate(()=>sample());assert(await card.locator('.server-more').evaluate(el=>el.open));assert(await card.locator('[data-metric="summary-host:cpu"]').evaluate(el=>el.open));
@@ -105,7 +121,8 @@ function fixture(){
    await page.evaluate(()=>{state.settings.hosts[0].devices=['gpu:1','network:ib0','cpu:__none__','filesystems:/data'];renderServers();});
    assert.deepEqual(await card.locator('[data-gpu]').evaluateAll(es=>es.map(e=>e.dataset.gpu)),['1']);
    assert.deepEqual(await card.locator('[data-filesystem]').evaluateAll(es=>es.map(e=>e.dataset.filesystem)),['/data']);
-   assert.deepEqual(await card.locator('[data-network-total]').evaluateAll(es=>es.map(e=>e.dataset.networkTotal)),['ib0']);
+   assert.match(await summary.locator('.server-network-rates').textContent(),/ib0/);
+   assert.equal(await card.locator('[data-network-total]').count(),0);
    assert.equal(await summary.locator('.server-system-metrics .resource-block').count(),2,'CPU total survives core filtering');
    await page.evaluate(()=>{state.settings.hosts[0].details=[];renderServers();});
    assert.equal(await summary.locator('[data-host-uptime],[data-network-total]').count(),0);

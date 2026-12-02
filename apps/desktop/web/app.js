@@ -286,6 +286,54 @@ async function userRefresh(key, ...args) {
 }
 let refreshLabels = { scan: AieyesI18n.t("同步记录"), rescan: AieyesI18n.t("全量重扫"), quotas: AieyesI18n.t("刷新额度"), prices: AieyesI18n.t("同步价格"), hosts: AieyesI18n.t("刷新服务器") };window.addEventListener("aieyes:language", () => {refreshLabels = { scan: AieyesI18n.t("同步记录"), rescan: AieyesI18n.t("全量重扫"), quotas: AieyesI18n.t("刷新额度"), prices: AieyesI18n.t("同步价格"), hosts: AieyesI18n.t("刷新服务器") };});
 const refreshButtonHTML = new WeakMap();
+const narrowPanelStatus = matchMedia('(max-width: 390px)');
+const compactActivity = () => PANEL ? narrowPanelStatus.matches : document.body.classList.contains('sidebar-collapsed');
+let activitySummary = '', activityShort = '', activitySource = '';
+function activityNetwork() {return PANEL ? window.AieyesNetwork?.statusText() ?? '' : '';}
+function drawActivityLine() {
+  const el = $('#activity'), compact = compactActivity(), network = activityNetwork();
+  const text = compact ? (PANEL ? activitySummary : activityShort) : [activitySummary, network].filter(Boolean).join(' · ');
+  if (!text) return;
+  const description = compact ? AieyesI18n.t("状态详情") : AieyesI18n.t(state.page === 'servers' ? "刷新服务器" : "同步记录");
+  const label = [activitySummary, network, description].filter(Boolean).join(' · ');
+  const hint = [label, activitySource, PANEL ? window.AieyesNetwork?.statusDetail() : ''].filter(Boolean).join('\n');
+  if (el.textContent !== text) el.textContent = text;
+  if (el.title !== hint && el.dataset.hint !== hint) el.title = hint;
+  if (el.getAttribute('aria-label') !== label) el.setAttribute('aria-label', label);
+  if (compact) {el.setAttribute('aria-haspopup', 'dialog');el.setAttribute('aria-controls', 'activity-details');}
+  else {el.removeAttribute('aria-haspopup');el.removeAttribute('aria-controls');}
+  const pop = $('#activity-details');
+  if (pop?.matches(':popover-open')) updateActivityDetails(pop);
+}
+function updateActivityDetails(pop) {
+  const summary = [activitySummary, activityNetwork()].filter(Boolean).join(' · ');
+  if (pop.querySelector('p').textContent !== summary) pop.querySelector('p').textContent = summary;
+  const network = [activitySource, PANEL ? window.AieyesNetwork?.statusDetail() : ''].filter(Boolean).join('\n');
+  const info = pop.querySelector('small');
+  info.hidden = !network;
+  if (info.textContent !== network) info.textContent = network;
+  pop.querySelector('button').textContent = AieyesI18n.t(state.page === 'servers' ? "刷新服务器" : "同步记录");
+}
+function activateActivity() {
+  const key = state.page === 'servers' ? 'hosts' : 'scan';
+  if (!compactActivity()) {void userRefresh(key);return;}
+  const el = $('#activity');
+  let pop = $('#activity-details');
+  if (!pop) {
+    pop = document.createElement('div');pop.id = 'activity-details';pop.popover = 'auto';pop.setAttribute('role', 'dialog');pop.setAttribute('aria-labelledby', 'activity-details-title');
+    pop.innerHTML = '<strong id="activity-details-title"></strong><p></p><small></small><button type="button"></button>';
+    pop.querySelector('button').onclick = () => {pop.hidePopover();el.focus();void userRefresh(state.page === 'servers' ? 'hosts' : 'scan');};
+    pop.addEventListener('toggle', () => {if (compactActivity()) el.setAttribute('aria-expanded', String(pop.matches(':popover-open')));else el.removeAttribute('aria-expanded');});
+    document.body.append(pop);
+  }
+  if (pop.matches(':popover-open')) {pop.hidePopover();return;}
+  pop.querySelector('strong').textContent = AieyesI18n.t("状态详情");updateActivityDetails(pop);
+  const rect = el.getBoundingClientRect();
+  pop.style.left = Math.max(8, Math.min(rect.left, innerWidth - 328)) + 'px';
+  pop.style.bottom = Math.max(8, innerHeight - rect.top + 6) + 'px';
+  pop.showPopover();pop.querySelector('button').focus({preventScroll:true});
+}
+addEventListener('resize', drawActivityLine);
 function updateActivity() {
   resumeSharedRefresh();
   scheduleRefreshes();
@@ -300,13 +348,12 @@ function updateActivity() {
   // The normal state is the time alone; a second part appears only for work in progress or problems.
   const detail = running.length ? AieyesI18n.t("{0}中…", running.join("、")) : state.busy ? AieyesI18n.t("保存中…") : failed ? AieyesI18n.t("部分失败") : state.page === 'servers' ? updatedHosts < enabledHosts.length ? AieyesI18n.t("存在延迟或未采样") : '' : fresh.delayed ? AieyesI18n.t("{0} 个来源有延迟", fresh.delayed) : '';
   const text = [state.page === 'servers' ? AieyesI18n.t("{0}/{1} 台已更新", updatedHosts, enabledHosts.length) : data ? AieyesI18n.t("记录同步于 {0}", timeLabel(data * 1000)) : fresh.total ? AieyesI18n.t("记录尚未全部同步") : AieyesI18n.t("未接入用量来源"), detail].filter(Boolean).join(' · ');
-  const title = state.page === 'servers' ? AieyesI18n.t("按每台已启用主机的状态统计；点击刷新服务器") : AieyesI18n.t("各来源最后成功同步时间（取最早）；查询生成于 {0}；点击同步记录", date(state.dashboard?.generatedAt));
+  activitySummary = text;
+  activitySource = state.page === 'servers' ? AieyesI18n.t("按每台已启用主机的状态统计；点击刷新服务器") : AieyesI18n.t("各来源最后成功同步时间（取最早）；查询生成于 {0}；点击同步记录", date(state.dashboard?.generatedAt));
+  activityShort = status === 'busy' ? AieyesI18n.t("进行中") : status === 'error' ? AieyesI18n.t("异常") : status === 'warning' || detail ? AieyesI18n.t("延迟") : data || state.page === 'servers' && updatedHosts ? AieyesI18n.t("已同步") : AieyesI18n.t("待同步");
   // Not a live region: background refreshes rewrite it often and must stay silent.
-  if (el.textContent !== text) el.textContent = text;
-  if (el.title !== title && el.dataset.hint !== title) el.title = title;
   if (el.getAttribute('role') !== 'button') {el.tabIndex = 0;el.setAttribute('role', 'button');}
-  if (el.getAttribute('aria-label') !== text + '；' + title) el.setAttribute('aria-label', text + '；' + title);
-  window.AieyesNetwork?.draw();
+  if (window.AieyesNetwork) window.AieyesNetwork.draw();else drawActivityLine();
   updateHeadingIndicators();
   for (const button of document.querySelectorAll('[data-refresh]')) {
     const key = button.dataset.refresh,r = state.refreshState[key] ?? {};
@@ -506,6 +553,41 @@ window.AieyesQuotaRings?.configure({
   bind: () => bindQuotaTools(),
   render: () => {if (state.dashboard && state.page === 'agent') render();},
 });
+const compactQuotaControls = matchMedia('(max-height:560px)');
+let quotaMenuFocus = null;
+// A responsive display:none can blur a control before the media-query event runs.
+document.addEventListener('focusin', event => {
+  if (event.target === document.body && quotaMenuFocus?.isConnected && !quotaMenuFocus.getClientRects().length) return;
+  quotaMenuFocus = event.target.closest?.('.quota-view-menu') ? event.target : null;
+});
+document.addEventListener('focusout', event => {if (event.target === quotaMenuFocus && event.target.getClientRects().length) quotaMenuFocus = null;});
+function positionCompactQuotaMenu() {
+  const menu = document.querySelector('.quota-view-menu');
+  if (!compactQuotaControls.matches || !menu?.open) return;
+  const anchor = menu.querySelector('summary').getBoundingClientRect(), frame = menu.closest('main').getBoundingClientRect();
+  const height = menu.querySelector('.quota-view-options').getBoundingClientRect().height;
+  const below = Math.min(innerHeight, frame.bottom) - anchor.bottom - 8, above = anchor.top - Math.max(0, frame.top) - 8;
+  menu.dataset.placement = below < height && above > below ? 'above' : 'below';
+}
+document.addEventListener('toggle', event => {if (event.target.matches?.('.quota-view-menu')) positionCompactQuotaMenu();}, true);
+document.addEventListener('scroll', () => requestAnimationFrame(positionCompactQuotaMenu), true);
+window.addEventListener('resize', () => requestAnimationFrame(positionCompactQuotaMenu));
+compactQuotaControls.addEventListener('change', () => {
+  const menu = document.querySelector('.quota-view-menu');if (!menu) return;
+  const focused = menu.contains(document.activeElement) || menu.contains(quotaMenuFocus);
+  menu.open = !compactQuotaControls.matches;
+  if (focused) menu.querySelector(compactQuotaControls.matches ? 'summary' : '[data-quota-style][aria-pressed=true]')?.focus({preventScroll:true});
+});
+document.addEventListener('click', event => {
+  const menu = document.querySelector('.quota-view-menu');
+  if (compactQuotaControls.matches && menu?.open && !menu.contains(event.target)) menu.open = false;
+});
+document.addEventListener('keydown', event => {
+  const menu = document.querySelector('.quota-view-menu');
+  if (event.key === 'Escape' && compactQuotaControls.matches && menu?.open && menu.contains(document.activeElement)) {
+    event.preventDefault();menu.open = false;menu.querySelector('summary').focus({preventScroll:true});
+  }
+});
 function quotaSection(d) {
   const eligible = quotaCardAccounts(d.quotas);
   const selected = PANEL ? AieyesUI.panelAccounts(shownQuotaSettings(d.quotas), d.quotaOrder ?? []) : null;
@@ -516,7 +598,9 @@ function quotaSection(d) {
   if (!accounts.length && !eligible.some(filtered) && quotaCardAccounts(d.quotas, false).some(filtered)) return `<div class="card empty-quota" data-free-quota-hidden>${AieyesUI.emptyStateHTML({ icon: 'eye', title: AieyesI18n.t("免费账户的额度卡片已隐藏"), action: `<button type="button" data-open-advanced>${AieyesI18n.t("高级设置")}</button>`, compact: PANEL })}</div>`;
   if (!accounts.length) return `<div class="card empty-quota">${AieyesUI.emptyStateHTML({ icon: 'account', title: state.provider ? AieyesI18n.t("此 Agent 暂无显示账户") : AieyesI18n.t("尚未显示账户"), action: PANEL && eligible.length ? `<button type="button" data-empty-panel-accounts>${AieyesI18n.t("选择面板账户")}</button>` : `<button data-add-quota>${AieyesI18n.t("接入账户")}</button>`, compact: PANEL })}</div>`;
   const groups = [...new Set(accounts.map((a) => AieyesUI.agentProvider(a.provider)))],rings = window.AieyesQuotaRings,ringStyle = rings?.style() ?? 'card';
-  const heading = `<div class="section-head quota-heading"><h2>${AieyesI18n.t("账户额度 {0} ", refreshIndicator('quotas'))}<span class="count">${accounts.length}</span></h2><div class="section-actions">${rings?.switchHTML(ringStyle) ?? ''}<button id="order-quotas" title="${AieyesI18n.t("调整账户顺序")}" aria-label="${AieyesI18n.t("调整账户顺序")}">${uiIcon('sort')}</button><button id="read-quotas" ${state.quotaBusy || state.refreshState.quotas?.busy ? 'disabled' : ''}>${state.quotaBusy ? AieyesI18n.t("读取中…") : AieyesI18n.t("刷新额度")}</button></div></div>`;
+  const displayTools = `${rings?.switchHTML(ringStyle) ?? ''}<button id="order-quotas" title="${AieyesI18n.t("调整账户顺序")}" aria-label="${AieyesI18n.t("调整账户顺序")}">${uiIcon('sort')}<span class="quota-order-label">${AieyesI18n.t("调整账户顺序")}</span></button>`;
+  const displayMenu = PANEL ? displayTools : `<details class="quota-view-menu" ${compactQuotaControls.matches ? '' : 'open'}><summary title="${AieyesI18n.t("更多操作")}">${uiIcon('more')}<span>${AieyesI18n.t("更多操作")}</span></summary><div class="quota-view-options">${displayTools}</div></details>`;
+  const heading = `<div class="section-head quota-heading"><h2>${AieyesI18n.t("账户额度 {0} ", refreshIndicator('quotas'))}<span class="count">${accounts.length}</span></h2><div class="section-actions">${displayMenu}<button id="read-quotas" ${state.quotaBusy || state.refreshState.quotas?.busy ? 'disabled' : ''}>${state.quotaBusy ? AieyesI18n.t("读取中…") : AieyesI18n.t("刷新额度")}</button></div></div>`;
   // Dial and tile styles list every account in one flat grid, in the same order and filters.
   if (ringStyle !== 'card') return heading + rings.gridHTML(accounts.map((account) => ({ account, quota: (d.quotas ?? []).find((q) => q.provider === account.provider && q.accountId === account.id) })), ringStyle);
   return heading + `<div class="quota-groups">` + groups.map((provider) => {
@@ -560,7 +644,7 @@ const firstPaint = {
     try {const text = JSON.stringify({ filters: JSON.stringify(filters), dashboard });if (text.length <= 1024 * 1024) localStorage.setItem(this.key(scope), text);else localStorage.removeItem(this.key(scope));} catch (_) {}
   }
 };
-function appliedScope() {const f = state.appliedFilters ?? filterSnapshot();return [rangeLabel(f), providers[f.provider] ?? AieyesI18n.t("全部 Agent"), historicalAccounts().find((a) => a.provider + ':' + a.id === f.accountKey)?.name ?? (f.accountKey === 'none' ? AieyesI18n.t("未关联账户") : AieyesI18n.t("全部账户")), state.settings.sources.find((s) => s.id === f.sourceId)?.name ?? AieyesI18n.t("全部来源"), f.model || AieyesI18n.t("全部模型")].join(' · ');}
+function appliedScope() {const f = state.appliedFilters ?? filterSnapshot();return [rangeLabel(f), providers[f.provider] ?? AieyesI18n.t("全部 Agent"), historicalAccounts().find((a) => a.provider + ':' + a.id === f.accountKey)?.name ?? (f.accountKey === 'none' ? AieyesI18n.t("未关联账户") : AieyesI18n.t("全部账户")), AieyesUI.sourceLabel(state.settings.sources.find((s) => s.id === f.sourceId), state.settings.hosts) || AieyesI18n.t("全部来源"), f.model || AieyesI18n.t("全部模型")].join(' · ');}
 async function changeFilters(values = {}) {Object.assign(state, values);Object.assign(state, AieyesViewState.normalize(state, dashboardScope()));try {viewPreferences.save(dashboardScope(), state);savePanelView();await loadDashboard({ debounce: true });} catch (_) {}}
 function renderQueryStatus() {
   let el = $('#query-status');if (!el) {el = document.createElement('div');el.id = 'query-status';el.setAttribute('role', 'status');document.body.append(el);}
@@ -1096,6 +1180,14 @@ function bindRangeControl() {
     await changeFilters({ dateRange: { kind: 'custom', start: start.value, end: end.value } });
   };
 }
+function analysisLegend(rows, models, cost) {
+  const totals = new Map();
+  for (const {model,usage} of rows ?? []) totals.set(model, (totals.get(model) ?? 0) + (cost ? usage.cost ?? 0 : usage.total ?? 0));
+  const sorted = [...models].sort((a,b) => (totals.get(b) ?? 0) - (totals.get(a) ?? 0));
+  const item = m => `<button data-trend-model="${escapeHTML(m)}" aria-label="${AieyesI18n.t("显示或隐藏模型 {0}", escapeHTML(modelName(m)))}"><i style="background:${color(m)}"></i>${escapeHTML(modelName(m))}</button>`;
+  const more = sorted.slice(5);
+  return `<div class="model-legend" role="group" aria-label="${AieyesI18n.t("模型图例")}"><div class="model-key">${sorted.slice(0,5).map(item).join('')}</div>${more.length ? `<details data-persist-disclosure="analysis:more-models" ${disclosureOpen('analysis:more-models', false) ? 'open' : ''}><summary>${AieyesI18n.t("其他模型（{0}）",more.length)}</summary><div class="model-key">${more.map(item).join('')}</div></details>` : ''}</div>`;
+}
 function renderAnalysis() {
   const d = state.dashboard;if (!d) {$('#content').innerHTML = `<p class="muted" role="status">${AieyesI18n.t("正在读取用量…")}</p>`;return;}
   window.AieyesMotion?.captureNavigation();
@@ -1106,12 +1198,12 @@ function renderAnalysis() {
   const sources = state.settings.sources.filter((src) => {const ids = d.sources.find((s) => s.id === src.id)?.accountIds ?? [src.accountId];return (!state.provider || AieyesUI.sameAgent(src.provider, state.provider)) && (!state.accountKey || (state.accountKey === 'none' ? ids.includes('') : src.provider === account?.provider && ids.includes(account?.id)));});
   const trendModels = [...new Set(d.dayModels.map((r) => r.model))].sort();
   $('#title').textContent = AieyesI18n.t("用量分析");
-  $('#content').innerHTML = `${state.settings.sources.length ? '' : onboarding()}<div class="filters"><select id="provider" aria-label="Agent">${option('', AieyesI18n.t("全部 Agent"), state.provider)}${AieyesUI.usageProviders().map((k) => option(k, providers[k], state.provider)).join('')}</select><select id="source" aria-label="${AieyesI18n.t("数据源")}">${option('', AieyesI18n.t("全部数据源"), state.sourceId)}${sources.map((s) => option(s.id, s.name, state.sourceId)).join('')}</select><select id="model" aria-label="${AieyesI18n.t("模型")}">${option('', AieyesI18n.t("全部模型"), state.model)}${[...new Set([...(d.modelOptions ?? trendModels), ...(state.model ? [state.model] : [])])].map((m) => option(m, modelName(m), state.model)).join('')}</select>${rangeSelectHTML()}</div>
+  $('#content').innerHTML = `${state.settings.sources.length ? '' : onboarding()}<div class="filters"><select id="provider" aria-label="Agent">${option('', AieyesI18n.t("全部 Agent"), state.provider)}${AieyesUI.usageProviders().map((k) => option(k, providers[k], state.provider)).join('')}</select><select id="source" aria-label="${AieyesI18n.t("数据源")}">${option('', AieyesI18n.t("全部数据源"), state.sourceId)}${sources.map((s) => option(s.id, AieyesUI.sourceLabel(s, state.settings.hosts), state.sourceId)).join('')}</select><select id="model" aria-label="${AieyesI18n.t("模型")}">${option('', AieyesI18n.t("全部模型"), state.model)}${[...new Set([...(d.modelOptions ?? trendModels), ...(state.model ? [state.model] : [])])].map((m) => option(m, modelName(m), state.model)).join('')}</select>${rangeSelectHTML()}</div>
   ${s.total > 0 && s.pricedTokens < s.total ? attention(AieyesI18n.t("计价未完成：部分 Token 缺少价格"), AieyesI18n.t("补充价格"), 'pricing-attention') : ''}
   <div class="section-head overview-heading"><h2>${!state.dateRange && state.days === 1 ? AieyesI18n.t("今日概览") : AieyesI18n.t("使用概览")} ${refreshIndicator('scan')}</h2></div>
   <div class="stats">${stat(AieyesI18n.t("总 Token"), compact(s.total), periodDetail(d, 'tokens'), '✧')}${stat(AieyesI18n.t("API 等价成本") + (s.total > 0 && s.pricedTokens < s.total ? ` <button id="repair-pricing" class="pricing-alert" aria-label="${AieyesI18n.t("计价未完成，设置模型价格")}" title="${AieyesI18n.t("部分 Token 尚未计价")}">!</button>` : ''), equivalentCostAvailable(s) ? money(s.cost) : '—', periodDetail(d, 'cost'), '$')}</div>${cacheCard(t)}${nativeCreditsHTML(s, models)}
   <div class="section-head"><h2>${!state.dateRange && state.days === 1 ? AieyesI18n.t("近 7 天趋势") : AieyesI18n.t("使用趋势")}</h2><div id="cost-mode" class="metric-picker" role="group" aria-label="${AieyesI18n.t("统计指标")}"><button type="button" data-cost-mode="false" aria-pressed="${!state.cost}">Token</button><button type="button" data-cost-mode="true" aria-pressed="${state.cost}">${AieyesI18n.t("API 等价成本")}</button></div></div>
-  <div class="chart-row"><div class="card"><h2>${AieyesI18n.t("每日用量")}</h2><div class="trend-plot"><canvas id="trend" role="img" aria-details="daily-usage" aria-label="${AieyesI18n.t("按模型堆叠的每日用量，下方有逐日数据")}${AieyesI18n.t("；左右键选择日期，回车查看精确值")}"></canvas><span class="trend-cursor" hidden></span></div><details class="model-legend" data-persist-disclosure="analysis:model-legend" ${disclosureOpen('analysis:model-legend', trendModels.length <= 8) ? 'open' : ''}><summary>${AieyesI18n.t("模型图例")}</summary><div class="model-key">${trendModels.map((m) => `<button data-trend-model="${escapeHTML(m)}" aria-label="${AieyesI18n.t("显示或隐藏模型 {0}", escapeHTML(modelName(m)))}"><i style="background:${color(m)}"></i>${escapeHTML(modelName(m))}</button>`).join('')}</div></details></div><div class="card"><h2>${AieyesI18n.t("模型分布")}</h2>${modelDistribution(models)}</div></div>
+  <div class="chart-row"><div class="card"><h2>${AieyesI18n.t("每日用量")}</h2><div class="trend-plot"><canvas id="trend" role="img" aria-details="daily-usage" aria-label="${AieyesI18n.t("按模型堆叠的每日用量，下方有逐日数据")}${AieyesI18n.t("；左右键选择日期，回车查看精确值")}"></canvas><span class="trend-cursor" hidden></span></div>${analysisLegend(d.dayModels, trendModels, state.cost)}</div><div class="card"><h2>${AieyesI18n.t("模型分布")}</h2>${modelDistribution(models)}</div></div>
   ${samplingBanner(d)}<div class="card"><details class="daily" data-agent-detail="daily"><summary><h2>${AieyesI18n.t("每日明细")}</h2></summary>${dailyTable(d.trendDays, d.dayModels)}</details></div>
   <div class="card"><h2>${state.dateRange ? AieyesI18n.t("所选日期用量") : AieyesI18n.t("过去 365 天")}</h2>${state.dateRange ? yearlyHeatmapHTML(d.heatmap) : heatmapHTML(d.heatmap)}</div>
   `;
@@ -1136,7 +1228,7 @@ function renderOverview() {
   if (state.provider && !enabledProviders.includes(state.provider)) {void changeFilters({ provider: '', accountKey: '' });return;}
   const visibleProviders = enabledProviders.map((key) => [key, providers[key]]);
   const stop = visibleProviders.some(([key]) => key === state.provider) ? state.provider : '';
-  const agentTabs = `<div class="agent-selector" role="group" aria-label="${AieyesI18n.t("选择 Agent")}"><div class="tab-scroller"><button data-overview-agent="" aria-pressed="${!state.provider}" tabindex="${stop ? -1 : 0}">${AieyesI18n.t("全部")}</button>${visibleProviders.map(([key, label]) => `<button data-overview-agent="${key}" data-provider="${key}" aria-pressed="${key === state.provider}" tabindex="${key === stop ? 0 : -1}">${escapeHTML(label)}</button>`).join('')}</div></div>`;
+  const agentTabs = `<div class="agent-selector" role="group" aria-label="${AieyesI18n.t("选择 Agent")}" data-tab-overflow><div class="tab-scroller"><button data-overview-agent="" aria-pressed="${!state.provider}" tabindex="${stop ? -1 : 0}">${AieyesI18n.t("全部")}</button>${visibleProviders.map(([key, label]) => `<button data-overview-agent="${key}" data-provider="${key}" aria-pressed="${key === state.provider}" tabindex="${key === stop ? 0 : -1}">${escapeHTML(label)}</button>`).join('')}</div><button type="button" data-scroll-tabs="-1" aria-label="${AieyesI18n.t("向左查看更多")}" title="${AieyesI18n.t("向左查看更多")}">${uiIcon('left')}</button><button type="button" data-scroll-tabs="1" aria-label="${AieyesI18n.t("向右查看更多")}" title="${AieyesI18n.t("向右查看更多")}">${uiIcon('right')}</button></div>`;
   $('#content').innerHTML = `${state.settings.sources.length || state.settings.accounts.length ? '' : onboarding()}${agentTabs}<div class="overview-usage card"><div class="between usage-heading"><span class="muted usage-title">${AieyesI18n.t("今日用量 {0}", refreshIndicator('scan'))}</span><button id="open-detail" class="analysis-link">${AieyesI18n.t("查看分析 {0}", uiIcon('right'))}</button><span class="usage-actions">${s.total > 0 && s.pricedTokens < s.total ? `<button type="button" id="repair-pricing" class="pricing-alert" aria-label="${AieyesI18n.t("计价未完成，设置模型价格")}" title="${AieyesI18n.t("计价未完成：部分模型缺少价格，点击设置模型价格")}">!</button>` : ''}</span></div><div class="usage-inline">${tokenSummary(s, true)}<span>${AieyesI18n.t("API 等价成本 ")}<strong>${equivalentCostAvailable(s) ? money(s.cost) : '—'}</strong></span></div>${nativeCreditsHTML(s, [], true)}</div>${quotaSection(d)}${samplingBanner(d)}`;
   document.querySelectorAll('[data-overview-agent]').forEach((button) => button.onclick = () => changeFilters({ provider: button.dataset.overviewAgent, accountKey: '', sourceId: '', model: '' }));
   $('#open-detail').onclick = () => openAnalysis();
@@ -1171,7 +1263,7 @@ function dailyRowsHTML(days, byDay) {
 function dailyTable(days, rows) {
   const sorted = [...days].reverse(),byDay = new Map();for (const row of rows) {if (!byDay.has(row.day)) byDay.set(row.day, []);byDay.get(row.day).push(row);}
   const count = state.dateRange ? Math.min(31, sorted.length) : sorted.length;dailyState = { days: sorted, byDay, count };
-  return `<div class="daily-table table-scroll"><table id="daily-usage"><thead><tr><th scope="col">${AieyesI18n.t("日期 / 模型")}</th><th scope="col">Token</th><th scope="col">${AieyesI18n.t("读取命中率")}</th><th scope="col">${AieyesI18n.t("已计价成本 USD")}</th></tr></thead>${dailyRowsHTML(sorted.slice(0, count), byDay)}</table>${count < sorted.length ? `<button data-more-days>${AieyesI18n.t("加载更多日期")}</button>` : ''}</div>`;
+  return `<div class="daily-table table-scroll" role="region" aria-label="${AieyesI18n.t("每日明细")}" tabindex="0"><table id="daily-usage"><thead><tr><th scope="col">${AieyesI18n.t("日期 / 模型")}</th><th scope="col">Token</th><th scope="col">${AieyesI18n.t("读取命中率")}</th><th scope="col">${AieyesI18n.t("已计价成本 USD")}</th></tr></thead>${dailyRowsHTML(sorted.slice(0, count), byDay)}</table>${count < sorted.length ? `<button data-more-days>${AieyesI18n.t("加载更多日期")}</button>` : ''}</div>`;
 }
 function bindMoreDays() {
   const button = document.querySelector('[data-more-days]');if (!button || !dailyState) return;const data = dailyState;
@@ -1229,11 +1321,11 @@ function quotaMeterSummary(m, remainingOnly = false) {
   return text;
 }
 function quotaMetersHTML(q) {
-  const meters = q.meters ?? [];
+  const meters = AieyesQuotaRings.visibleMeters(q);
   if (!meters.length) return '';
   return `<div class="quota-meters">${meters.map((m) => {
-    const fraction = m.usedKnown !== false && Number.isFinite(m.total) && m.total > 0 ? Math.min(Math.max(m.used / m.total, 0), 1) : null, label = AieyesI18n.message(m.label);
-    return `<div class="quota-window quota-meter" data-meter="${escapeHTML(m.id)}"><div class="between tiny"><span>${escapeHTML(label)}</span><strong>${escapeHTML(quotaMeterSummary(m, ["qoder", "qoder-cn"].includes(q.provider)))}</strong></div>${fraction == null ? '' : resourceBar(100 - fraction * 100, AieyesI18n.t("{0}剩余额度", label), true)}${m.resetsAt ? `<div class="tiny muted">${AieyesI18n.t("重置 {0}", date(m.resetsAt))}</div>` : ''}</div>`;
+    const fraction = m.usedKnown !== false && Number.isFinite(m.total) && m.total > 0 ? Math.min(Math.max(m.used / m.total, 0), 1) : null, label = ["qoder","qoder-cn"].includes(q.provider) ? AieyesQuotaRings.meterLabel(m) : AieyesI18n.message(m.label);
+    return `<div class="quota-window quota-meter" data-meter="${escapeHTML(m.id)}"><div class="between tiny"><span>${escapeHTML(label)}</span><strong>${escapeHTML(quotaMeterSummary(m, AieyesQuotaRings.isCreditMeter(q,m)))}</strong></div>${fraction == null ? '' : resourceBar(100 - fraction * 100, AieyesI18n.t("{0}剩余额度", label), true)}${m.resetsAt ? `<div class="tiny muted">${AieyesI18n.t("重置 {0}", date(m.resetsAt))}</div>` : ''}</div>`;
   }).join('')}</div>`;
 }
 function quotaNoticeHTML(q) {
@@ -1269,18 +1361,18 @@ function quotaSupplement(q, item = AieyesQuotaRings.models(q)[0]) {
     const hint = entries.map(e => `${e.label} ≈ ${money(e.value)} USD · ${e.historical ? AieyesI18n.t("历史采样") + ' · ' : ''}${date(e.record.checkpointAt)}`).join('; ');
     return `<button class="supplement-row estimate-row" ${attr} title="${escapeHTML(hint)}">${uiIcon('trend')}<span>${AieyesI18n.t(credit ? "Credits 估值" : "额度估值")}</span><strong><span>${escapeHTML(summary)}</span></strong>${uiIcon('right')}</button>`;
   };
-  const metric = (title, reset, resetHelp, remaining, summary = '', extraClass = '') => `<div class="supplement-period ${extraClass}"><div class="period-heading"><span>${escapeHTML(title)}</span>${reset ? `<time title="${escapeHTML(resetHelp)}">${escapeHTML(reset)}</time>` : ''}</div><strong aria-label="${escapeHTML(AieyesI18n.t("剩余 {0}",pct(remaining)))}">${pct(remaining)}</strong>${resourceBar(remaining,AieyesI18n.t("剩余 {0}",pct(remaining)),true)}${summary ? `<div class="meter-summary">${escapeHTML(summary)}</div>` : ''}</div>`;
+  const metric = (title, reset, resetHelp, remaining, summary = '', extraClass = '') => `<div class="supplement-period ${extraClass}"><div class="period-heading"><span>${escapeHTML(title)}</span>${reset ? `<time title="${escapeHTML(resetHelp)}">${escapeHTML(reset)}</time>` : ''}</div><strong aria-label="${escapeHTML(summary || AieyesI18n.t("剩余 {0}",pct(remaining)))}"${summary ? ' class="meter-summary"' : ''}>${escapeHTML(summary || pct(remaining))}</strong>${remaining == null ? '' : resourceBar(remaining,AieyesI18n.t("剩余 {0}",pct(remaining)),true)}</div>`;
   return `<section class="quota-supplement" data-ring-detail data-quota="${escapeHTML(key)}" data-provider="${escapeHTML(q.provider)}">
-    <div class="orb-account">${providerMark(q.provider)}<span class="supplement-identity">${escapeHTML(q.identity?.email || q.identity?.providerAccountId || q.name)}</span>${q.plan && AieyesUI.subscription(q.plan).length <= 10 ? subscriptionBadge(q.plan) : ''}${window.AieyesAccountTargets?.eligible(key) ? `<button data-switch-account="${escapeHTML(key)}" title="${AieyesI18n.t("切换账户")}" aria-label="${AieyesI18n.t("切换账户")}">${uiIcon('switch')}</button>` : ''}${PANEL ? `<button data-show-account="${escapeHTML(key)}" title="${AieyesI18n.t("在主窗口中查看")}" aria-label="${AieyesI18n.t("在主窗口中查看")}">${uiIcon('expand')}</button>` : ''}<details class="quota-disclosure" open><summary aria-label="${AieyesI18n.t("收起")}">⌃</summary></details></div>
+    <div class="orb-account">${providerMark(q.provider)}<span class="supplement-identity">${escapeHTML(q.identity?.email || q.identity?.providerAccountId || q.name)}</span>${q.plan && AieyesUI.subscription(q.plan).length <= 10 ? subscriptionBadge(q.plan) : ''}${window.AieyesAccountTargets?.eligible(key) ? `<button data-switch-account="${escapeHTML(key)}" title="${AieyesI18n.t("切换账户")}" aria-label="${AieyesI18n.t("切换账户")}">${uiIcon('switch')}</button>` : ''}${PANEL ? `<button data-show-account="${escapeHTML(key)}" title="${AieyesI18n.t("在主窗口中查看")}" aria-label="${AieyesI18n.t("在主窗口中查看")}">${uiIcon('expand')}</button>` : ''}<button type="button" data-close-ring-detail aria-label="${AieyesI18n.t("收起")}" title="${AieyesI18n.t("收起")}">${uiIcon('chevron')}</button></div>
     ${group || q.plan && AieyesUI.subscription(q.plan).length > 10 ? `<div class="orb-context">${group ? `<strong>${escapeHTML(group)}</strong>` : ''}${q.plan && AieyesUI.subscription(q.plan).length > 10 ? subscriptionBadge(q.plan) : ''}</div>` : ''}
     <div class="supplement-content"><div class="supplement-primary">${windows.length ? `<div class="supplement-periods">${windows.map(w => {
       const remaining = Number.isFinite(w.usedPercent) ? resourcePercent(100 - w.usedPercent) : null;
       return metric(w.windowMinutes === 300 ? '5h' : w.windowMinutes === 10080 ? '7d' : w.name, w.resetsAt > 0 ? w.windowMinutes === 300 ? new Date(w.resetsAt * 1000).toLocaleTimeString(AieyesI18n.locale, {hour:'2-digit',minute:'2-digit',...AieyesI18n.clock}) : date(w.resetsAt) : AieyesUI.quotaReset(w),date(w.resetsAt),remaining);
     }).join('')}</div>` : ''}
-    <div class="supplement-meters">${(q.meters ?? []).map(m => {
-      const qoder = ['qoder','qoder-cn','kiro'].includes(q.provider);
+    <div class="supplement-meters">${AieyesQuotaRings.visibleMeters(q).map(m => {
+      const creditsMeter = AieyesQuotaRings.isCreditMeter(q,m);
       const remaining = m.usedKnown !== false && Number.isFinite(m.used) && m.total > 0 ? resourcePercent(100 - m.used / m.total * 100) : null;
-      if (qoder) return metric(AieyesI18n.message(m.label),m.resetsAt ? date(m.resetsAt) : '',m.resetsAt ? date(m.resetsAt) : '',remaining,quotaMeterSummary(m,q.provider === 'kiro' && Number.isFinite(m.remaining)),'meter-bar');
+      if (creditsMeter) return metric(["qoder","qoder-cn"].includes(q.provider) ? AieyesQuotaRings.meterLabel(m) : AieyesI18n.message(m.label),m.resetsAt ? date(m.resetsAt) : '',m.resetsAt ? date(m.resetsAt) : '',remaining,quotaMeterSummary(m,true),'meter-bar');
       return `<div class="meter-orbit"><span class="detail-ring">${AieyesQuotaRings.ringSVG(AieyesQuotaRings.ring({...q,windows:[],meters:[m]}),28,3)}<span>Ⓒ</span></span><div><b>${escapeHTML(m.label)}</b><strong>${escapeHTML(quotaMeterSummary(m))}</strong>${m.resetsAt ? `<small>↻ ${escapeHTML(date(m.resetsAt))}</small>` : ''}</div></div>`;
     }).join('')}</div></div><div class="supplement-facts">${windows.length ? estimates(records) : ''}
     ${(q.balances ?? []).map(b => `<div class="wallet-orbit">${valueOrb(b.currency, b.total)}<small>${escapeHTML(AieyesI18n.t("赠送 {0}", b.granted))} · ${escapeHTML(AieyesI18n.t("充值 {0}", b.toppedUp))}</small></div>`).join('')}${extraUsageHTML(q.extraUsage)}
@@ -1304,7 +1396,7 @@ function quotaCard(q, visibleAccounts = 1, ring = false) {
     const groups = new Map();for (const w of q.windows) {const group = w.groupName || w.name.split(' · ').slice(0, -1).join(' · ');if (!groups.has(group)) groups.set(group, []);groups.get(group).push(w);}
     windows = `<div class="agy-groups">${[...groups].map(([group, rows]) => `<div class="agy-group"><strong title="${escapeHTML(group)}">${escapeHTML(group)}</strong><div class="agy-windows">${rows.sort((a, b) => (a.windowMinutes ?? 0) - (b.windowMinutes ?? 0)).map((w) => windowHTML({ ...w, name: w.windowMinutes === window.AieyesContract.windows.week ? '7d' : w.windowMinutes === window.AieyesContract.windows.fiveHour ? '5h' : w.name })).join('')}</div>${estimateEntry(q, records.filter((e) => e.groupId === (rows[0]?.groupId || group)), rows[0]?.groupId || group)}</div>`).join('')}</div>`;
   }
-  return `<div class="card quota-card" tabindex="0" data-provider="${escapeHTML(q.provider)}" data-quota="${escapeHTML(key)}"${ring ? ' data-ring-detail' : ''}><details class="quota-disclosure" data-collapsible="${collapsible}" data-agent-detail="quota:${escapeHTML(key)}" ${expanded ? 'open' : ''}><summary class="quota-title"><h3>${providerMark(q.provider)}<span class="quota-heading-label"><span class="quota-name" title="${escapeHTML(q.name)}">${escapeHTML(q.name)}</span>${cardIdentity && cardIdentity !== q.name ? `<small class="quota-email" title="${escapeHTML(cardIdentity)}">${escapeHTML(cardIdentity)}</small>` : ''}</span></h3>${q.plan ? `<span class="quota-subscription">${subscriptionBadge(q.plan)}${subscriptionRemaining(q.subscriptionExpiresAt)}</span>` : ''}${q.provider === 'codex' ? `<span class="quota-collapsed-summary">${creditBalance(q, credit, true)}${q.bankReset ? `<span>${AieyesI18n.t("Bank Reset · {0} 次可用", `<strong>${escapeHTML(String(q.bankReset.availableCount))}</strong>`)}</span>` : ''}</span>` : ''}</summary></details><div class="quota-content">${window.AieyesAccountTargets?.eligible(key) ? `<div class="account-switch-row"><button class="account-switch-entry" data-switch-account="${escapeHTML(key)}">${AieyesI18n.t("{0}切换账户", uiIcon('switch'))}</button><span class="account-device-counts" data-device-counts="${escapeHTML(key)}">${window.AieyesAgentSettings?.countsHTML(key) ?? ''}</span></div>` : q.provider === 'codex' ? `<div class="account-switch-row"><span class="muted tiny">${AieyesI18n.t("暂无可用机器")}</span><button data-account-machine-settings>${AieyesI18n.t("机器设置")}</button></div>` : ''}${q.metadataError ? `<p class="tiny muted quota-identity-note">${escapeHTML(AieyesI18n.message(q.metadataError))}${q.identity?.stale && q.plan ? AieyesI18n.t(" · 显示上次订阅") : ''}</p>` : ''}${(q.balances ?? []).map((b) => `<div class="quota-window"><div class="between"><span>${AieyesI18n.t("可用余额")}</span><strong>${escapeHTML(b.currency)} ${escapeHTML(b.total)}</strong></div><div class="between tiny muted balance-detail"><span>${AieyesI18n.t("赠送 {0}", escapeHTML(b.granted))}</span><span>${AieyesI18n.t("充值 {0}", escapeHTML(b.toppedUp))}</span></div></div>`).join('')}${extraUsageHTML(q.extraUsage)}${q.isAvailable === false ? `<div class="error">${AieyesI18n.t("当前余额不足以调用 API")}</div>` : ''}${quotaMetersHTML(q)}${windows}${quotaNoticeHTML(q)}${q.error ? `<div class="error quota-error"><div class="error-detail">${AieyesUI.errorHTML(q.error, AieyesI18n.t("额度查询失败"))}</div><span class="short-error">${AieyesI18n.t("额度更新失败")}</span><button type="button" data-retry-quota="${escapeHTML(q.accountId)}">${AieyesI18n.t("重试")}</button></div>` : ''}${!quotaGroupsWindows(q) && (q.windows.some((w) => w.windowMinutes === window.AieyesContract.windows.fiveHour || w.windowMinutes === window.AieyesContract.windows.week) || latest) ? estimateEntry(q, records) : ''}${q.provider === 'codex' ? creditRow(q, credit, credits) : ''}${q.bankReset ? `<details class="bank" data-agent-detail="bank:${escapeHTML(key)}"><summary>${uiIcon("stack")}<span>Bank Reset</span><span class="bank-count">${AieyesI18n.t("{0} 次可用", q.bankReset.availableCount)}</span></summary>${(q.bankReset.credits ?? []).map((c) => `<div class="between tiny muted"><span>${escapeHTML(c.title ?? 'Reset Credit')}</span><span>${AieyesI18n.t("到期 {0}", date(c.expiresAt))}</span></div>`).join('')}</details>` : ''}<div class="quota-footer">${q.updatedAt > 0 ? `<div class="between tiny muted quota-meta"><span>${q.origin === 'log' ? AieyesI18n.t("记录") : AieyesI18n.t("更新")} ${date(q.updatedAt)}</span>${quotaAgeHTML(q)}</div>` : ''}<span class="quota-links">${PANEL ? `<button class="quota-analysis" data-show-account="${escapeHTML(key)}" title="${AieyesI18n.t("在主窗口中查看")}">${uiIcon('expand')}${AieyesI18n.t("主窗口")}</button>` : ''}<button class="quota-analysis" data-view-analysis="${escapeHTML(key)}">${AieyesI18n.t("查看分析 {0}", uiIcon('right'))}</button></span></div></div></div>`;
+  return `<div class="card quota-card" tabindex="0" data-provider="${escapeHTML(q.provider)}" data-quota="${escapeHTML(key)}"${ring ? ' data-ring-detail' : ''}><details class="quota-disclosure" data-collapsible="${collapsible}" data-agent-detail="quota:${escapeHTML(key)}" ${expanded ? 'open' : ''}><summary class="quota-title"><h3>${providerMark(q.provider)}<span class="quota-heading-label"><span class="quota-name" title="${escapeHTML(q.name)}">${escapeHTML(q.name)}</span>${cardIdentity && cardIdentity !== q.name ? `<small class="quota-email" title="${escapeHTML(cardIdentity)}">${escapeHTML(cardIdentity)}</small>` : ''}</span>${q.plan ? `<span class="quota-subscription">${subscriptionBadge(q.plan)}${subscriptionRemaining(q.subscriptionExpiresAt)}</span>` : ''}</h3>${q.provider === 'codex' ? `<span class="quota-collapsed-summary">${creditBalance(q, credit, true)}${q.bankReset ? `<span>${AieyesI18n.t("Bank Reset · {0} 次可用", `<strong>${escapeHTML(String(q.bankReset.availableCount))}</strong>`)}</span>` : ''}</span>` : ''}</summary></details><div class="quota-content">${window.AieyesAccountTargets?.eligible(key) ? `<div class="account-switch-row"><button class="account-switch-entry" data-switch-account="${escapeHTML(key)}">${AieyesI18n.t("{0}切换账户", uiIcon('switch'))}</button><span class="account-device-counts" data-device-counts="${escapeHTML(key)}">${window.AieyesAgentSettings?.countsHTML(key) ?? ''}</span></div>` : q.provider === 'codex' ? `<div class="account-switch-row"><span class="muted tiny">${AieyesI18n.t("暂无可用机器")}</span><button data-account-machine-settings>${AieyesI18n.t("机器设置")}</button></div>` : ''}${q.metadataError ? `<p class="tiny muted quota-identity-note">${escapeHTML(AieyesI18n.message(q.metadataError))}${q.identity?.stale && q.plan ? AieyesI18n.t(" · 显示上次订阅") : ''}</p>` : ''}${(q.balances ?? []).map((b) => `<div class="quota-window"><div class="between"><span>${AieyesI18n.t("可用余额")}</span><strong>${escapeHTML(b.currency)} ${escapeHTML(b.total)}</strong></div><div class="between tiny muted balance-detail"><span>${AieyesI18n.t("赠送 {0}", escapeHTML(b.granted))}</span><span>${AieyesI18n.t("充值 {0}", escapeHTML(b.toppedUp))}</span></div></div>`).join('')}${extraUsageHTML(q.extraUsage)}${q.isAvailable === false ? `<div class="error">${AieyesI18n.t("当前余额不足以调用 API")}</div>` : ''}${quotaMetersHTML(q)}${windows}${quotaNoticeHTML(q)}${q.error ? `<div class="error quota-error"><div class="error-detail">${AieyesUI.errorHTML(q.error, AieyesI18n.t("额度查询失败"))}</div><span class="short-error">${AieyesI18n.t("额度更新失败")}</span><button type="button" data-retry-quota="${escapeHTML(q.accountId)}">${AieyesI18n.t("重试")}</button></div>` : ''}<div class="quota-value-details">${!quotaGroupsWindows(q) && (q.windows.some((w) => w.windowMinutes === window.AieyesContract.windows.fiveHour || w.windowMinutes === window.AieyesContract.windows.week) || latest) ? estimateEntry(q, records) : ''}${q.provider === 'codex' ? creditRow(q, credit, credits) : ''}${q.bankReset ? `<details class="bank" data-agent-detail="bank:${escapeHTML(key)}"><summary>${uiIcon("stack")}<span>Bank Reset</span><span class="bank-count">${AieyesI18n.t("{0} 次可用", q.bankReset.availableCount)}</span></summary>${(q.bankReset.credits ?? []).map((c) => `<div class="between tiny muted"><span>${escapeHTML(c.title ?? 'Reset Credit')}</span><span>${AieyesI18n.t("到期 {0}", date(c.expiresAt))}</span></div>`).join('')}</details>` : ''}</div><div class="quota-footer">${q.updatedAt > 0 ? `<div class="between tiny muted quota-meta"><span>${q.origin === 'log' ? AieyesI18n.t("记录") : AieyesI18n.t("更新")} ${date(q.updatedAt)}</span>${quotaAgeHTML(q)}</div>` : ''}<span class="quota-links">${PANEL ? `<button class="quota-analysis" data-show-account="${escapeHTML(key)}" title="${AieyesI18n.t("在主窗口中查看")}">${uiIcon('expand')}${AieyesI18n.t("主窗口")}</button>` : ''}<button class="quota-analysis" data-view-analysis="${escapeHTML(key)}">${AieyesI18n.t("查看分析 {0}", uiIcon('right'))}</button></span></div></div></div>`;
 }
 
 // Round axis steps (1, 2, 2.5 or 5 × 10ⁿ) give readable ticks; the plot scales to the rounded top.
@@ -1502,6 +1594,9 @@ function resourceBlock(label, percent, detail = '', kind = 'cpu', trend = '') {
   const value = resourcePercent(percent);
   return `<div class="resource-block" data-resource="${kind}"><div class="between"><span>${escapeHTML(label)}</span>${value >= 90 ? highLoadMark() : ''}${trend}</div><strong${value >= 90 ? ' class="high-load"' : ''}>${value == null ? '—' : Math.round(value) + '%'}</strong>${resourceBar(value, label)}${detail ? `<small>${escapeHTML(detail)}</small>` : ''}</div>`;
 }
+function primaryNetwork(rows) {
+  return rows.find(row => !/^(?:vEthernet|Hyper-V|Loopback|Virtual|VMware|utun|awdl|llw|bridge|docker|veth|tun|tap)/i.test(row.id)) ?? rows[0];
+}
 function serverSummary(host, sample) {
   const enabled = (key) => (host.metrics ?? Object.keys(groups)).includes(key),memory = sample?.memory;
   const gpus = enabled('gpu') ? hostDevices(host, 'gpu', sample?.gpu) : [],networks = enabled('network') ? hostDevices(host, 'network', sample?.network) : [];
@@ -1514,7 +1609,7 @@ function serverSummary(host, sample) {
   const busiest = reported.length > 1 && gpus.length && reported.some((g) => g.utilization != null) ? `<div class="host-trend-row" data-resource="gpu"><span>${AieyesI18n.t("GPU 最高利用率走势")}</span>${gpuTrend || '<span class="host-trend-empty" aria-hidden="true">—</span>'}</div>` : '';
   const gpuCards = gpus.map((g) => `<div class="server-gpu" data-resource="gpu" data-gpu="${escapeHTML(g.id)}"><div class="server-gpu-title"><strong>GPU ${escapeHTML(g.id)}</strong><span title="${escapeHTML(g.name ?? '—')}">${escapeHTML(g.name ?? '—')}</span>${reported.length === 1 ? gpuTrend : ''}</div><div class="server-gpu-metrics" data-memory="${hostShows(host, 'gpuMemory')}">${resourceStrip(AieyesI18n.t("利用率"), g.utilization, '', false)}${hostShows(host, 'gpuMemory') ? resourceStrip(AieyesI18n.t("显存"), capacityPercent(g.memoryUsedMiB, g.memoryTotalMiB), capacityPair(g.memoryUsedMiB == null ? null : g.memoryUsedMiB * 1048576, g.memoryTotalMiB == null ? null : g.memoryTotalMiB * 1048576)) : ''}</div></div>`).join('');
   const filesystems = hostDevices(host, 'filesystems', sample?.filesystems),fsSummary = enabled('filesystems') ? `<div class="server-filesystems" data-resource="storage"><span class="muted">${AieyesI18n.t("文件系统")}</span><div class="server-filesystem-list balanced-grid">${filesystems.length ? filesystems.map((fs) => `<div data-filesystem="${escapeHTML(fs.id)}">${resourceStrip(fs.id, capacityPercent(fs.used, fs.total), capacityPair(fs.used, fs.total))}</div>`).join('') : `<span class="muted">${sample?.filesystems ? AieyesI18n.t("无已选挂载点") : '—'}</span>`}</div></div>` : '';
-  return `<div class="server-summary-metrics">${system ? `<div class="server-system-metrics">${system}</div>` : ''}${busiest}${gpuCards ? `<div class="server-gpu-list balanced-grid">${gpuCards}</div>` : enabled('gpu') ? `<span class="muted">GPU ${sample?.gpu ? AieyesI18n.t("无已选设备") : '—'}</span>` : ''}${fsSummary}${enabled('network') ? `<div class="server-network-rates balanced-grid" data-resource="network">${networks.length ? networks.map((n) => `<div><span>${escapeHTML(n.id)}</span><strong>↓ ${speed(n.rxBytesPerSecond)} · ↑ ${speed(n.txBytesPerSecond)}</strong></div>`).join('') : `<span>${AieyesI18n.t("网络 —")}</span>`}</div>` : ''}<div class="server-summary-facts">${hostShows(host, 'uptime') ? `<span data-host-uptime>${AieyesI18n.t("连续运行 ")}<strong>${uptimeText(sample?.uptime)}</strong></span>` : ''}${hostShows(host, 'networkTotals') && enabled('network') ? networks.length ? networks.map((n) => `<span class="server-network-total" data-network-total="${escapeHTML(n.id)}"><span>${AieyesI18n.t("{0} 累计", escapeHTML(n.id))}</span><strong>↓ ${bytes(n.rxBytes)} · ↑ ${bytes(n.txBytes)}</strong></span>`).join('') : `<span>${AieyesI18n.t("累计流量 {0}", sample?.network ? AieyesI18n.t("无已选网卡") : '—')}</span>` : ''}<span class="server-sample-time muted">${AieyesI18n.t("采样 {0}{1}", date(sample?.timestamp), !host.enabled ? AieyesI18n.t(" · 已暂停，保留旧读数") : '')}</span></div></div>`;
+  return `<div class="server-summary-metrics">${system ? `<div class="server-system-metrics">${system}</div>` : ''}${busiest}${gpuCards ? `<div class="server-gpu-list balanced-grid">${gpuCards}</div>` : enabled('gpu') ? `<span class="muted">GPU ${sample?.gpu ? AieyesI18n.t("无已选设备") : '—'}</span>` : ''}${fsSummary}${enabled('network') ? `<div class="server-network-rates balanced-grid" data-resource="network">${networks.length ? [primaryNetwork(networks)].map((n) => `<div><span>${escapeHTML(n.id)}</span><strong>↓ ${speed(n.rxBytesPerSecond)} · ↑ ${speed(n.txBytesPerSecond)}</strong></div>`).join('') : `<span>${AieyesI18n.t("网络 —")}</span>`}</div>` : ''}<div class="server-summary-facts">${hostShows(host, 'uptime') ? `<span data-host-uptime>${AieyesI18n.t("连续运行 ")}<strong>${uptimeText(sample?.uptime)}</strong></span>` : ''}<span class="server-sample-time muted">${AieyesI18n.t("采样 {0}{1}", date(sample?.timestamp), !host.enabled ? AieyesI18n.t(" · 已暂停，保留旧读数") : '')}</span></div></div>`;
 }
 function renderServers() {window.AieyesMotion?.captureNavigation();window.AieyesServers.render();window.AieyesSingleSelect?.mountAll($('#content'));window.AieyesMotion?.didRender('servers');}
 function serverGroupContent(key, value, host) {
@@ -1529,11 +1624,11 @@ function serverGroupContent(key, value, host) {
     if (key === 'gpu') return show('gpuThermals') ? row(AieyesI18n.t("GPU {0} 温度 / 功耗", d.id), `${d.temperature == null ? '—' : d.temperature + '°C'} / ${d.powerWatts == null ? '—' : d.powerWatts + ' W'}`) : '';
     if (key === 'filesystems') return (show('fsAvailable') || show('fsType') || show('inodes') ? row(d.id, '') : '') + (show('fsAvailable') ? row(AieyesI18n.t("可用"), bytes(d.available)) : '') + (show('fsType') ? row(d.device ?? '', escapeHTML(d.type ?? '')) : '') + (show('inodes') ? meter('inode', pct(capacityPercent(usedCapacity(d.inodes, d.inodesFree), d.inodes)), capacityPercent(usedCapacity(d.inodes, d.inodesFree), d.inodes)) : '');
     if (key === 'disk') return row(d.id, AieyesI18n.t("读 {0} · 写 {1}", speed(d.readBytesPerSecond), speed(d.writeBytesPerSecond))) + (show('diskIops') ? row(AieyesI18n.t("IOPS 读 / 写"), `${d.readIops == null ? '—' : compact(d.readIops)} / ${d.writeIops == null ? '—' : compact(d.writeIops)}`) : '') + (show('diskBusy') ? meter(AieyesI18n.t("忙碌率"), pct(resourcePercent(d.busyMsPerSecond == null ? null : d.busyMsPerSecond / 10)), d.busyMsPerSecond == null ? null : d.busyMsPerSecond / 10) : '');
-    return row(d.id, `↓ ${speed(d.rxBytesPerSecond)} · ↑ ${speed(d.txBytesPerSecond)}`) + (show('networkErrors') ? row(AieyesI18n.t("错误 / 丢包"), `${counterTotal(d.rxErrors, d.txErrors)} / ${counterTotal(d.rxDrops, d.txDrops)}`) : '');
+    return row(d.id, `↓ ${speed(d.rxBytesPerSecond)} · ↑ ${speed(d.txBytesPerSecond)}`) + (show('networkTotals') ? `<div class="metric-row server-network-total" data-network-total="${escapeHTML(d.id)}"><span>${AieyesI18n.t("累计流量")}</span><strong>↓ ${bytes(d.rxBytes)} · ↑ ${bytes(d.txBytes)}</strong></div>` : '') + (show('networkErrors') ? row(AieyesI18n.t("错误 / 丢包"), `${counterTotal(d.rxErrors, d.txErrors)} / ${counterTotal(d.rxDrops, d.txDrops)}`) : '');
   }).join('');
   return content;
 }
-function field(name, label, value = '', placeholder = '', type = 'text') {const size = type === 'number' || /^(port|.*Port|.*Seconds|.*Interval|input|output|cacheRead|cacheWrite)$/.test(name) ? 'short' : /^(username|name)$/.test(name) ? 'medium' : 'long';return `<div class="form-row" data-field-size="${size}"> <label for="field-${name}">${label}</label><input id="field-${name}" name="${name}" type="${type}" value="${escapeHTML(value)}" placeholder="${escapeHTML(placeholder)}"></div>`;}
+function field(name, label, value = '', placeholder = '', type = 'text', required = false) {const size = type === 'number' || /^(port|.*Port|.*Seconds|.*Interval|input|output|cacheRead|cacheWrite)$/.test(name) ? 'short' : /^(username|name)$/.test(name) ? 'medium' : 'long';return `<div class="form-row" data-field-size="${size}"> <label for="field-${name}">${label}${required ? ` <small class="required-field">${AieyesI18n.t("必填")}</small>` : ''}</label><input id="field-${name}" name="${name}" type="${type}" value="${escapeHTML(value)}" placeholder="${escapeHTML(placeholder)}"${required ? ' required' : ''}></div>`;}
 // A value the editor shows but cannot change: a labelled row, never a permanently disabled control.
 function readonlyRow(label, value) {return `<div class="form-row" data-field-size="readonly" data-readonly-row><span class="form-row-label">${label}</span><span class="form-row-value">${escapeHTML(value)}</span></div>`;}
 function select(name, label, entries, current) {return `<div class="form-row" data-field-size="${/Protocol$/.test(name) ? 'protocol' : 'choice'}"> <label for="field-${name}">${label}</label><select id="field-${name}" name="${name}">${entries.map(([k, v]) => option(k, v, current)).join('')}</select></div>`;}
@@ -1659,20 +1754,24 @@ function secondsField(name, label, value) {
 // name, so they never join the draft or mark the form dirty.
 function quotaStyleSettingsHTML() {
   const rings = window.AieyesQuotaRings;if (!rings) return '';
-  const options = [['card', AieyesI18n.t("卡片")], ['dial', AieyesI18n.t("表盘")], ['tile', AieyesI18n.t("双列")]];
-  return `<h3>${AieyesI18n.t("账户额度")}</h3>` + [['panel', AieyesI18n.t("面板额度样式")], ['detail', AieyesI18n.t("主窗口额度样式")]].map(([surface, label]) => `<div class="form-row" data-field-size="choice"><label for="quota-style-${surface}">${label}</label><select id="quota-style-${surface}" data-quota-style-setting="${surface}">${options.map(([value, text]) => `<option value="${value}" ${rings.style(surface) === value ? 'selected' : ''}>${text}</option>`).join('')}</select></div>`).join('');
+  const options = [['card', AieyesI18n.t("卡片")], ['dial', AieyesI18n.t("表盘")], ['tile', AieyesI18n.t("小卡")]];
+  return [['panel', AieyesI18n.t("面板额度样式")], ['detail', AieyesI18n.t("主窗口额度样式")]].map(([surface, label]) => `<div class="form-row" data-field-size="choice"><label for="quota-style-${surface}">${label}</label><select id="quota-style-${surface}" data-quota-style-setting="${surface}">${options.map(([value, text]) => `<option value="${value}" ${rings.style(surface) === value ? 'selected' : ''}>${text}</option>`).join('')}</select></div>`).join('');
 }
 // The tray icon draws the first shown account's ring (core setting menuQuotaRing).
 function trayRingSettingsHTML(s) {
   const ring = s.menuQuotaRing ?? { enabled: true, values: ['topReset'] },values = ring.values ?? [];
   const options = [['', AieyesI18n.t("不显示")], ['topRemaining', AieyesI18n.t("上半圈剩余额度")], ['topReset', AieyesI18n.t("上半圈重置时间")], ['bottomRemaining', AieyesI18n.t("下半圈剩余额度")], ['bottomReset', AieyesI18n.t("下半圈重置时间")]];
-  return `<h2>${AieyesI18n.t("系统状态栏 / 托盘")}</h2><div class="setting-row"><label><input id="field-menuQuotaRingEnabled" type="checkbox" role="switch" name="menuQuotaRingEnabled" ${ring.enabled !== false ? 'checked' : ''}>${AieyesI18n.t("托盘图标显示额度圆环")}</label></div>${select('menuQuotaRingFirst', AieyesI18n.t("圆环旁第一个值"), options, values[0] ?? '')}${select('menuQuotaRingSecond', AieyesI18n.t("圆环旁第二个值"), options, values[1] ?? '')}<p class="muted tiny">${AieyesI18n.t("圆环取首个账户：上半圈 5h，下半圈 7d。悬停托盘图标可查看所选的值。")}</p>`;
+  return `<div class="setting-row"><label><input id="field-menuQuotaRingEnabled" type="checkbox" role="switch" name="menuQuotaRingEnabled" ${ring.enabled !== false ? 'checked' : ''}>${AieyesI18n.t("托盘图标显示额度圆环")}</label></div>${select('menuQuotaRingFirst', AieyesI18n.t("圆环旁第一个值"), options, values[0] ?? '')}${select('menuQuotaRingSecond', AieyesI18n.t("圆环旁第二个值"), options, values[1] ?? '')}<p class="muted tiny">${AieyesI18n.t("圆环取首个账户：上半圈 5h，下半圈 7d。悬停托盘图标可查看所选的值。")}</p>`;
 }
 function generalSettingsHTML(s, tab = state.generalTab) {
   if (!generalPageList().some(([key]) => key === tab)) {tab = 'appearance';if (arguments.length < 2) state.generalTab = tab;}
   let fields = '',body = '';
   if (tab === 'appearance') {
-    fields = `<h2>${AieyesI18n.t("界面")}</h2>${select('appearanceLanguage', AieyesI18n.t('语言'), [['zh-CN','简体中文'], ['en','English']], s.appearance?.language ?? 'zh-CN')}${select('appearanceTheme', AieyesI18n.t("主题"), [['system', AieyesI18n.t("跟随系统")], ['light', AieyesI18n.t("浅色")], ['dark', AieyesI18n.t("深色")]], s.appearance?.theme ?? 'system')}${select('appearanceAccent', AieyesI18n.t("强调色"), [['system', AieyesI18n.t("默认")], ['indigo', AieyesI18n.t("靛蓝")], ['blue', AieyesI18n.t("蓝")], ['teal', AieyesI18n.t("青绿")], ['purple', AieyesI18n.t("紫")]], s.appearance?.accent ?? 'system')}${window.AieyesDesktop?.appearanceHTML() ?? ''}${quotaStyleSettingsHTML()}<h3>${AieyesI18n.t("图表")}</h3>${select('appearanceChartPalette', AieyesI18n.t("图表配色"), window.AieyesChartPalettes.map((p) => [p.id, p.name]), s.appearance?.chartPalette ?? 'classic')}${select('appearanceChartContrast', AieyesI18n.t("图表对比度"), [['high', AieyesI18n.t("高对比度")], ['low', AieyesI18n.t("柔和")]], s.appearance?.chartContrast ?? 'high')}<div id="chart-palette-preview" class="chart-palette-preview"></div>`;
+    const group = (key, title, content) => `<section class="card settings-appearance-group" aria-labelledby="appearance-${key}"><h2 id="appearance-${key}">${title}</h2>${content}</section>`;
+    fields = group('interface', AieyesI18n.t("界面"), `${select('appearanceLanguage', AieyesI18n.t('语言'), [['zh-CN','简体中文'], ['en','English']], s.appearance?.language ?? 'zh-CN')}${select('appearanceTheme', AieyesI18n.t("主题"), [['system', AieyesI18n.t("跟随系统")], ['light', AieyesI18n.t("浅色")], ['dark', AieyesI18n.t("深色")]], s.appearance?.theme ?? 'system')}${select('appearanceAccent', AieyesI18n.t("强调色"), [['system', AieyesI18n.t("默认")], ['indigo', AieyesI18n.t("靛蓝")], ['blue', AieyesI18n.t("蓝")], ['teal', AieyesI18n.t("青绿")], ['purple', AieyesI18n.t("紫")]], s.appearance?.accent ?? 'system')}${window.AieyesDesktop?.appearanceHTML() ?? ''}`)
+      + group('quotas', AieyesI18n.t("账户额度"), quotaStyleSettingsHTML())
+      + group('charts', AieyesI18n.t("图表"), `${select('appearanceChartPalette', AieyesI18n.t("图表配色"), window.AieyesChartPalettes.map((p) => [p.id, p.name]), s.appearance?.chartPalette ?? 'classic')}${select('appearanceChartContrast', AieyesI18n.t("图表对比度"), [['high', AieyesI18n.t("高对比度")], ['low', AieyesI18n.t("柔和")]], s.appearance?.chartContrast ?? 'high')}<div id="chart-palette-preview" class="chart-palette-preview"></div>`)
+      + group('tray', AieyesI18n.t("系统状态栏 / 托盘"), trayRingSettingsHTML(s));
   }
   if (tab === 'advanced') fields = `<h2>${AieyesI18n.t("账户额度")}</h2><div class="setting-row"><label><input id="field-hideFreeQuotaCards" type="checkbox" role="switch" name="hideFreeQuotaCards" ${s.hideFreeQuotaCards ? 'checked' : ''}>${AieyesI18n.t("隐藏免费账户的额度卡片")}</label>${helpHTML(AieyesI18n.t("隐藏免费账户的额度卡片"), AieyesI18n.t("适用于所有有付费套餐的 Agent。服务商返回免费套餐时隐藏该账户的额度卡片；套餐未知或读取失败时照常显示。隐藏的账户仍会查询额度，升级后自动显示。"))}</div><p class="muted tiny">${AieyesI18n.t("主窗口与面板都不显示免费账户的额度卡片")}</p>`;
   if (tab === 'network') fields = `${proxyFields('app', s.proxy)}<details class="settings-details" data-persist-disclosure="settings:network:test" ${disclosureOpen('settings:network:test', false) ? 'open' : ''}><summary>${AieyesI18n.t("测试选项")}</summary>${field('proxyTestUrls', AieyesI18n.t("测试地址（逗号分隔）"), (s.proxyTestUrls ?? ['https://api.github.com/rate_limit', 'https://openrouter.ai']).join(', '))}</details>`;
@@ -1691,7 +1790,6 @@ function generalSettingsHTML(s, tab = state.generalTab) {
     body = window.AieyesNotifications?.settingsHTML() ?? '';
   }
   if (tab === 'desktop') {
-    fields = trayRingSettingsHTML(s);
     if (document.documentElement.dataset.platform !== 'windows') {
       fields += `<div class="setting-row"><label><input type="checkbox" role="switch" name="quotaAutoResume" ${s.quotaAutoResume ? 'checked' : ''}>${AieyesI18n.t("额度恢复后自动继续会话（Beta）")}</label>${helpHTML(AieyesI18n.t("额度恢复后自动继续会话（Beta）"), AieyesI18n.t('支持本机 Codex、Claude Code、Antigravity、Kimi Code 和 ZCode 的 CLI 会话。原订阅额度恢复后，仍开着的中断会话会收到一次「继续」。'))}</div>`;
     }
@@ -1699,14 +1797,14 @@ function generalSettingsHTML(s, tab = state.generalTab) {
   }
   if (tab === 'updates') body = (window.AieyesUpdates?.settingsHTML() ?? `<div class="card"><p>${AieyesI18n.t("正在读取更新信息…")}</p></div>`) + `<section class="card"><h2>${AieyesI18n.t("关于")}</h2><p class="font-notice">${AieyesI18n.t("界面字体：HarmonyOS Sans SC（鸿蒙黑体）· © 2021 Huawei Device Co., Ltd. ")}<button type="button" id="font-license">${AieyesI18n.t("字体许可")}</button></p></section>`;
   fields += window.AieyesSettingsPages.fields(tab, s);body += window.AieyesSettingsPages.body(tab, s);
-  if (fields) {const form = `<form id="general-form" data-draft-key="general-form:${tab}" class="card">${fields}</form>`;body = tab === 'desktop' ? body + form : form + body;}
+  if (fields) {const form = `<form id="general-form" data-draft-key="general-form:${tab}" class="${tab === 'appearance' ? 'settings-appearance-form' : 'card'}">${fields}</form>`;body = tab === 'desktop' ? body + form : form + body;}
   return `<div class="settings-layout"><div class="settings-subpage" data-general-section="${tab}">${body}</div></div>`;
 }
 function priceSettingsHTML(s) {
-  return `<div class="price-toolbar"><input id="price-search" type="search" aria-label="${AieyesI18n.t("搜索模型")}" placeholder="${AieyesI18n.t("搜索模型")}" value="${escapeHTML(state.priceSearch)}"><button id="reference-prices" type="button">${AieyesI18n.t("智能引用")}</button><button id="sync-prices">${AieyesI18n.t("同步 OpenRouter")}</button><button id="add-price">${AieyesI18n.t("添加价格")}</button>${savedFeedback('prices')}</div>
+  return `<div class="price-settings"><div class="price-toolbar"><input id="price-search" type="search" aria-label="${AieyesI18n.t("搜索模型")}" placeholder="${AieyesI18n.t("搜索模型")}" value="${escapeHTML(state.priceSearch)}"><div class="price-toolbar-actions"><button id="reference-prices" type="button">${AieyesI18n.t("智能引用")}</button><button id="sync-prices">${AieyesI18n.t("同步 OpenRouter")}</button><button id="add-price">${AieyesI18n.t("添加价格")}</button></div>${savedFeedback('prices')}</div>
     <div class="between price-units"><span class="muted tiny">${AieyesI18n.t("USD / 百万 Token")}</span><div class="actions">${helpHTML(AieyesI18n.t("智能引用与重算"), AieyesI18n.t("智能引用按 ID、名称和版本匹配，未知供应商优先官方价格；无版本可匹配 latest，未标注 batch 不引用 batch。“保存并重算”更新历史成本。"))}<button id="reprice" type="button" title="${AieyesI18n.t("保存设置并按当前价格重新计算历史成本")}">${AieyesI18n.t("保存并重算")}</button></div></div>
     ${gapList()}<div class="card prices-list">${priceRows()}</div>
-    <details class="card settings-details" id="model-mapping-section" data-persist-disclosure="settings:price-mappings" ${disclosureOpen('settings:price-mappings', false) ? 'open' : ''}><summary>${AieyesI18n.t("模型映射")}</summary><form id="mapping-form"><details id="existing-mappings" data-agent-detail="existing-mappings"><summary>${AieyesI18n.t("已有映射（{0}）", Object.keys(s.modelMappings).length)}</summary><div data-mapping-rows></div></details>${field('mappingModel', AieyesI18n.t("日志模型名称"))}${field('mappingId', AieyesI18n.t("OpenRouter 模型 ID"))}<button>${AieyesI18n.t("添加映射")}</button></form></details>`;
+    <details class="card settings-details" id="model-mapping-section" data-persist-disclosure="settings:price-mappings" ${disclosureOpen('settings:price-mappings', false) ? 'open' : ''}><summary>${AieyesI18n.t("模型映射")}</summary><form id="mapping-form"><details id="existing-mappings" data-agent-detail="existing-mappings"><summary>${AieyesI18n.t("已有映射（{0}）", Object.keys(s.modelMappings).length)}</summary><div data-mapping-rows></div></details>${field('mappingModel', AieyesI18n.t("日志模型名称"))}${field('mappingId', AieyesI18n.t("OpenRouter 模型 ID"))}<button>${AieyesI18n.t("添加映射")}</button></form></details></div>`;
 }
 function renderSettings(capture = true) {
   state.settingsRenderDepth = (state.settingsRenderDepth ?? 0) + 1;
@@ -1836,9 +1934,12 @@ function showEditor(title, html, onSubmit, kind = 'source') {
   $('#editor-discard')?.remove();editorExtraSnapshot = () => null;editorBaseline = '';editorOpener = document.activeElement;editorOpenerSelector = focusSelector(editorOpener);clearEditorSelectors();
   $('#editor').dataset.kind = kind;$('#editor-title').textContent = title;$('#editor-fields').innerHTML = html;
   $('#editor-error').hidden = true;$('#editor-error').textContent = '';
-  $('#editor-form button[type=submit]').textContent = AieyesI18n.t("保存");$('#editor-form button[type=submit]').classList.remove('danger');
+  const saveButton = $('#editor-form button[type=submit]');
+  saveButton.textContent = AieyesI18n.t("保存");saveButton.classList.remove('danger');
+  const updateRequired = () => {if (!editorSaving) saveButton.disabled = [...$('#editor-fields').querySelectorAll('input[required]')].some(input => !input.value.trim());};
+  $('#editor-form').oninput = updateRequired;updateRequired();
   $('#editor-form').onsubmit = async (e) => {
-    e.preventDefault();if (editorSaving) return;
+    e.preventDefault();updateRequired();if (editorSaving || saveButton.disabled) return;
     const data = new FormData(e.target),controls = [...e.target.querySelectorAll('button,input,select,textarea')].map((control) => [control, control.disabled]);
     const submit = $('#editor-form button[type=submit]'),label = submit.textContent;
     editorSaving = true;controls.forEach(([control]) => control.disabled = true);submit.textContent = AieyesI18n.t("保存中…");
@@ -1925,10 +2026,11 @@ function proxyValue(f, prefix) {
 function editItem(existing) {
   if (state.settingsTab === 'integrations') return window.AieyesAgentSettings.advanced(existing, existing?.provider || state.settingsAgent);
   const base = structuredClone(state.settings),item = structuredClone(existing ?? { id: crypto.randomUUID(), name: '', target: '', authMode: 'ssh', username: '', passwordRef: '', port: null, identityFile: '', shell: '/bin/bash', preCommand: '', enabled: true, metrics: Object.keys(groups), devices: [], details: Object.keys(detailOptions) });
-  const body = (!existing ? `<button type="button" data-ssh-import>${AieyesI18n.t("从 SSH 配置导入")}</button>` : '') + field('name', AieyesI18n.t("名称"), item.name) + field('target', AieyesI18n.t("SSH 别名或地址"), item.target, AieyesI18n.t("my-server 或 user@host")) + field('port', AieyesI18n.t("端口"), item.port ?? '', AieyesI18n.t("默认"), 'number') + select('authMode', AieyesI18n.t("登录方式"), [['ssh', AieyesI18n.t("SSH 配置 / 密钥")], ['password', AieyesI18n.t("用户名和密码")]], item.authMode ?? 'ssh') + field('username', AieyesI18n.t("用户名"), item.username ?? '', AieyesI18n.t("跟随地址或 SSH 配置")) + `<div id="host-password">${field('password', AieyesI18n.t("密码（留空保留）"), '', '', 'password')}</div><div id="host-key">${field('identityFile', AieyesI18n.t("密钥路径"), item.identityFile, AieyesI18n.t("跟随 SSH 配置"))}</div>` + `<section class="host-selectors"><div id="metric-select"></div><div class="section-head"><h3>${AieyesI18n.t("设备")}</h3><button type="button" id="discover-devices" title="${AieyesI18n.t("通过 SSH 读取远端设备列表")}">${AieyesI18n.t("读取设备")}</button></div><div id="discovery-status" class="error" role="status" hidden></div><div id="device-selects" class="device-selects"></div><div id="detail-select"></div></section><details class="advanced"><summary>${AieyesI18n.t("高级设置")}</summary>${field('shell', AieyesI18n.t("远程 Shell"), item.shell) + field('devices', AieyesI18n.t("设备表达式"), item.devices.join(', '), 'network:eth0, gpu:0, filesystems:/')}</details>`;
+  const body = (!existing ? `<button type="button" data-ssh-import>${AieyesI18n.t("从 SSH 配置导入")}</button>` : '') + field('name', AieyesI18n.t("名称"), item.name) + field('target', AieyesI18n.t("SSH 别名或地址"), item.target, AieyesI18n.t("my-server 或 user@host"), 'text', item.id !== 'local') + field('port', AieyesI18n.t("端口"), item.port ?? '', AieyesI18n.t("默认"), 'number') + select('authMode', AieyesI18n.t("登录方式"), [['ssh', AieyesI18n.t("SSH 配置 / 密钥")], ['password', AieyesI18n.t("用户名和密码")]], item.authMode ?? 'ssh') + field('username', AieyesI18n.t("用户名"), item.username ?? '', AieyesI18n.t("跟随地址或 SSH 配置")) + `<div id="host-password">${field('password', AieyesI18n.t("密码（留空保留）"), '', '', 'password')}</div><div id="host-key">${field('identityFile', AieyesI18n.t("密钥路径"), item.identityFile, AieyesI18n.t("跟随 SSH 配置"))}</div>` + `<section class="host-selectors"><div id="metric-select"></div><div class="section-head"><h3>${AieyesI18n.t("设备")}</h3><button type="button" id="discover-devices" title="${AieyesI18n.t("通过 SSH 读取远端设备列表")}">${AieyesI18n.t("读取设备")}</button></div><div id="discovery-status" class="error" role="status" hidden></div><div id="device-selects" class="device-selects"></div><div id="detail-select"></div></section><details class="advanced"><summary>${AieyesI18n.t("高级设置")}</summary>${field('shell', AieyesI18n.t("远程 Shell"), item.shell) + field('devices', AieyesI18n.t("设备表达式"), item.devices.join(', '), 'network:eth0, gpu:0, filesystems:/')}</details>`;
   showEditor(item.id === 'local' ? AieyesI18n.t("本机监测") : AieyesI18n.t("SSH 主机"), body, async (f) => {
     const next = structuredClone(base),host = structuredClone(item);
     for (const k of ['name', 'target', 'identityFile', 'shell', 'authMode', 'username']) host[k] = f.get(k);
+    host.target = host.target.trim();
     host.port = f.get('port') ? Number(f.get('port')) : null;host.devices = f.get('devices').split(',').map((s) => s.trim()).filter(Boolean);if (!host.name) host.name = host.target;
     let created;
     try {
@@ -1944,8 +2046,7 @@ function editItem(existing) {
       throw error;
     }
     renderSettings(false);
-  });
-  $('#editor').dataset.kind = 'host';
+  }, 'host');
   if (item.id === 'local') for (const key of ['name', 'target', 'port', 'authMode', 'username', 'password', 'identityFile', 'shell']) {const el = $('#field-' + key);if (el) el.closest('.form-row').hidden = true;}
   const selectors = $('.host-selectors'),advanced = document.createElement('details');advanced.className = 'monitor-options';advanced.open = Boolean(existing);advanced.innerHTML = `<summary>${AieyesI18n.t("监控指标与设备")}</summary>`;selectors.before(advanced);advanced.append(selectors);
   const connect = $('#discover-devices'),connection = document.createElement('div');connection.className = 'host-connection';advanced.before(connection);connection.append(connect, $('#discovery-status'));connect.textContent = AieyesI18n.t("连接并读取设备");
@@ -1996,6 +2097,7 @@ function bindHostSelectors(item) {
     button.disabled = true;button.textContent = AieyesI18n.t("读取中…");status.hidden = true;
     const form = $('#editor-form'),f = new FormData(form),host = { ...item },identity = discoveryIdentity(),revision = ++discoveryRevision;
     for (const key of ['target', 'identityFile', 'shell', 'authMode', 'username']) host[key] = f.get(key);
+    host.target = host.target.trim();
     host.port = f.get('port') ? Number(f.get('port')) : null;
     let temporaryReference;
     try {
@@ -2015,7 +2117,11 @@ function editPrice(existing) {const price = structuredClone(existing ?? { id: ''
 }
 if (!PANEL) {
   const toggle = $('#sidebar-toggle');
-  const update = () => {const saved = localStorage.getItem('sidebar.collapsed'),collapsed = saved == null ? innerWidth < (document.documentElement.dataset.platform === 'windows' ? 974 : 1000) : saved === 'true';document.body.classList.toggle('sidebar-collapsed', collapsed);toggle.setAttribute('aria-expanded', String(!collapsed));toggle.title = collapsed ? AieyesI18n.t("展开导航") : AieyesI18n.t("收起导航");toggle.setAttribute('aria-label', toggle.title);};toggle.onclick = () => {localStorage.setItem('sidebar.collapsed', String(!document.body.classList.contains('sidebar-collapsed')));if (window.AieyesMotion) AieyesMotion.sidebar(update);else update();};addEventListener('resize', update);update();
+  $('#sidebar-settings-search').onclick = async () => {
+    if (state.page !== 'settings') await openSettings({category:'general'});
+    $('#settings-search')?.focus();
+  };
+  const update = () => {const saved = localStorage.getItem('sidebar.collapsed'),collapsed = saved == null ? innerWidth < (document.documentElement.dataset.platform === 'windows' ? 974 : 1000) : saved === 'true';document.body.classList.toggle('sidebar-collapsed', collapsed);toggle.setAttribute('aria-expanded', String(!collapsed));toggle.title = collapsed ? AieyesI18n.t("展开导航") : AieyesI18n.t("收起导航");toggle.setAttribute('aria-label', toggle.title);drawActivityLine();};toggle.onclick = () => {localStorage.setItem('sidebar.collapsed', String(!document.body.classList.contains('sidebar-collapsed')));if (window.AieyesMotion) AieyesMotion.sidebar(update);else update();};addEventListener('resize', update);update();
 }
 document.querySelectorAll('[data-page]').forEach((button) => button.onclick = () => {
   if (button.dataset.page === 'settings') {void openSettings({ category: 'general' });return;}
@@ -2042,13 +2148,13 @@ if (!PANEL) bindRefreshMenu('refresh', 'refresh-menu');
 // options and Enter or Space selects, since selecting reloads data or starts SSH sampling.
 document.addEventListener('keydown', (event) => {
   const button = event.target instanceof Element ? event.target.closest(':is(.agent-selector,.segmented,.tab-scroller) > button') : null;
-  if (!button) return;
-  const buttons = [...button.parentElement.children].filter((b) => b.matches('button') && !b.disabled && b.getClientRects().length),index = buttons.indexOf(button);
+  if (!button || button.hasAttribute('data-scroll-tabs')) return;
+  const buttons = [...button.parentElement.children].filter((b) => b.matches('button:not([data-scroll-tabs])') && !b.disabled && b.getClientRects().length),index = buttons.indexOf(button);
   const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : ['ArrowDown', 'ArrowRight'].includes(event.key) ? (index + 1) % buttons.length : ['ArrowUp', 'ArrowLeft'].includes(event.key) ? (index + buttons.length - 1) % buttons.length : null;
   if (next == null || index < 0) return;
   event.preventDefault();buttons.forEach((b, i) => b.tabIndex = i === next ? 0 : -1);buttons[next].focus();buttons[next].scrollIntoView({ block: 'nearest', inline: 'nearest' });
 });
-$('#activity').onclick = () => userRefresh(state.page === 'servers' ? 'hosts' : 'scan');$('#activity').onkeydown = (e) => {if (e.key === 'Enter' || e.key === ' ') {e.preventDefault();userRefresh(state.page === 'servers' ? 'hosts' : 'scan');}};
+$('#activity').onclick = activateActivity;$('#activity').onkeydown = (e) => {if (e.key === 'Enter' || e.key === ' ') {e.preventDefault();activateActivity();}};
 document.addEventListener('keydown', (e) => {if ($('#editor')?.open || $('#quota-dialog')?.open) return;const refreshKey = e.key === 'F5' || ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'r');if (refreshKey) {e.preventDefault();if (!e.repeat) userRefresh(state.page === 'servers' ? 'hosts' : 'scan');return;}if (!(e.ctrlKey || e.metaKey)) return;const pageKey = { '1': 'agent', '2': 'analysis', '3': 'servers', '4': 'sessions' }[e.key];if (pageKey && !e.shiftKey && !e.altKey) {e.preventDefault();void navigatePage(pageKey);return;}if (e.key.toLowerCase() === 's' && state.page === 'settings' && !PANEL) {e.preventDefault();if (settingsFormsDirty()) job(AieyesI18n.t("保存应用配置"), () => saveAllSettings());return;}if (e.key === ',') {e.preventDefault();void openSettings({ category: 'general' }).catch((error) => notify(String(error), 'error'));}if (e.shiftKey && e.key.toLowerCase() === 'd') {e.preventDefault();if (PANEL) openDetail();else {void navigatePage('agent');}}});
 // Error text remains selectable; only the explicit close control dismisses it.
 new ResizeObserver(() => {if (state.page === 'analysis') drawTrend();}).observe($('#content'));
@@ -2360,7 +2466,7 @@ function bindQuotaTools() {
   // The range menu already shows the selected dates, so only the other filters get chips.
   if (state.page === 'analysis' && (state.provider || state.accountKey || state.sourceId || state.model)) {
     const filters = document.createElement('div');filters.className = 'active-filters';
-    for (const [key, label] of [['provider', providers[state.provider]], ['accountKey', state.accountKey === 'none' ? AieyesI18n.t("未关联账户") : historicalAccounts().find((a) => a.provider + ':' + a.id === state.accountKey)?.name ?? state.accountKey], ['sourceId', state.settings.sources.find((s) => s.id === state.sourceId)?.name ?? state.sourceId], ['model', state.model]]) {
+    for (const [key, label] of [['provider', providers[state.provider]], ['accountKey', state.accountKey === 'none' ? AieyesI18n.t("未关联账户") : historicalAccounts().find((a) => a.provider + ':' + a.id === state.accountKey)?.name ?? state.accountKey], ['sourceId', AieyesUI.sourceLabel(state.settings.sources.find((s) => s.id === state.sourceId), state.settings.hosts) || state.sourceId], ['model', state.model]]) {
       if (!state[key]) continue;
       const button = document.createElement('button');button.innerHTML = escapeHTML(label) + uiIcon('x');button.setAttribute('aria-label', AieyesI18n.t("清除筛选：") + label);
       button.onclick = () => {state[key] = '';if (key === 'provider') {state.accountKey = '';state.sourceId = '';state.model = '';}if (key === 'accountKey') state.sourceId = '';changeFilters();};filters.append(button);
@@ -2375,7 +2481,7 @@ function bindQuotaTools() {
     };
   });
   document.querySelectorAll('[data-manage-sampling]').forEach((button) => button.onclick = openSampling);
-  if ($('#order-quotas')) $('#order-quotas').onclick = openQuotaOrder;
+  if ($('#order-quotas')) $('#order-quotas').onclick = () => {const menu = document.querySelector('.quota-view-menu');if (compactQuotaControls.matches && menu) menu.open = false;openQuotaOrder();};
   document.querySelectorAll('[data-credit-estimate]').forEach((b) => b.onclick = () => openQuotaEstimate(b.dataset.creditEstimate, 'credits'));
   document.querySelectorAll('[data-estimate]').forEach((b) => b.onclick = () => openQuotaEstimate(b.dataset.estimate, "weekly", b.dataset.estimateGroup));
 }

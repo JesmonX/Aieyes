@@ -38,8 +38,13 @@ impl Delivery {
     fn due(&self, revision: &Value, at: i64) -> bool {
         *revision != self.revision || self.retry_at.is_some_and(|retry| at >= retry)
     }
-    /// Records a dispatch result; `revision` is read after the dispatch so its own writes
-    /// do not count as new events.
+    /// Acknowledge only the revision observed before dispatch. Queue writes made while
+    /// dispatching (including its own deletes) get one more pass through the worker.
+    fn dispatch(&mut self, revision: Value, send: impl FnOnce() -> Result<Value, ()>) {
+        let result = send();
+        self.finished(revision, result.as_ref().map_err(|_| ()), now());
+    }
+
     fn finished(&mut self, revision: Value, result: Result<&Value, ()>, at: i64) {
         self.revision = revision;
         let unfinished = match result {
@@ -49,7 +54,13 @@ impl Delivery {
             }
             Err(()) => true,
         };
-        self.retry_at = unfinished.then_some(at + RETRY_SECONDS);
+        // A verification pass must not postpone an already scheduled retry.
+        self.retry_at = unfinished.then(|| {
+            self.retry_at
+                .filter(|retry| *retry > at)
+                .unwrap_or(at + RETRY_SECONDS)
+                .min(at + RETRY_SECONDS)
+        });
     }
     fn wait(&self, at: i64) -> Duration {
         let seconds = self.retry_at.map_or(15, |retry| (retry - at).clamp(1, 15));
@@ -94,11 +105,9 @@ pub fn start(app: &AppHandle, root: &Path) {
                     && let Ok(revisions) = aieyes_core::runtime::revisions(&engine.store.db)
                     && delivery.due(&revisions["webhooks"], now())
                 {
-                    let result = engine.call("webhooks.dispatch", json!({}));
-                    let after = aieyes_core::runtime::revisions(&engine.store.db)
-                        .map(|r| r["webhooks"].clone())
-                        .unwrap_or(revisions["webhooks"].clone());
-                    delivery.finished(after, result.as_ref().map_err(|_| ()), now());
+                    delivery.dispatch(revisions["webhooks"].clone(), || {
+                        engine.call("webhooks.dispatch", json!({})).map_err(|_| ())
+                    });
                 }
                 if !stopped.load(Ordering::Acquire) {
                     signal.wait(generation, delivery.wait(now()));
@@ -161,13 +170,22 @@ mod tests {
         let mut delivery = Delivery::default();
         assert!(delivery.due(&json!(1), 100), "a new revision delivers");
         delivery.finished(
-            json!(2),
+            json!(1),
             Ok(&json!({"delivered":1,"failed":0,"pending":0})),
             100,
         );
         assert!(
-            !delivery.due(&json!(2), 100),
-            "the dispatch's own write is not new work"
+            delivery.due(&json!(2), 115),
+            "writes during dispatch require a verification pass"
+        );
+        delivery.finished(
+            json!(2),
+            Ok(&json!({"delivered":0,"failed":0,"pending":0})),
+            115,
+        );
+        assert!(
+            !delivery.due(&json!(2), 130),
+            "an unchanged empty queue goes back to waiting"
         );
         assert_eq!(delivery.retry_at, None);
         assert_eq!(delivery.wait(100), Duration::from_secs(15));
@@ -177,13 +195,61 @@ mod tests {
             100,
         );
         assert!(!delivery.due(&json!(2), 159));
+        delivery.finished(
+            json!(3),
+            Ok(&json!({"delivered":0,"failed":0,"pending":1})),
+            115,
+        );
         assert!(
-            delivery.due(&json!(2), 160),
+            delivery.due(&json!(3), 160),
             "a failed delivery retries after 60 s"
         );
         assert_eq!(delivery.wait(150), Duration::from_secs(10));
         delivery.finished(json!(2), Err(()), 200);
         assert_eq!(delivery.retry_at, Some(260));
+    }
+
+    #[test]
+    fn an_event_queued_after_the_empty_result_is_still_due() {
+        use aieyes_core::{models::Settings, runtime, store::Store};
+
+        let root = tempfile::tempdir().unwrap();
+        let mut engine = Engine::open(root.path()).unwrap();
+        let producer = Store::open(root.path()).unwrap();
+        let mut settings = Settings::default();
+        settings.webhooks.enabled = true;
+        settings
+            .webhooks
+            .targets
+            .push(aieyes_core::webhooks::Target {
+                id: "fixture".into(),
+                url: "http://127.0.0.1:9/unused".into(),
+                ..Default::default()
+            });
+        engine.store.save_settings(&settings).unwrap();
+        let revision = runtime::revisions(&engine.store.db).unwrap()["webhooks"].clone();
+        let mut delivery = Delivery::default();
+        delivery.dispatch(revision, || {
+            // Empty dispatch does not make a network request. A different connection
+            // commits the next event before the worker acknowledges this result.
+            let result = engine.call("webhooks.dispatch", json!({})).unwrap();
+            assert_eq!(result["pending"], 0);
+            producer.db.execute(
+                "INSERT INTO webhook_events(payload,created_at) VALUES(?1,?2)",
+                (r#"{"event":"sessionComplete","at":0,"title":"fixture","text":"","data":{}}"#, now()),
+            ).unwrap();
+            Ok(result)
+        });
+        let pending: i64 = producer
+            .db
+            .query_row("SELECT COUNT(*) FROM webhook_events", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(pending, 1);
+        let revision = runtime::revisions(&producer.db).unwrap()["webhooks"].clone();
+        assert!(
+            delivery.due(&revision, now()),
+            "the late event must trigger the next dispatch"
+        );
     }
 
     #[test]

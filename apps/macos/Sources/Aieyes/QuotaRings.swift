@@ -84,7 +84,7 @@ private struct QuotaRingDetail: View {
                 }
             }
             RingDetailColumns {
-                if !windows.isEmpty || !(quota.meters ?? []).isEmpty { primaryDetails }
+                if !windows.isEmpty || !quota.visibleMeters.isEmpty { primaryDetails }
                 secondaryDetails
             }
             if let bank = quota.bankReset {
@@ -128,18 +128,19 @@ private struct QuotaRingDetail: View {
                     }
                 }.frame(maxHeight: .infinity)
             }
-            if isQoderCredits(quota) || quota.provider == "kiro", let meters = quota.meters, !meters.isEmpty {
+            if !quota.visibleMeters.isEmpty, quota.visibleMeters.allSatisfy(quota.isCreditMeter) {
+                let meters = quota.visibleMeters
                 QuotaDetailGrid(columns: min(2, meters.count)) {
                     ForEach(meters) { meter in
-                        QuotaDetailMetric(title: L(meter.label), reset: meter.resetsAt.map { Format.date($0) },
+                        QuotaDetailMetric(title: isQoderCredits(quota) ? qoderCreditLabel(meter) : L(meter.label), reset: meter.resetsAt.map { Format.date($0) },
                                           resetHelp: meter.resetsAt.map { Format.date($0) },
                                           usedPercent: meter.fraction.map { $0 * 100 }, healthy: QuotaRingModel.healthy(quota.provider),
-                                          summary: quota.provider == "kiro" && meter.remaining != nil ? meter.remainingSummary : quota.meterSummary(meter), showsMissingReset: false)
+                                          summary: quota.meterSummary(meter), showsMissingReset: false)
                     }
                 }.frame(maxHeight: .infinity)
-            } else if !(quota.meters ?? []).isEmpty {
+            } else if !quota.visibleMeters.isEmpty {
                 RingDetailColumns {
-                    ForEach(quota.meters ?? []) { meter in
+                    ForEach(quota.visibleMeters) { meter in
                         HStack(spacing: 8) {
                                 let share = meter.total.flatMap { $0 > 0 ? max(0, min(1, (meter.remaining ?? 0) / $0)) : nil } ?? 0
                                 ZStack {
@@ -300,6 +301,11 @@ struct QuotaDialTile: View {
                         ProviderMark(provider: item.quota.provider, size: 14)
                         Text(compactQuotaGroup(item.title)).lineLimit(1).truncationMode(.tail)
                     }.font(.system(size: DesignTokens.fontCaption)).frame(maxWidth: .infinity)
+                    if isQoderCredits(item.quota), !item.quota.visibleMeters.isEmpty {
+                        let meters = item.quota.visibleMeters
+                        Text(meters.map { qoderCreditLabel($0) + (meters.count > 2 ? " " + compactCreditRatio($0) : "") }.joined(separator: " · "))
+                            .font(AppFont.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
                     let extras = ringExtras(item, now: context.date).prefix(2)
                     if !extras.isEmpty { HStack(spacing: 6) { ForEach(Array(extras)) { RingExtraLabel(extra: $0) } }.font(.system(size: DesignTokens.fontCaption)) }
                 }
@@ -319,18 +325,17 @@ struct QuotaDialTile: View {
         let font = Font.system(size: compact ? DesignTokens.fontCaption + 1 : DesignTokens.fontSecondary, weight: DesignTokens.weightStrong)
         if let meter = item.meter {
             VStack(spacing: 3) {
-                let text = showPercent ? item.kind.top.map(QuotaRingModel.remainingText) ?? "—" : qoderCreditNumber(meter.remaining)
-                Text(text).font(font).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).numericTransition(value: text)
+                RingCreditReading(meter: meter)
                 if let arc = item.meterReset, arc.resetsAt != nil {
                     Text(QuotaRingModel.resetText(arc, now: now)).font(.system(size: DesignTokens.fontCaption, weight: DesignTokens.weightMedium)).foregroundStyle(.secondary).monospacedDigit()
                 }
             }
-        } else if isQoderCredits(item.quota), case .duo(let top, let bottom) = item.kind {
+        } else if isQoderCredits(item.quota), !item.quota.visibleMeters.isEmpty {
             VStack(spacing: 3) {
-                Text(showPercent ? QuotaRingModel.remainingText(top) : qoderCreditNumber(item.quota.meters?.first { $0.id == "addOnQuota" }?.remaining))
-                Rectangle().fill(Palette.cardBorder.opacity(0.6)).frame(width: 22, height: 1)
-                Text(showPercent ? QuotaRingModel.remainingText(bottom) : qoderCreditNumber(item.quota.meters?.first { $0.id == "userQuota" }?.remaining))
-            }.font(font).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+                ForEach(Array(item.quota.visibleMeters.prefix(2))) { meter in
+                    RingCreditReading(meter: meter)
+                }
+            }
         } else if let split = RingBalanceComposition.make(item.quota) {
             RingBalanceCenter(split: split, healthy: QuotaRingModel.healthy(item.quota.provider), percent: showPercent).font(font)
         } else {
@@ -356,6 +361,22 @@ struct QuotaDialTile: View {
     }
 }
 
+/// Keep the caption size; the full ratio remains available in help and accessibility.
+struct RingCreditReading: View {
+    let meter: QuotaMeter
+    var body: some View {
+        let ratio = compactCreditRatio(meter), remaining = qoderCreditNumber(meter.availableCredits)
+        ViewThatFits(in: .horizontal) {
+            Text(ratio).fixedSize(horizontal: true, vertical: false)
+            Text(remaining)
+        }
+        .font(AppFont.caption.weight(.semibold)).monospacedDigit().lineLimit(1)
+        .help(qoderCreditLabel(meter) + " " + ratio)
+        .accessibilityLabel(qoderCreditLabel(meter) + " " + ratio)
+        .numericTransition(value: remaining)
+    }
+}
+
 /// E: a small card per ring; remaining percentages inside the ring, reset times beside it.
 struct QuotaRingTile: View {
     let item: QuotaRingItem
@@ -364,7 +385,7 @@ struct QuotaRingTile: View {
     let action: () -> Void
     @State private var hovering = false
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
-    private var size: CGFloat { RingBalanceComposition.make(item.quota) != nil ? 72 : compact ? 48 : 56 }
+    private var size: CGFloat { compact ? 48 : 56 }
     var body: some View {
         let _ = interfaceLanguage
         SurfaceTimeline(interval: 30) { context in
@@ -383,7 +404,7 @@ struct QuotaRingTile: View {
                         }.frame(width: size, height: size).opacity(item.quota.isStale ? 0.6 : 1)
                         if let meter = item.meter {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(qoderCreditNumber(meter.remaining) + "/\u{200B}" + qoderCreditNumber(meter.total)).monospacedDigit().lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                                Text(compactCreditRatio(meter).replacingOccurrences(of: "/", with: "/\u{200B}")).monospacedDigit().lineLimit(2).fixedSize(horizontal: false, vertical: true)
                                 if let arc = item.meterReset, arc.resetsAt != nil {
                                     Text(QuotaRingModel.resetText(arc, now: context.date)).foregroundStyle(.secondary).monospacedDigit()
                                 }
@@ -407,6 +428,9 @@ struct QuotaRingTile: View {
     }
     @ViewBuilder private var center: some View {
         let font = Font.system(size: compact ? DesignTokens.fontCaption : DesignTokens.fontCaption + 1, weight: DesignTokens.weightStrong)
+        if item.meter != nil || isQoderCredits(item.quota) && !item.quota.visibleMeters.isEmpty {
+            Image(systemName: "c.circle").font(AppFont.caption).foregroundStyle(.secondary)
+        } else {
         switch item.kind {
         case .duo(let top, let bottom):
             VStack(spacing: 0) {
@@ -415,12 +439,17 @@ struct QuotaRingTile: View {
             }.font(font).monospacedDigit()
         case .single(let top):
             Text(String(format: "%.0f", top.remaining)).font(font).monospacedDigit().foregroundStyle(Palette.quota(top.used)).numericTransition(value: top.remaining)
-        case .coin:
-            if let split = RingBalanceComposition.make(item.quota) { RingBalanceCenter(split: split, healthy: QuotaRingModel.healthy(item.quota.provider)).font(.system(size: DesignTokens.fontCaption, weight: DesignTokens.weightStrong)).padding(7) }
+        case .coin(let amount, let low):
+            if ["deepseek", "deepseek-harness"].contains(item.quota.provider) {
+                Text(amount).font(.system(size: compact ? 10 : DesignTokens.fontCaption, weight: .semibold))
+                    .monospacedDigit().lineLimit(1).minimumScaleFactor(0.6).padding(5)
+                    .foregroundStyle(low ? Palette.danger : Color.primary).numericTransition(value: amount)
+            }
             else { ProviderMark(provider: item.quota.provider, size: size * 0.5) }
         case .empty:
             if item.quota.queryFailure != nil { Text("!").font(.system(size: 15, weight: .bold)).foregroundStyle(Palette.danger) }
             else { Text("—").font(font).foregroundStyle(.secondary) }
+        }
         }
     }
     @ViewBuilder private func times(now: Date) -> some View {
@@ -431,7 +460,19 @@ struct QuotaRingTile: View {
             RingTime(arc: top, now: now)
         case .coin(let amount, let low):
             VStack(alignment: .leading, spacing: 3) {
-                Text(amount).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(low ? Palette.danger : Color.primary)
+                if ["deepseek", "deepseek-harness"].contains(item.quota.provider), let balance = item.quota.balances?.first {
+                    let currency = QuotaRingModel.currency(balance.currency)
+                    ViewThatFits(in: .horizontal) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(L("总额") + " " + amount).fontWeight(.semibold)
+                            Text(L("充值 {0}", currency + balance.toppedUp)).foregroundStyle(.secondary)
+                            Text(L("赠送 {0}", currency + balance.granted)).foregroundStyle(.secondary)
+                        }.font(AppFont.caption).monospacedDigit().fixedSize(horizontal: true, vertical: false)
+                        Text(L("总额") + " " + amount).monospacedDigit().lineLimit(2).minimumScaleFactor(0.65)
+                    }.foregroundStyle(low ? Palette.danger : Color.primary)
+                } else {
+                    Text(amount).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(low ? Palette.danger : Color.primary)
+                }
                 if low { Text(L("余额不足")).font(.system(size: DesignTokens.fontCaption)).foregroundStyle(Palette.danger) }
             }
         case .empty:
@@ -583,12 +624,12 @@ private struct RingCreditFacts: View {
     let quota: Quota
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            ForEach(["addOnQuota", "userQuota"], id: \.self) { id in
-                let meter = quota.meters?.first { $0.id == id }
-                Text(qoderCreditNumber(meter?.remaining) + "/" + qoderCreditNumber(meter?.total))
-                    .monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
-                    .help(id == "userQuota" ? "Plan credits" : "Addon credits")
-                    .accessibilityLabel((id == "userQuota" ? "Plan credits " : "Addon credits ") + qoderCreditNumber(meter?.remaining) + "/" + qoderCreditNumber(meter?.total))
+            ForEach(qoderCreditMeters(quota)) { meter in
+                HStack(spacing: 3) {
+                    Text(qoderCreditLabel(meter)).foregroundStyle(.secondary)
+                    Text(compactCreditRatio(meter)).monospacedDigit().fontWeight(.semibold)
+                }.lineLimit(1).minimumScaleFactor(0.62)
+                    .accessibilityLabel(qoderCreditLabel(meter) + " " + compactCreditRatio(meter))
             }
         }.font(.system(size: DesignTokens.fontCaption + 1, weight: DesignTokens.weightMedium))
     }
@@ -691,13 +732,15 @@ private struct QuotaDetailMetric: View {
                 }
             }.font(AppFont.secondary.weight(.medium)).foregroundStyle(.secondary)
             Spacer(minLength: 4)
-            Text(Format.percent(remaining)).font(.system(size: 19, weight: .semibold)).monospacedDigit()
-                .accessibilityLabel(L("剩余 {0}", Format.percent(remaining)))
-            Spacer(minLength: 4)
-            ResourceBar(percent: remaining, tint: Palette.quotaBar(usedPercent ?? 0, healthy: healthy))
             if let summary {
+                Text(summary).font(AppFont.secondary.weight(.semibold)).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(Format.percent(remaining)).font(.system(size: 19, weight: .semibold)).monospacedDigit()
+                    .accessibilityLabel(L("剩余 {0}", Format.percent(remaining)))
+            }
+            if let remaining {
                 Spacer(minLength: 4)
-                Text(summary).font(AppFont.secondary.weight(.medium)).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                ResourceBar(percent: remaining, tint: Palette.quotaBar(usedPercent ?? 0, healthy: healthy))
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(8)
             .background(Palette.accent.opacity(0.06), in: RoundedRectangle(cornerRadius: 9))

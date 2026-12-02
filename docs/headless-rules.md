@@ -15,7 +15,7 @@
 
 判定顺序：
 1. `internal` 最先，且粘性：一旦标为 internal 不会被后续事件改回。
-2. 日志里的显式字段：Claude `entrypoint`、Codex `source`（规则不变，见两份 session-sources 文档）。
+2. 日志里的显式字段：Claude `entrypoint`、Codex `source`。Codex 旧 `exec` 会话若由精确关联的交互 TUI 恢复，则按当前交互状态显示，见两份 session-sources 文档。
 3. Hook 或已关联原生进程的 `classification`：Cursor `is_background_agent=true` → `headless`；Hook 读取最近的同 provider CLI 祖先。原生进程只分类它能证明属于自己的会话。交互进程重新续接同一会话时可以恢复计入。
 4. 都没有则为 `unknown`，计入。
 
@@ -33,7 +33,7 @@ Pi/Kimi 设置 `process.title` 后会覆盖系统 argv。监控已观察到的�
 |---|---|---|---|---|
 | claude | `claude` | `-p/--print` | 其余 | — |
 | codebuddy | `codebuddy`、`@tencent-ai/codebuddy-code` | `-p/--print`、`--acp` | 其余 | — |
-| codex | `codex` | `exec`、`e`、`mcp-server` | — | 其余 |
+| codex | `codex` | `exec`、`e`、`mcp-server` | 无子命令的 TUI、`resume`、`fork`（覆盖旧 `exec` 来源须精确归属） | 其余，包括 `app-server` |
 | deepseek-harness | `dsh` | `headless`、`--profile headless\|sdk\|acp` | `tui`、`web`、`desktop` | 其余 |
 | kimi | `kimi` | `-p/--prompt`、`acp`、`web`、`server`、`rc`、`remote` | 其余 | — |
 | cursor | `cursor-agent`、`agent` | `-p/--print` | 其余 | — |

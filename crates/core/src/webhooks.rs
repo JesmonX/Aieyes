@@ -445,12 +445,16 @@ impl Engine {
             "DELETE FROM webhook_events WHERE created_at < ?1 OR attempts >= ?2",
             params![stamp - MAX_AGE_SECONDS, MAX_ATTEMPTS],
         )?;
-        let targets = settings.webhooks.active_targets();
-        if targets.is_empty() {
+        let target_ids: Vec<_> = settings
+            .webhooks
+            .active_targets()
+            .into_iter()
+            .map(|target| target.id.clone())
+            .collect();
+        if target_ids.is_empty() {
             self.store.db.execute("DELETE FROM webhook_events", [])?;
             return Ok(json!({"delivered":0,"failed":0,"pending":0}));
         }
-        let targets: Vec<Target> = targets.into_iter().cloned().collect();
         let rows: Vec<(i64, i64, String, String)> = {
             let mut statement = self.store.db.prepare(
                 "SELECT id,attempts,payload,delivered FROM webhook_events WHERE next_attempt_at<=?1 ORDER BY id LIMIT ?2",
@@ -468,11 +472,23 @@ impl Engine {
             let message: Message = serde_json::from_str(&payload)?;
             let mut done: Vec<String> = serde_json::from_str(&done).unwrap_or_default();
             let mut failure = false;
-            for target in &targets {
-                if done.contains(&target.id) {
+            for target_id in &target_ids {
+                if done.contains(target_id) {
                     continue;
                 }
                 crate::operations::check()?;
+                // Settings can be committed by another engine while a request is
+                // in flight. Resolve the target again before each subsequent send.
+                let current = self.store.settings()?;
+                let targets = current.webhooks.active_targets();
+                if targets.is_empty() {
+                    self.store.db.execute("DELETE FROM webhook_events", [])?;
+                    return Ok(json!({"delivered":delivered,"failed":failed,"pending":0}));
+                }
+                let Some(target) = targets.into_iter().find(|target| &target.id == target_id)
+                else {
+                    continue;
+                };
                 match send(&client, target, &message) {
                     Ok(()) => done.push(target.id.clone()),
                     Err(_) => failure = true,
@@ -486,7 +502,7 @@ impl Engine {
                     params![id, stamp + delay, serde_json::to_string(&done)?],
                 )?;
             } else {
-                delivered += 1;
+                delivered += i64::from(!done.is_empty());
                 self.store
                     .db
                     .execute("DELETE FROM webhook_events WHERE id=?1", [id])?;
@@ -532,7 +548,7 @@ mod tests {
     use super::*;
     use std::{
         io::{Read, Write},
-        net::TcpListener,
+        net::{TcpListener, TcpStream},
         sync::mpsc,
     };
 
@@ -574,6 +590,34 @@ mod tests {
         settings
     }
 
+    fn read_request(stream: &mut TcpStream) -> (String, String) {
+        let mut buffer = Vec::new();
+        let mut chunk = [0_u8; 1024];
+        loop {
+            let read = stream.read(&mut chunk).unwrap();
+            assert!(read > 0, "The HTTP request must be complete");
+            buffer.extend_from_slice(&chunk[..read]);
+            let text = String::from_utf8_lossy(&buffer);
+            let Some(header_end) = text.find("\r\n\r\n") else {
+                continue;
+            };
+            let length: usize = text
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix("content-length: ")
+                        .or_else(|| line.strip_prefix("Content-Length: "))
+                })
+                .and_then(|value| value.trim().parse().ok())
+                .unwrap_or(0);
+            if buffer.len() >= header_end + 4 + length {
+                return (
+                    text.split_whitespace().nth(1).unwrap().into(),
+                    String::from_utf8_lossy(&buffer[header_end + 4..]).into_owned(),
+                );
+            }
+        }
+    }
+
     /// Minimal HTTP receiver: answers `status` and reports each request body.
     fn receiver(status: u16, count: usize) -> (String, mpsc::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -584,32 +628,8 @@ mod tests {
                 let Ok((mut stream, _)) = listener.accept() else {
                     break;
                 };
-                let mut buffer = Vec::new();
-                let mut chunk = [0_u8; 1024];
-                loop {
-                    let read = stream.read(&mut chunk).unwrap_or(0);
-                    if read == 0 {
-                        break;
-                    }
-                    buffer.extend_from_slice(&chunk[..read]);
-                    let text = String::from_utf8_lossy(&buffer);
-                    let Some(header_end) = text.find("\r\n\r\n") else {
-                        continue;
-                    };
-                    let length: usize = text
-                        .lines()
-                        .find_map(|line| {
-                            line.strip_prefix("content-length: ")
-                                .or_else(|| line.strip_prefix("Content-Length: "))
-                        })
-                        .and_then(|value| value.trim().parse().ok())
-                        .unwrap_or(0);
-                    if buffer.len() >= header_end + 4 + length {
-                        let body = String::from_utf8_lossy(&buffer[header_end + 4..]).into_owned();
-                        let _ = tx.send(body);
-                        break;
-                    }
-                }
+                let (_, body) = read_request(&mut stream);
+                let _ = tx.send(body);
                 let _ = stream.write_all(
                     format!(
                         "HTTP/1.1 {status} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -687,6 +707,111 @@ mod tests {
         engine.store.save_settings(&disabled).unwrap();
         let second = engine.call("webhooks.dispatch", json!({})).unwrap();
         assert_eq!(second["pending"], 0);
+    }
+
+    #[test]
+    fn saved_target_changes_stop_unsent_requests_without_blocking_other_targets() {
+        for (change, multiple) in [
+            ("global", false),
+            ("disable", false),
+            ("delete", false),
+            ("disable", true),
+            ("delete", true),
+        ] {
+            let (store, dir) = temp_store();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let address = format!("http://{}", listener.local_addr().unwrap());
+            let first = format!("{address}/first");
+            let removed = format!("{address}/removed");
+            let kept = format!("{address}/kept");
+            let urls = if multiple {
+                vec![first.as_str(), removed.as_str(), kept.as_str()]
+            } else {
+                vec![removed.as_str()]
+            };
+            let settings = settings_with(&[Kind::SessionComplete], &urls);
+            store.save_settings(&settings).unwrap();
+            for title in ["one", "two"] {
+                store
+                    .queue_webhook(
+                        &settings,
+                        Kind::SessionComplete,
+                        title.into(),
+                        String::new(),
+                        json!({}),
+                    )
+                    .unwrap();
+            }
+            let root = dir.path().to_owned();
+            let (stop, stopped) = mpsc::channel();
+            let receiver = std::thread::spawn(move || {
+                let writer = Store::open(&root).unwrap();
+                let mut requests = Vec::new();
+                loop {
+                    let mut stream = match listener.accept() {
+                        Ok((stream, _)) => stream,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            match stopped.recv_timeout(Duration::from_millis(10)) {
+                                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                                _ => break,
+                            }
+                        }
+                        Err(error) => panic!("{error}"),
+                    };
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .unwrap();
+                    let (path, body) = read_request(&mut stream);
+                    let message: Message = serde_json::from_str(&body).unwrap();
+                    requests.push(format!("{path}:{}", message.title));
+                    if requests.len() == 1 {
+                        // Commit through another SQLite connection before acknowledging
+                        // the in-flight request. All later requests must see this change.
+                        let mut next = writer.settings().unwrap();
+                        let index = usize::from(multiple);
+                        match change {
+                            "global" => next.webhooks.enabled = false,
+                            "disable" => next.webhooks.targets[index].enabled = false,
+                            "delete" => {
+                                next.webhooks.targets.remove(index);
+                            }
+                            _ => unreachable!(),
+                        }
+                        writer.save_settings(&next).unwrap();
+                        assert_eq!(
+                            Store::open(&root).unwrap().settings().unwrap().webhooks,
+                            next.webhooks
+                        );
+                    }
+                    stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .unwrap();
+                }
+                requests
+            });
+            let mut engine = engine(&dir);
+            let result = engine.call("webhooks.dispatch", json!({})).unwrap();
+            stop.send(()).unwrap();
+            let requests = receiver.join().unwrap();
+            let expected = if multiple {
+                vec!["/first:one", "/kept:one", "/first:two", "/kept:two"]
+            } else {
+                vec!["/removed:one"]
+            };
+            assert_eq!(requests, expected, "{change}, multiple={multiple}");
+            assert_eq!(result["delivered"], if multiple { 2 } else { 1 });
+            assert_eq!(result["failed"], 0);
+            assert_eq!(result["pending"], 0);
+            store.save_settings(&settings).unwrap();
+            assert_eq!(
+                engine.call("webhooks.dispatch", json!({})).unwrap()["pending"],
+                0,
+                "Re-enabling a target must not replay canceled messages"
+            );
+        }
     }
 
     #[test]

@@ -370,10 +370,10 @@ struct QuotaMeter: Codable, Equatable, Identifiable {
         if estimated == true { text += L(" · 估算") }
         return text
     }
+    var availableCredits: Double? { remaining ?? total.flatMap { usedKnown == false ? nil : max(0, $0 - used) } }
     var remainingSummary: String {
-        let balance = remaining ?? total.flatMap { usedKnown == false ? nil : max(0, $0 - used) }
         let suffix = unit == "credits" ? " Credits" : " " + unitLabel
-        return (balance.map(amount) ?? "—") + (total.map { " / " + amount($0) } ?? "") + suffix
+        return (availableCredits.map(amount) ?? "—") + (total.map { " / " + amount($0) } ?? "") + suffix
     }
     var fraction: Double? {
         guard usedKnown != false, let total, total > 0 else { return nil }
@@ -396,7 +396,17 @@ struct Quota: Codable, Equatable, Identifiable {
     var snapshotAt: Double? = nil, staleSince: Double? = nil
     var notice: String? = nil
     var id: String { provider + ":" + accountId }
-    var visibleMeters: [QuotaMeter] { meters ?? [] }
+    var visibleMeters: [QuotaMeter] {
+        let visible = (meters ?? []).filter { meter in
+            !(isCreditMeter(meter) && meter.total == 0 && meter.used == 0 && (meter.remaining ?? 0) <= 0 && (meter.overage ?? 0) <= 0)
+        }
+        guard ["qoder", "qoder-cn"].contains(provider) else { return visible }
+        let order = ["userQuota", "addOnQuota", "orgResourcePackage"]
+        return visible.sorted { (order.firstIndex(of: $0.id) ?? order.count) < (order.firstIndex(of: $1.id) ?? order.count) }
+    }
+    func isCreditMeter(_ meter: QuotaMeter) -> Bool {
+        ["qoder", "qoder-cn"].contains(provider) || meter.unit == "credits"
+    }
     var cardIdentity: String? {
         if ["qoder", "qoder-cn"].contains(provider) {
             return identity?.email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? identity?.email : nil
@@ -404,7 +414,7 @@ struct Quota: Codable, Equatable, Identifiable {
         return identity?.displayName
     }
     func meterSummary(_ meter: QuotaMeter) -> String {
-        ["qoder", "qoder-cn"].contains(provider) ? meter.remainingSummary : meter.summary
+        isCreditMeter(meter) ? meter.remainingSummary : meter.summary
     }
     /// Shown data age: the provider's own snapshot time when it reports one.
     var snapshotAge: Double? {

@@ -55,7 +55,7 @@
 .trend-cursor { position:absolute; pointer-events:none; top:var(--chart-plot-top); bottom:var(--chart-plot-bottom); border-left:1px dashed var(--accent); }
 #trend-reading { min-height:var(--chart-reading-height); margin:8px 0 0; font-size:var(--font-secondary); line-height:max(var(--line-secondary),1.285em); font-variant-numeric:tabular-nums; }
 .model-legend { margin-top:8px; font-size:var(--font-secondary); }
-.heat-table .table-scroll { max-height:280px; }
+.heat-table .table-scroll { max-height:280px; margin-top:var(--space-card-content); }
 .agent-machines legend{color:var(--muted);font-size:var(--font-entry);margin-bottom:8px}
 .chart-palette-preview { display:flex; gap:12px; margin:12px 0; }
 .chart-palette-sample { flex:1; min-width:0; padding:12px; border:1px solid var(--border); border-radius:var(--radius-control); background:#fff; color:#18181b; }
@@ -65,5 +65,5 @@
 .chart-palette-bars i { flex:1; min-width:0; border-radius:var(--radius-chart) var(--radius-chart) 0 0; }
 .heat-year > summary { cursor:pointer; font-weight:var(--weight-strong); padding:10px 0; }
 .heat-year-content { padding:8px 0; }
-.daily-table { margin-top: 17px; max-height:420px; overflow:auto; }
+.daily-table { margin-top:var(--space-card-content); max-height:420px; overflow:auto; }
 }

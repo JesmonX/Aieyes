@@ -48,9 +48,16 @@
     if (!show) {if (slot) slot.hidden = true;return;}
     if (!slot) {slot = document.createElement('div');slot.id = 'whats-new';content.before(slot);}
     if (!slot.firstElementChild) slot.innerHTML = bannerHTML();
+    // Update copy in place: this slot survives page renders and focused buttons keep their DOM.
+    const open = slot.querySelector('[data-whats-new-open]'),close = slot.querySelector('[data-whats-new-dismiss]');
+    for (const [element, text] of [[slot.querySelector('.whats-new-banner > span'), AieyesI18n.t("已更新到 v{0}", info.version)], [open, AieyesI18n.t("查看本次更新")]]) {
+      if (element.textContent !== text) element.textContent = text;
+    }
+    const closeLabel = AieyesI18n.t("关闭提示");
+    if (close.getAttribute('aria-label') !== closeLabel) {close.setAttribute('aria-label', closeLabel);close.title = closeLabel;}
     slot.hidden = false;
-    slot.querySelector('[data-whats-new-open]').onclick = () => {dismiss();void openSettings({ category: 'general', section: 'updates', focus: 'release-notes' });};
-    slot.querySelector('[data-whats-new-dismiss]').onclick = dismiss;
+    open.onclick = () => {dismiss();void openSettings({ category: 'general', section: 'updates', focus: 'release-notes' });};
+    close.onclick = dismiss;
   }
   function sectionHTML() {
     const parsed = notes();if (!parsed) return '';
@@ -63,6 +70,7 @@
     sync();if (pageState()?.page === 'settings' && state.generalTab === 'updates') renderSettings(false);
   }
   window.addEventListener('storage', (event) => {if (event.key === DISMISSED) sync();});
+  window.addEventListener('aieyes:language', sync);
   window.AieyesSettingsPages?.register('updates', {
     body: () => info ? sectionHTML() : '',
     bind() {

@@ -523,6 +523,53 @@ for line in sys.stdin:
         await model.reload()
         precondition(model.dashboard.summary.total == 77 && model.menuDashboard.summary.total == 123_456)
         precondition(model.menuText == Format.compact(123_456))
+        // The text-only menu metric must support the same quotas as the ring.
+        let menuSettingsBefore = model.settings
+        let menuFixtureBefore = try Data(contentsOf: root.appendingPathComponent("dashboard.json"))
+        var menuFixture = try JSONDecoder().decode(Dashboard.self, from: menuFixtureBefore)
+        model.settings.menuMetric = "quota"
+        model.settings.menuQuotaRing = MenuQuotaRing(enabled: false)
+        func checkMenuQuota(_ quotas: [Quota], _ expected: String) async throws {
+            menuFixture.quotas = quotas
+            try encoder.encode(menuFixture).write(to: root.appendingPathComponent("dashboard.json"), options: .atomic)
+            await model.reload()
+            precondition(model.menuText == expected, "Menu quota: expected \(expected), got \(model.menuText)")
+            let status = MenuStatusStore(model: model).snapshot
+            precondition(status.text == expected && status.ring == nil, "Quota text works with its ring disabled")
+        }
+        var menuQuota = try JSONDecoder().decode(Quota.self, from: Data(#"{"provider":"qoder-cn","sourceId":"fixture","updatedAt":1,"origin":"fixture","accountId":"credits","name":"Credits","windows":[]}"#.utf8))
+        for provider in ["qoder", "qoder-cn", "kiro"] {
+            menuQuota.provider = provider
+            menuQuota.meters = [QuotaMeter(id: "addOnQuota", label: "Addon", used: 0, total: 2100, remaining: 2100, unit: "credits")]
+            if provider != "kiro" {
+                menuQuota.meters?.insert(QuotaMeter(id: "userQuota", label: "Plan", used: 0, total: 0, remaining: 0, unit: "credits"), at: 0)
+            }
+            let creditIndex = menuQuota.meters!.count - 1
+            try await checkMenuQuota([menuQuota], "100%")
+            menuQuota.meters?[creditIndex].used = 525
+            menuQuota.meters?[creditIndex].remaining = 1575
+            try await checkMenuQuota([menuQuota], "75%")
+            menuQuota.meters?[creditIndex].used = 2100
+            menuQuota.meters?[creditIndex].remaining = 0
+            try await checkMenuQuota([menuQuota], "0%")
+        }
+        menuQuota.meters = [QuotaMeter(id: "balance", label: "Credits", used: 0, usedKnown: false, remaining: 12.5, unit: "credits")]
+        try await checkMenuQuota([menuQuota], "12.50")
+        menuQuota.provider = "codex"; menuQuota.meters = []
+        menuQuota.windows = [QuotaWindow(name: "5h", usedPercent: 25, windowMinutes: 300, resetsAt: nil)]
+        try await checkMenuQuota([menuQuota], "75%")
+        var freeMenuQuota = menuQuota; freeMenuQuota.accountId = "free"; freeMenuQuota.freePlan = true; freeMenuQuota.windows[0].usedPercent = 90
+        model.settings.hideFreeQuotaCards = true
+        try await checkMenuQuota([freeMenuQuota, menuQuota], "75%")
+        model.settings.hideFreeQuotaCards = false
+        try await checkMenuQuota([freeMenuQuota, menuQuota], "10%")
+        menuQuota.windows = []
+        try await checkMenuQuota([menuQuota, freeMenuQuota], "")
+        try await checkMenuQuota([], "")
+        try menuFixtureBefore.write(to: root.appendingPathComponent("dashboard.json"), options: .atomic)
+        model.settings = menuSettingsBefore
+        await model.reload()
+        print("Native menu quota text: Credits, exhausted/unknown totals, windows, hidden free accounts and empty data passed")
         precondition(model.dataTime == 0 && !model.statusText.contains(Format.time(dashboard.generatedAt)), "A query timestamp must not be presented as a record sync")
         let priorTime = model.dataTime
         let failures = Data(#"[{"id":"first","error":"first failed"},{"id":"second","error":"second failed"}]"#.utf8)

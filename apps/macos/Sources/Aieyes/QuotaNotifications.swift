@@ -3,6 +3,17 @@ import Foundation
 import Combine
 import UserNotifications
 
+@MainActor protocol QuotaNotificationCenter: AnyObject {
+    var delegate: UNUserNotificationCenterDelegate? { get set }
+    func authorizationStatus() async -> UNAuthorizationStatus
+    func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool
+    func add(_ request: UNNotificationRequest) async throws
+}
+
+extension UNUserNotificationCenter: QuotaNotificationCenter {
+    func authorizationStatus() async -> UNAuthorizationStatus { await notificationSettings().authorizationStatus }
+}
+
 private struct QuotaResetEvent: Decodable {
     struct Window: Decodable { var name: String, usedPercent: Double, expectedResetAt: Double }
     var id: String, provider: String, name: String, kind: String
@@ -35,12 +46,15 @@ private struct QuotaResetEvent: Decodable {
     private var observers: [NSObjectProtocol] = []
     private var asked = false
     private var stopped = false
-    // Events already taken from core but not yet delivered (permission off or add() failed); retried once authorized.
+    // Only server alerts retry. Quota resets are consumed by the core and attempted at most once.
     private struct Pending { var id: String, title: String, body: String, queuedAt: Date }
     private var pending: [Pending] = []
-    // `error` also reports the user's test notification; only background failures clear themselves.
+    // Test and quota delivery failures stay visible; transient background failures clear themselves.
     private var backgroundError = false
-    private var center: UNUserNotificationCenter? {
+    private let providedCenter: QuotaNotificationCenter?
+    init(center: QuotaNotificationCenter? = nil) { providedCenter = center; super.init() }
+    private var center: QuotaNotificationCenter? {
+        if let providedCenter { return providedCenter }
         // macOS asserts instead of returning an error for an unbundled executable.
         guard Bundle.main.bundleIdentifier != nil else {
             permission = L("系统通知需要从 Aieyes.app 启动")
@@ -51,7 +65,7 @@ private struct QuotaResetEvent: Decodable {
     func start() {
         guard !started, !stopped, let center else { return }
         started = true; center.delegate = self
-        observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in Task { @MainActor in await self?.refreshPermission(); await self?.flushPending() } })
+        observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in Task { @MainActor in await self?.resumeDelivery() } })
         task = Task { [weak self] in await self?.drain(); self?.task = nil }
     }
     // AppModel owns the five-second cross-process revision fallback. Reuse its
@@ -84,21 +98,29 @@ private struct QuotaResetEvent: Decodable {
                     else { await refreshPermission() }
                     configurationRevision = revision["settings"] ?? 0
                     await flushPending()
-                    }
+                }
                 if notificationRevision == nil || notificationRevision != revision["notifications"] {
                     let events: [QuotaResetEvent] = try await engine.call("quotaResetNotifications.take", params: ["since":since])
                     notificationRevision = revision["notifications"] ?? 0
-                    let now = Date()
-                    let fresh = events.filter { event in !pending.contains { $0.id == event.id } }
-                    for event in fresh { pending.append(Pending(id: event.id, title: event.title, body: event.body, queuedAt: now)) }
-                    if !fresh.isEmpty { confirmedResets += 1 }
                     await flushPending()
+                    if !events.isEmpty {
+                        confirmedResets += 1
+                        if pending.isEmpty { error = nil; backgroundError = false }
+                        for event in events.suffix(20) {
+                            guard !Task.isCancelled, !stopped else { return }
+                            await deliver(id: event.id, title: event.title, body: event.body)
+                        }
+                    }
                 }
             } while !stopped && !Task.isCancelled && (configurationRevision != latestRevisions["settings", default: 0] || notificationRevision != latestRevisions["notifications", default: 0])
             if backgroundError && pending.isEmpty { error = nil; backgroundError = false }
         } catch { if !Task.isCancelled && !stopped { self.error = error.localizedDescription; backgroundError = true } }
     }
-    /// Delivers queued events; keeps undelivered ones (at most 20, no older than 6 hours) for the next attempt.
+    func resumeDelivery() async {
+        await refreshPermission()
+        await flushPending()
+    }
+    /// Retries server alerts (at most 20, no older than 6 hours); quota resets never enter this queue.
     private func flushPending() async {
         let cutoff = Date().addingTimeInterval(-6 * 3600)
         pending.removeAll { $0.queuedAt < cutoff }
@@ -116,8 +138,7 @@ private struct QuotaResetEvent: Decodable {
     func refreshPermission() async {
         // Snapshot and model-test instances never contact the user's notification center.
         guard started, !stopped, let center else { return }
-        let settings = await center.notificationSettings()
-        switch settings.authorizationStatus {
+        switch await center.authorizationStatus() {
         case .authorized, .provisional: permission = L("系统通知已授权")
         case .denied: permission = L("系统通知未授权，请在系统设置 → 通知 → Aieyes 中允许通知")
         case .notDetermined: permission = L("尚未请求系统通知权限")
@@ -126,7 +147,7 @@ private struct QuotaResetEvent: Decodable {
     }
     private func authorize() async {
         guard let center else { return }
-        if await center.notificationSettings().authorizationStatus == .notDetermined {
+        if await center.authorizationStatus() == .notDetermined {
             do { _ = try await center.requestAuthorization(options: [.alert, .sound]) }
             catch { self.error = error.localizedDescription }
         }
@@ -134,7 +155,7 @@ private struct QuotaResetEvent: Decodable {
     }
     @discardableResult private func deliver(id: String, title: String, body: String) async -> Bool {
         guard let center else { error = permission; return false }
-        let status = await center.notificationSettings().authorizationStatus
+        let status = await center.authorizationStatus()
         guard status == .authorized || status == .provisional else {
             error = L("通知未发送：请先允许 Aieyes 发送系统通知。"); return false
         }
@@ -143,7 +164,7 @@ private struct QuotaResetEvent: Decodable {
         do { try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)); return true }
         catch { self.error = L("通知发送失败：") + L(error.localizedDescription); return false }
     }
-    /// Server alerts share the permission handling and retry queue with quota resets.
+    /// Server alerts share permission handling but keep their own retry queue.
     func post(id: String, title: String, body: String) async {
         guard started, !stopped else { return }
         if !asked { asked = true; await authorize() }

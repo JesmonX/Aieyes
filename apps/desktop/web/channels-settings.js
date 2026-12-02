@@ -2,6 +2,7 @@
    the core saves them in the OS credential store and returns non-secret status. */
 (() => {
   let status = null, commands = [], sessions = [], pairing = null, error = '', loading = false, timer = null;
+  const pendingActions = new Set();
   const escape = (value) => AieyesUI.escapeHTML(String(value ?? ''));
   const t = (value) => AieyesI18n.t(value);
   const statuses = { queued: "等待提交", blocked: "待处理", automation: "等待桌面操作", dispatching: "正在提交", submitted: "已提交，待确认", confirmed: "已确认", uncertain: "结果待核对", cancelled: "已取消" };
@@ -35,14 +36,30 @@
       + `<section class="card"><h2>${t("渠道指令")}</h2><p class="muted tiny">${t("已提交或结果不确定的指令不会自动重发。会话已改变时，请发送新指令。")}</p><div data-channel-commands>${commandsHTML()}</div></section>`
       + `<section class="card"><h2>${t("可关联会话")}</h2><div data-channel-sessions>${sessionsHTML()}</div></section>`;
   }
+  function controlSelector(button) {
+    const attribute = ['configure', 'pair', 'unpair', 'copy', 'retry', 'cancel'].map(name => `data-channel-${name}`).find(name => button?.hasAttribute(name));
+    if (!attribute) return null;
+    const command = button.closest('[data-channel-command]');
+    return (command ? `[data-channel-command="${CSS.escape(command.dataset.channelCommand)}"] ` : '') + `[${attribute}]`;
+  }
   function repaint() {
     if (!visible()) return;
     const root = document.querySelector('#channel-settings');
-    const patch = (selector, html) => {const element = document.querySelector(selector);if (element && element.innerHTML !== html && !element.contains(document.activeElement)) element.innerHTML = html;};
+    const active = document.activeElement, focus = controlSelector(active), commandId = active?.closest('[data-channel-command]')?.dataset.channelCommand;
+    // Refresh live values even while a control has focus; restore the same action by identity.
+    const patch = (selector, html) => {const element = document.querySelector(selector);if (element && element.innerHTML !== html) element.innerHTML = html;};
     patch('[data-channel-status]', statusHTML());patch('[data-channel-pairing]', pairingHTML());
     patch('[data-channel-commands]', commandsHTML());patch('[data-channel-sessions]', sessionsHTML());
     root.querySelector('[data-channel-error]').textContent = error;
     handlers();
+    if ((focus || active?.hasAttribute('data-channel-command')) && !active.isConnected) {
+      const button = focus && document.querySelector(focus);
+      if (button && !button.disabled) button.focus({ preventScroll: true });
+      else {
+        const region = commandId == null ? root : document.querySelector(`[data-channel-command="${CSS.escape(commandId)}"]`) ?? document.querySelector('[data-channel-commands]');
+        region.tabIndex = -1;region.focus({ preventScroll: true });
+      }
+    }
   }
   async function refresh() {
     if (loading || !visible() || document.hidden) return;
@@ -68,10 +85,13 @@
     const secret = document.querySelector('#field-channelAppSecret');if (secret) secret.autocomplete = 'new-password';
   }
   async function action(button, operation) {
+    const key = controlSelector(button);
+    if (pendingActions.has(key)) return;
+    pendingActions.add(key);
     button.disabled = true;
     try {await operation();error = '';}
     catch (e) {error = e.message ?? String(e);}
-    finally {button.disabled = false;repaint();}
+    finally {pendingActions.delete(key);button.disabled = false;repaint();}
   }
   function handlers() {
     const configureButton = document.querySelector('[data-channel-configure]');if (configureButton) configureButton.onclick = configure;
@@ -83,6 +103,7 @@
       await api(button.hasAttribute('data-channel-retry') ? 'channels.retry' : 'channels.cancel', { id });
       const next = await api('channels.commands');commands = next.commands ?? [];
     }));
+    for (const selector of pendingActions) {const button = document.querySelector(selector);if (button) button.disabled = true;}
   }
   function bind() {
     handlers();void refresh();

@@ -17,7 +17,7 @@ pub struct Event {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub classification: String,
     /// Codex `session_meta.originator`; only `codex_work_desktop` changes the
-    /// displayed provider. Headless rules still read `session_source` only.
+    /// displayed provider. It does not decide whether a session is interactive.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub originator: String,
     /// Native Codex model provider for this process; used for quota badge routing.
@@ -229,7 +229,14 @@ pub(crate) fn cli_args<'a>(provider: &str, argv: &'a [String]) -> Option<CliArgs
         ) || (provider == "codex"
             && matches!(
                 arg,
-                "--remote" | "--ask-for-approval" | "--sandbox" | "-a" | "-s"
+                "--remote"
+                    | "--ask-for-approval"
+                    | "--sandbox"
+                    | "-a"
+                    | "-s"
+                    | "-c"
+                    | "--enable"
+                    | "--disable"
             ))
             || (provider == "antigravity" && arg == "--conversation")
             || (arg == "-p" && !matches!(provider, "pi" | "omp"))
@@ -257,7 +264,11 @@ pub fn headless_argv(provider: &str, argv: &[String]) -> Option<&'static str> {
     match provider {
         "claude" => verdict(has(&["-p", "--print"])),
         "codebuddy" => verdict(has(&["-p", "--print", "--acp"])),
-        "codex" => matches!(command, Some("exec" | "e" | "mcp-server")).then_some(HEADLESS),
+        "codex" => match command {
+            Some("exec" | "e" | "mcp-server") => Some(HEADLESS),
+            None | Some("resume" | "fork") => Some(INTERACTIVE),
+            _ => None,
+        },
         "deepseek-harness" => {
             let profile = value("--profile").or(command);
             match profile {
@@ -350,6 +361,13 @@ pub fn headless_argv(provider: &str, argv: &[String]) -> Option<&'static str> {
         _ => None,
     }
 }
+/// `source` records how Codex created the thread. An exact process association
+/// can prove that an old exec thread is now resumed in the interactive TUI.
+pub(crate) fn codex_interactive_source(activity: &Activity) -> bool {
+    matches!(activity.session_source.as_str(), "cli" | "vscode")
+        || activity.session_source == "exec" && activity.classification == INTERACTIVE
+}
+
 /// Creation class of a session: `internal` (Aieyes spawned it) and `headless`
 /// are not monitored; `unknown` (no signal) is counted.
 pub fn classify(provider: &str, activity: &Activity) -> &'static str {
@@ -357,7 +375,7 @@ pub fn classify(provider: &str, activity: &Activity) -> &'static str {
     if source == INTERNAL_SOURCE || activity.classification == INTERNAL {
         return INTERNAL;
     }
-    // Explicit log fields outrank process argv.
+    // Explicit log fields outrank argv, except a proved interactive Codex resume.
     match provider {
         "claude"
             if matches!(
@@ -368,12 +386,12 @@ pub fn classify(provider: &str, activity: &Activity) -> &'static str {
             return HEADLESS;
         }
         "claude" if !source.is_empty() => return INTERACTIVE,
+        "codex" if codex_interactive_source(activity) => return INTERACTIVE,
         "codex"
             if activity.parent_session.is_empty() && !matches!(source, "" | "cli" | "vscode") =>
         {
             return HEADLESS;
         }
-        "codex" if matches!(source, "cli" | "vscode") => return INTERACTIVE,
         _ => {}
     }
     match activity.classification.as_str() {
@@ -1692,6 +1710,23 @@ mod tests {
             1,
         );
         assert!(local.classification.is_empty());
+    }
+    #[test]
+    fn interactive_codex_resume_can_override_exec_creation_but_not_unknown_or_internal_sources() {
+        let mut activity = Activity {
+            session_source: "exec".into(),
+            ..Default::default()
+        };
+        assert_eq!(classify("codex", &activity), HEADLESS);
+        activity.classification = INTERACTIVE.into();
+        assert_eq!(classify("codex", &activity), INTERACTIVE);
+        activity.session_source = "future-source".into();
+        assert_eq!(classify("codex", &activity), HEADLESS);
+        activity.session_source = "guardian_review".into();
+        assert_eq!(classify("codex", &activity), HEADLESS);
+        activity.session_source = "exec".into();
+        activity.classification = INTERNAL.into();
+        assert_eq!(classify("codex", &activity), INTERNAL);
     }
     fn event(kind: &str, call: &str, at: u64) -> Event {
         Event {

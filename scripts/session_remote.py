@@ -682,6 +682,7 @@ def cli_args(provider, argv):
         if '=' in arg:
             options.append(tuple(arg.split('=', 1))); continue
         takes_value = (arg in valued or arg == '-p' and provider not in ('pi','omp')
+                       or provider == 'codex' and arg in ('--remote','--ask-for-approval','--sandbox','-a','-s','-c','--enable','--disable')
                        or arg == '-o' and provider in ('qoder','qoder-cn') or arg == '-i' and provider == 'antigravity'
                        or arg == '-t' and provider in ('trae','trae-cn'))
         value = args[i] if takes_value and i < len(args) else None
@@ -701,7 +702,7 @@ def headless_argv(provider, argv):
     verdict = lambda headless: H if headless else I
     if provider in ('claude', 'cursor'): return verdict(has('-p', '--print'))
     if provider == 'codebuddy': return verdict(has('-p', '--print', '--acp'))
-    if provider == 'codex': return H if command in ('exec', 'e', 'mcp-server') else None
+    if provider == 'codex': return H if command in ('exec', 'e', 'mcp-server') else I if command in (None, 'resume', 'fork') else None
     if provider == 'deepseek-harness':
         profile = value('--profile') or command
         return H if profile in ('headless', 'sdk', 'acp') else I if profile in ('tui', 'web', 'desktop') else None
@@ -1567,7 +1568,8 @@ def native_processes(providers):
             if (provider == 'opencode' and positional[:1] == ['serve'] and any(k == '--service' for k, _ in options)) or (provider == 'kilo' and positional[:1] == ['serve']): continue
             workspace = next((_absolute(v) for k, v in options if k in ('--cwd','--directory','--workdir','--work-dir','-C') and _absolute(v)), cwd)
             files = set()
-            if provider in ('deepseek-harness','grok'):
+            verdict = headless_argv(provider,argv)
+            if provider in ('deepseek-harness','grok') or provider == 'codex' and verdict is not None:
                 try:
                     for fd in list(pathlib.Path('/proc/%d/fd' % pid).iterdir())[:512]:
                         try:
@@ -1576,13 +1578,12 @@ def native_processes(providers):
                         except OSError: pass
                 except OSError: pass
             root, root_observed = _process_root(provider,options,env)
-            verdict = headless_argv(provider,argv)
             if verdict is None and parsed is not None and provider in ('pi','omp'): verdict = 'interactive'
             # process.title may overwrite argv, leaving environment entries in
             # the old argument slots. That title cannot prove interactive mode.
             if verdict != 'headless' and any('=' in arg and re.fullmatch(r'[A-Z0-9_]+',arg.split('=',1)[0]) for arg in argv[1:]): verdict = None
             process = dict(pid=pid,start=info[2],provider=provider,classification=verdict,observedAt=time.monotonic(),alive=True,
-                           selectedSession=next((v for k,v in options if k in ('--session','--session-id','--resume','-S')),None),
+                           selectedSession=_selected_session(provider,options,positional),
                            workspace=workspace,root=root,rootObserved=root_observed,internal=bool(env.get('AIEYES_INTERNAL')),files=files)
             retain_launch_evidence(process,previous)
             result.append(process)
@@ -1596,6 +1597,13 @@ def native_processes(providers):
     _NATIVE_PROCESS_CACHE.update({(p['provider'],p['pid'],p['start']):p.copy() for p in result})
     return result
 
+def _selected_session(provider, options, positional):
+    selected = next((v for k,v in options if k in ('--session','--session-id','--conversation','--resume','-S')),None)
+    if selected or provider != 'codex': return selected
+    if positional[:1] in (['exec'], ['e']): positional = positional[1:]
+    if len(positional) >= 2 and positional[0] == 'resume' and re.fullmatch(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}', positional[1]): return positional[1]
+    return None
+
 def associate_native_processes(provider, sessions, processes):
     matches, result = [], {}
     for si, (_, context, activity) in enumerate(sessions):
@@ -1605,8 +1613,8 @@ def associate_native_processes(provider, sessions, processes):
             transcript = '#' not in sessions[si][0] and (context['path'] in p['files'] or provider == 'deepseek-harness' and str(pathlib.Path(context['path']).parent/'session.lock') in p['files'])
             root = p['root']
             in_root = bool(root and (context['path'] == root or context['path'].startswith(root + os.sep)))
-            options, _ = cli_args(provider, p['argv']) if 'argv' in p else ([], [])
-            selected = p.get('selectedSession') or next((v for k, v in options if k in ('--session','--session-id','--resume','-S')), None)
+            options, positional = (cli_args(provider, p['argv']) or ([], [])) if 'argv' in p else ([], [])
+            selected = p.get('selectedSession') or _selected_session(provider,options,positional)
             explicit = bool(selected and (selected in (context['session'], activity.get('session')) or _absolute(selected) == context['path']))
             same_workspace = context['workspace'] is not None and context['workspace'] == p['workspace']
             started = p['start'] <= context['created'] <= p['start'] + 120
@@ -1623,6 +1631,7 @@ def associate_native_processes(provider, sessions, processes):
         p = processes[pi]
         verdict = 'internal' if p['internal'] else p['classification'] if 'classification' in p else headless_argv(provider, p['argv'])
         if verdict is None and 'classification' not in p and provider in ('pi','omp'): verdict = 'interactive'
+        if provider == 'codex' and strength < 2 and verdict == 'interactive': verdict = None
         result[key] = dict(kind='identity',pid=p['pid'],processStart=p['start'])
         if verdict: result[key]['classification'] = verdict
     return result

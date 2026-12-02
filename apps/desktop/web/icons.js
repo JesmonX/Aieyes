@@ -4,6 +4,8 @@ globalThis.uiIcon = (name) => {
   Object.assign(paths, {
     // Navigation follows the macOS sidebar symbols: square.grid.2x2, person.crop.circle,
     // server.rack (hosts) and desktopcomputer.
+    search:'M16.5 10.5a6 6 0 1 1-12 0 6 6 0 1 1 12 0m-1.8 4.2 4.8 4.8',
+    left:'m14 6-6 6 6 6',
     overview:'M3 3h7v7H3ZM14 3h7v7h-7ZM3 14h7v7H3ZM14 14h7v7h-7Z',
     account:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M15 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0M6.2 18.4a7 7 0 0 1 11.6 0',
     computer:'M3 4h18v12H3ZM8 21h8M12 16v5',

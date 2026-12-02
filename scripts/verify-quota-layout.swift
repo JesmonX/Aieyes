@@ -109,17 +109,53 @@ private struct MasonryFixture: View {
         qoder.windows = []
         qoder.meters = [QuotaMeter(id: "addOnQuota", label: "Addon", used: 2, total: 20, remaining: 18, unit: "credits"), QuotaMeter(id: "userQuota", label: "Plan", used: 25, total: 2000, remaining: 1975, unit: "credits")]
         precondition(qoderCreditSum(qoder) == "1975+18")
-        guard case .duo(let addonArc, let planArc) = QuotaRingModel.ring([], quota: qoder).0 else { fatalError("Addon/Plan ring missing") }
+        precondition(qoder.visibleMeters.map(\.id) == ["userQuota", "addOnQuota"])
+        precondition(qoderCreditMeters(qoder, accessory: true).map(\.id) == ["addOnQuota", "userQuota"])
+        precondition(qoder.visibleMeters.map(compactCreditRatio) == ["1975/2000", "18/20"])
+        guard case .duo(let planArc, let addonArc) = QuotaRingModel.ring([], quota: qoder).0 else { fatalError("Addon/Plan ring missing") }
         precondition(addonArc.remaining == 90 && addonArc.resetsAt == nil)
         precondition(planArc.remaining == 98.75 && planArc.resetsAt == nil)
         let withoutAddon = qoder
-        qoder.meters?[0].total = 0
-        precondition(QuotaRingModel.ring([], quota: qoder).0.top?.remaining == 0)
+        qoder.meters?[0] = QuotaMeter(id: "addOnQuota", label: "Addon", used: 0, total: 0, remaining: 0, unit: "credits")
+        guard case .single(let planOnly) = QuotaRingModel.ring([], quota: qoder).0 else { fatalError("A single entitlement uses the full circle") }
+        precondition(planOnly.remaining == 98.75 && qoder.visibleMeters.count == 1)
         qoder = withoutAddon
         qoder.meters?[0].remaining = 0
         precondition(qoderCreditSum(qoder) == "1975")
         qoder.meters?.removeLast()
-        guard case .empty = QuotaRingModel.ring([], quota: qoder).0 else { fatalError("Addon must not substitute for missing Plan") }
+        guard case .single = QuotaRingModel.ring([], quota: qoder).0 else { fatalError("Addon credits remain visible without a subscription") }
+        for provider in ["qoder", "qoder-cn"] {
+            qoder.provider = provider
+            qoder.plan = "personal_standard"
+            qoder.meters = [
+                QuotaMeter(id: "userQuota", label: "Plan", used: 0, total: 0, remaining: 0, unit: "credits"),
+                QuotaMeter(id: "addOnQuota", label: "Addon", used: 0, total: 2100, remaining: 2100, unit: "credits")
+            ]
+            let item = QuotaRingModel.items(qoder)[0]
+            guard case .single(let addonOnly) = item.kind else { fatalError("No-subscription accounts must show their addon ring") }
+            precondition(addonOnly.remaining == 100 && qoderCreditSum(qoder) == "2100")
+            precondition(qoder.visibleMeters.map(\.id) == ["addOnQuota"])
+            precondition(!QuotaRingModel.accessibility(item).contains("0/0") && !QuotaRingModel.accessibility(item).contains("Plan"))
+            var menuSettings = Settings()
+            menuSettings.accounts = [AgentAccount(id: qoder.accountId, name: qoder.name, provider: provider)]
+            precondition(MenuRingSnapshot.make(settings: menuSettings, quotas: [qoder])?.kind == item.kind)
+            var session = LiveSession(id: "qoder-fixture", source: provider, phase: .working, updatedAt: Date())
+            session.provider = provider; session.quotaAccountKey = qoder.id
+            let pet = PetOrbitStore.project(sessions: [session], quotas: [qoder]).first?.quota
+            precondition(pet?.kind == item.kind && pet?.creditMeters.map(\.id) == ["addOnQuota"],
+                         "The active session's pet ring must show only its available addon entitlement")
+            qoder.meters?[1].used = 2100; qoder.meters?[1].remaining = 0
+            precondition(QuotaRingModel.items(qoder)[0].kind.top?.remaining == 0 && qoder.visibleMeters.count == 1,
+                         "Exhausted nonzero capacity remains visible")
+            precondition(PetOrbitStore.project(sessions: [session], quotas: [qoder]).first?.quota?.summary.contains("0/2100") == true)
+            qoder.meters?.removeFirst()
+            precondition(QuotaRingModel.items(qoder)[0].kind.top?.remaining == 0, "A missing plan also allows addon credits")
+            qoder.meters = [QuotaMeter(id: "orgResourcePackage", label: "Organization", used: 20, total: 100, remaining: 80, unit: "credits")]
+            precondition(QuotaRingModel.items(qoder)[0].kind.top?.remaining == 80, "Organization-only credits also have a ring")
+            qoder.meters = [QuotaMeter(id: "userQuota", label: "Plan", used: 0, total: 0, remaining: 0, unit: "credits")]
+            precondition(QuotaRingModel.items(qoder)[0].kind == .empty && qoder.visibleMeters.isEmpty)
+            precondition(PetOrbitStore.project(sessions: [session], quotas: [qoder]).first?.quota == nil)
+        }
         var kiro = withoutAddon
         kiro.provider = "kiro"
         kiro.meters = [QuotaMeter(id: "plan", label: "套餐 Credits", used: 25, total: 2000, remaining: 1975, unit: "credits", resetsAt: 1900000000),

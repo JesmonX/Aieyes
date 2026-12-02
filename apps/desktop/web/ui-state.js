@@ -80,6 +80,16 @@ window.AieyesUI = {
   usageProvider(provider) {return provider === 'chatgpt-work' ? provider : this.agentProvider(provider);},
   usageProviders() {return window.AieyesContract.agentProviders.flatMap((provider) => provider === 'codex' ? [provider, 'chatgpt-work'] : [provider]);},
   quotaProviderName(provider) {return this.agentProvider(provider) === 'codex' ? 'Codex · ChatGPT Work' : window.AieyesContract.providers[provider] ?? provider;},
+  // Recognize generated names only. A display label must never rename a saved source.
+  sourceLabel(source, hosts = []) {
+    if (!source) return '';
+    const brand = window.AieyesContract.providers[source.provider] ?? source.provider;
+    const host = hosts.find((h) => h.id === source.hostId);
+    const machine = source.hostId ? host?.name || host?.target || source.lastMachineName || source.hostId : AieyesI18n.t("本机");
+    const name = source.name ?? '';
+    const defaults = [brand, ...[source.hostId, source.lastMachineName, host?.name, host?.target, ...(!source.hostId ? ['local', '本机', 'Local', AieyesI18n.t("本机")] : [])].filter(Boolean).map((value) => `${brand} · ${value}`)];
+    return !name.trim() || defaults.includes(name) ? `${brand} · ${machine}` : name;
+  },
   sameAgent(left, right) {return this.agentProvider(left) === this.agentProvider(right);},
   supports(provider, feature, settings) {
     if (window.AieyesContract.providerCapabilities?.[provider]?.includes(feature)) return true;

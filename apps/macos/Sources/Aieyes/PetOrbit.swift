@@ -273,12 +273,12 @@ enum PetOrbitLayout {
     }
 
     private static func orbitQuota(_ quota: Quota, now: Date) -> PetOrbitQuota? {
-        var kind = QuotaRingModel.items(quota).first?.kind ?? .empty
+        var kind = QuotaRingModel.items(quota, accessory: true).first?.kind ?? .empty
         var creditMeters: [QuotaMeter] = []
         if quota.windows.isEmpty {
             let meters = quota.visibleMeters.filter { $0.orbitCreditAmount != nil }
             if isQoderCredits(quota) {
-                creditMeters = ["addOnQuota", "userQuota"].compactMap { id in meters.first { $0.id == id } }
+                creditMeters = qoderCreditMeters(quota, accessory: true).filter { $0.orbitCreditAmount != nil }
             }
             if creditMeters.isEmpty, let meter = meters.first(where: { $0.fraction != nil }) ?? meters.first {
                 creditMeters = [meter]

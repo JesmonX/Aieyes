@@ -47,8 +47,12 @@
     "argv": [
       "codex"
     ],
-    "expected": null
+    "expected": "interactive"
   },
+  {"provider":"codex","argv":["codex","--profile","fixture","--disable","fixture-feature","-c","model=\"fixture\"","resume","01234567-89ab-4cde-8f01-23456789abcd"],"expected":"interactive"},
+  {"provider":"codex","argv":["codex","--enable","exec","fork"],"expected":"interactive"},
+  {"provider":"codex","argv":["codex","exec","resume","01234567-89ab-4cde-8f01-23456789abcd"],"expected":"headless"},
+  {"provider":"codex","argv":["codex","app-server"],"expected":null},
   {
     "provider": "deepseek-harness",
     "argv": [

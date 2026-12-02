@@ -45,6 +45,7 @@ html:is([data-platform=windows],[data-platform=linux])[data-theme=dark]:is([data
 @layer overrides {
 @media (prefers-reduced-transparency:reduce),(forced-colors:active) {
   html:is([data-platform=windows],[data-platform=linux]):is([data-theme=light],[data-theme=dark]):is([data-material=mica],[data-material=acrylic],[data-material=blur]) { --win-overlay-fill:var(--solid); }
+  html[data-platform=windows] .table-scroll thead { background:var(--solid); }
 }
 @media not (forced-colors:active) {
   html:is([data-platform=windows],[data-platform=linux]) :is(.card,.stat):not(.card .card):not([data-provider]) {
@@ -66,6 +67,7 @@ html:is([data-platform=windows],[data-platform=linux])[data-theme=dark]:is([data
     content:''; position:absolute; inset:0; z-index:-1; pointer-events:none; border-radius:inherit;
     background:var(--win-selected); box-shadow:none;
   }
+  html[data-platform=windows] aside nav button.active { --win-selected:var(--accent); color:var(--accent-ink); }
   html:is([data-platform=windows],[data-platform=linux]) :is(.heading-refresh,.estimate-entry,#token-summary,#sidebar-toggle,.panel-actions > button,#panel-refresh,.window-controls button) { background-image:none; }
   /* Keep the shared finish at low specificity: IDs in :is() otherwise give
      every menu an ID-level rule that defeats the opaque menu policy below. */
@@ -110,11 +112,11 @@ html:is([data-platform=windows],[data-platform=linux])[data-theme=dark]:is([data
 }
 /* Category tint changes hue without increasing the card's alpha. */
 @media not (forced-colors:active) {
-  html:is([data-platform=windows],[data-platform=linux]) :is(.quota-card,.quota-placeholder,.resource-block,.server-gpu,.server-filesystems,.server-network-rates) {
+  html:is([data-platform=windows],[data-platform=linux]) :is(.overview-usage,.quota-card,.quota-placeholder,.resource-block,.server-gpu,.server-filesystems,.server-network-rates) {
     background:color-mix(in srgb,var(--category) 8%,var(--card-fill));
     box-shadow:none;
   }
-  html:is([data-platform=windows],[data-platform=linux]):is([data-material=mica],[data-material=acrylic],[data-material=blur]) :is(.quota-card,.quota-placeholder,.resource-block,.server-gpu,.server-filesystems,.server-network-rates) {
+  html:is([data-platform=windows],[data-platform=linux]):is([data-material=mica],[data-material=acrylic],[data-material=blur]) :is(.overview-usage,.quota-card,.quota-placeholder,.resource-block,.server-gpu,.server-filesystems,.server-network-rates) {
     background:rgb(from color-mix(in srgb,var(--category) 8%,var(--window-base)) r g b / .35);
   }
   /* Resource groups already sit inside a card; add tint, not a second pane. */
@@ -124,7 +126,7 @@ html:is([data-platform=windows],[data-platform=linux])[data-theme=dark]:is([data
   html:is([data-platform=windows],[data-platform=linux]) button:enabled:hover,html:is([data-platform=windows],[data-platform=linux]) button:enabled:active { transform:none; }
 }
 @media (prefers-reduced-transparency:reduce) {
-  html:is([data-platform=windows],[data-platform=linux]):is([data-material=mica],[data-material=acrylic],[data-material=blur]) :is(.quota-card,.quota-placeholder,.resource-block,.server-gpu,.server-filesystems,.server-network-rates) { background:var(--solid); }
+  html:is([data-platform=windows],[data-platform=linux]):is([data-material=mica],[data-material=acrylic],[data-material=blur]) :is(.overview-usage,.quota-card,.quota-placeholder,.resource-block,.server-gpu,.server-filesystems,.server-network-rates) { background:var(--solid); }
   html:is([data-platform=windows],[data-platform=linux]) :is(dialog,.multi-panel,.win-select-menu,.panel-menu,.panel-more-menu,.refresh-menu,.machine-menu-body,#token-popover,#refresh-status-popover,#quota-failures-popover,.hint) { backdrop-filter:none; -webkit-backdrop-filter:none; }
 }
 }

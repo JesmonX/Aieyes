@@ -1,13 +1,13 @@
 /* Offline Feishu settings QA against the real Web UI and an isolated IPC fixture. */
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), http = require('node:http');
-const {chromium} = require('../apps/desktop/node_modules/playwright');
+const {chromium,webkit} = require('../apps/desktop/node_modules/playwright');
 const {fixture} = require('./workspace-ui-fixture.cjs');
 const {serveWebRoot} = require('./ui-test-helpers.cjs');
 
 function channels(language) {
   const f = window.channelFixture = {
-    calls: [], failSave: false,
+    calls: [], failSave: false, intervals: new Map(),
     status: {enabled:false,appId:'',hasSecret:false,revision:0,paired:false,allowTerminal:false,connection:{state:'disabled'},pending:0,undelivered:0},
     commands: [
       {id:'c-blocked',sessionId:'one',body:'<img src=x onerror=alert(1)>\nKeep original input 用户',status:'blocked',reason:'原终端状态已改变'},
@@ -16,6 +16,10 @@ function channels(language) {
     ],
     sessions: [{id:'one',key:'s-one',title:'s-one · Codex · 用户项目',phase:'needsInput',control:'原生会话接口'}],
   };
+  // Exercise the actual polling callbacks; the shared fixture disables real intervals.
+  let nextInterval = 1;
+  window.setInterval = (callback, delay) => {const id = nextInterval++;f.intervals.set(id, {callback, delay});return id;};
+  window.clearInterval = id => f.intervals.delete(id);
   navigationFixture.settings.appearance.language = language;
   localStorage.setItem('aieyes.language', language);
   localStorage.setItem('aieyes.appearance', JSON.stringify(navigationFixture.settings.appearance));
@@ -34,11 +38,22 @@ function channels(language) {
     if (method === 'channels.pair') return {code:'aieyes-fixture',message:'/pair aieyes-fixture',expiresAt:Date.now()/1000+600};
     if (method === 'channels.unpair') {f.status.paired=false;f.status.revision++;return structuredClone(f.status);}
     if (method === 'channels.retry' || method === 'channels.cancel') {
+      if (f.holdCommand) {f.holdCommand=false;await new Promise(resolve=>f.releaseCommand=resolve);}
       const row=f.commands.find(c=>c.id===params.id);
       row.status=method.endsWith('retry')?'queued':'cancelled';return {saved:true};
     }
     throw Error('Unexpected fixture method '+method);
   };
+}
+
+async function pollChannels(page, expected = true) {
+  const calls = await page.evaluate(async () => {
+    const before = channelFixture.calls.filter(c=>c.method==='channels.status').length;
+    for (const {callback, delay} of [...channelFixture.intervals.values()]) if (delay === 5000) callback();
+    await new Promise(requestAnimationFrame);
+    return {before, after:channelFixture.calls.filter(c=>c.method==='channels.status').length};
+  });
+  assert.equal(calls.after, calls.before + Number(expected), 'The real channel poll runs only while its page is visible');
 }
 
 (async () => {
@@ -47,9 +62,11 @@ function channels(language) {
   const server = http.createServer(serveWebRoot(web,'index.html','application/octet-stream'));
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const browser = await chromium.launch();
+  let linuxBrowser;
   try {
-    for (const [platform,language] of [['windows','zh-CN'],['linux','en']]) {
-      const page = await browser.newPage({viewport:{width:1000,height:850},reducedMotion:'reduce'}),errors=[];
+    linuxBrowser = await webkit.launch();
+    for (const [engine,platform,language] of [[browser,'windows','zh-CN'],[linuxBrowser,'linux','en']]) {
+      const page = await engine.newPage({viewport:{width:1000,height:850},reducedMotion:'reduce'}),errors=[];
       page.on('pageerror',error=>errors.push(String(error)));
       await page.addInitScript(fixture,{platform});await page.addInitScript(channels,language);
       await page.goto(`http://127.0.0.1:${server.address().port}`);await page.evaluate(()=>AieyesApp.ready);
@@ -86,12 +103,63 @@ function channels(language) {
       await page.locator('[data-channel-copy]').waitFor();
       assert.match(await page.locator('[data-channel-pairing]').innerText(),/\/pair aieyes-fixture/);
       assert(!(await page.locator('#content').innerText()).includes('fixture-secret-only'));
+
+      await page.locator('[data-channel-configure]').focus();
+      await page.evaluate(()=>{channelFixture.status.connection.state='reconnecting';channelFixture.status.paired=true;});
+      await pollChannels(page);
+      assert.match(await page.locator('[data-channel-status]').innerText(),language==='en'?/Reconnecting/:/正在重连/);
+      assert.match(await page.locator('[data-channel-status]').innerText(),language==='en'?/Paired/:/已配对/);
+      assert.equal(await page.locator('[data-channel-pairing]').innerText(),'');
+      assert(await page.locator('[data-channel-pair]').isDisabled());
+      assert(await page.locator('[data-channel-configure]').evaluate(el=>el===document.activeElement),'Live status updates preserve the focused action');
+      await page.locator('[data-channel-unpair]').focus();
+      await page.evaluate(()=>{channelFixture.status.connection.state='connected';channelFixture.status.paired=false;});
+      await pollChannels(page);
+      assert.equal(await page.locator('[data-channel-unpair]').count(),0,'Obsolete actions disappear while focused');
+      assert(await page.locator('#channel-settings').evaluate(el=>el===document.activeElement),'A removed action leaves keyboard focus in its section');
+      await page.locator('[data-channel-pair]').click();
+      await page.locator('[data-channel-copy]').focus();
+      await page.evaluate(()=>channelFixture.status.paired=true);
+      await pollChannels(page);
+      assert.equal(await page.locator('[data-channel-copy]').count(),0,'Pairing completion clears a focused pairing code');
+      assert(await page.locator('#channel-settings').evaluate(el=>el===document.activeElement));
+
+      // Focus follows the command ID and action, even when the list is reordered.
+      await page.evaluate(()=>{
+        channelFixture.commands=[...['first','second'].map(id=>({id,body:id,status:'blocked',reason:'before'})),...channelFixture.commands];
+      });
+      await pollChannels(page);
+      await page.locator('[data-channel-command=second] [data-channel-cancel]').focus();
+      await page.evaluate(()=>{
+        channelFixture.commands.reverse();channelFixture.commands.find(c=>c.id==='second').reason='after';
+      });
+      await pollChannels(page);
+      assert.match(await page.locator('[data-channel-command=second]').innerText(),/after/);
+      assert(await page.locator('[data-channel-command=second] [data-channel-cancel]').evaluate(el=>el===document.activeElement));
+      await page.evaluate(()=>channelFixture.commands.find(c=>c.id==='second').status='submitted');
+      await pollChannels(page);
+      assert.equal(await page.locator('[data-channel-command=second] button').count(),0);
+      assert(await page.locator('[data-channel-command=second]').evaluate(el=>el===document.activeElement));
+      await pollChannels(page);
+      assert(await page.locator('[data-channel-command=second]').evaluate(el=>el===document.activeElement),'Later polls retain focus in the completed command');
+
+      await page.evaluate(()=>channelFixture.holdCommand=true);
+      await page.locator('[data-channel-command=first] [data-channel-retry]').click();
+      await page.waitForFunction(()=>channelFixture.releaseCommand);
+      await page.evaluate(()=>channelFixture.commands.find(c=>c.id==='first').reason='while sending');
+      await pollChannels(page);
+      assert(await page.locator('[data-channel-command=first] [data-channel-retry]').isDisabled(),'Polling must not re-enable an in-flight action');
+      await page.evaluate(()=>channelFixture.releaseCommand());
+      await page.waitForFunction(()=>!document.querySelector('[data-channel-command=first] [data-channel-retry]'));
+
       await page.locator('[data-channel-configure]').click();
       await page.locator('#editor[open]').waitFor();
       assert.equal(await page.locator('[name=channelAppSecret]').inputValue(),'');
       await page.locator('[name=channelAppId]').fill('cli_unsaved');
-      await page.waitForTimeout(5200);
+      await page.evaluate(()=>channelFixture.status.connection.state='reconnecting');
+      await pollChannels(page);
       assert.equal(await page.locator('[name=channelAppId]').inputValue(),'cli_unsaved','Background refresh preserves the editor draft');
+      assert(await page.locator('[name=channelAppId]').evaluate(el=>el===document.activeElement),'Background updates do not steal editor focus');
       await page.screenshot({path:path.join(output,`editor-${platform}-${language}.png`)});
       // The shared editor owns dirty-draft confirmation; close using its explicit cancel action.
       await page.locator('[name=channelAppId]').fill('cli_fixture');
@@ -103,13 +171,13 @@ function channels(language) {
         const copy=await page.locator('#channel-settings').innerText();assert.match(copy,/Feishu session control/);assert(!/[\u3400-\u9fff]/.test(copy));
       }
       await page.evaluate(()=>AieyesApp.openSettings({category:'general',section:'appearance'}));
-      await page.waitForTimeout(5300);
+      await pollChannels(page, false);
       const calls=await page.evaluate(()=>channelFixture.calls.length);
-      await page.waitForTimeout(300);
+      await pollChannels(page, false);
       assert.equal(await page.evaluate(()=>channelFixture.calls.length),calls,'Leaving the page stops channel polling');
       assert.deepEqual(errors,[]);
       await page.close();
     }
-    console.log('Chat channel UI: Windows/Chinese and Linux/English configuration, pairing, drafts, status, literal text, command controls, and polling passed.');
-  } finally {await browser.close();await new Promise(resolve=>server.close(resolve));}
+    console.log('Chat channel UI: configuration, pairing, live status with retained focus, reordered/removed actions, pending requests, editor drafts, literal text and real polling callbacks passed in Chromium/Chinese and WebKit/English.');
+  } finally {await browser.close();await linuxBrowser?.close();await new Promise(resolve=>server.close(resolve));}
 })().catch(error=>{console.error(error);process.exitCode=1;});

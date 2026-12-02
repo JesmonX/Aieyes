@@ -24,7 +24,7 @@
     entry("显示方式", 'general', 'desktop', ["pet", "tray", `桌面宠物`, `托盘`]),
     entry("桌宠缩放", 'general', 'desktop', ["pet", "scale", `大小`]),
     entry("显示活跃会话数", 'general', 'desktop', ["pet", "count", `会话数`]),
-    entry("托盘图标显示额度圆环", 'general', 'desktop', ["tray", "ring", "quota", `托盘`]),
+    entry("托盘图标显示额度圆环", 'general', 'appearance', ["tray", "ring", "quota", `托盘`]),
     entry("登录时启动 Aieyes", 'general', 'system', ["login", "startup", "autostart", `开机`]),
     entry("应用链接", 'general', 'system', ["aieyes://", "link", "url", `命令`]),
     entry("网络代理", 'general', 'network', ["proxy", "http", "socks"]),

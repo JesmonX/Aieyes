@@ -9,6 +9,13 @@
       if (a.nodeType !== b.nodeType || a.nodeName !== b.nodeName) {a.replaceWith(b.cloneNode(true));return;}
       if (a.nodeType === Node.TEXT_NODE) {if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue;return;}
       if (a.nodeType !== Node.ELEMENT_NODE) return;
+      // The grid observer owns these attributes; a sample update may change text only and
+      // therefore will not trigger its child-list or resize observers to restore them.
+      if (a.matches('.balanced-grid') && b.matches('.balanced-grid')) {
+        const columns = a.style.getPropertyValue('--balanced-columns');
+        if (columns) b.style.setProperty('--balanced-columns', columns);
+        if (a.hasAttribute('data-single-last')) b.dataset.singleLast = a.dataset.singleLast;
+      }
       for (const attr of [...a.attributes]) if (!b.hasAttribute(attr.name)) a.removeAttribute(attr.name);
       for (const attr of b.attributes) if (a.getAttribute(attr.name) !== attr.value) a.setAttribute(attr.name, attr.value);
       children(a, b);
@@ -73,7 +80,7 @@
     const content = document.querySelector('#content');if (!content) return;
     if (!root?.isConnected) {clear();root = document.createElement('div');root.className = 'server-list';content.replaceChildren(root);// Count and filter on the left, actions on the right; the panel keeps adding in its "more" menu and
       // refreshing in its header, so its toolbar only filters.
-      const head = document.createElement('div');head.className = 'section-head server-toolbar';head.innerHTML = `<div class="server-toolbar-start"><span class="muted" data-server-count></span></div>${PANEL ? '' : `<div class="server-toolbar-end"><button type="button" id="add-server" class="tinted">${AieyesI18n.t("添加 SSH 主机")}</button><button id="sample" title="${AieyesI18n.t("刷新当前筛选中已启用的主机")}" aria-label="${AieyesI18n.t("刷新当前筛选中已启用的主机")}">${AieyesI18n.t("刷新")}</button></div>`}`;content.prepend(head);const tabs = document.createElement('div');tabs.className = 'agent-selector server-selector';tabs.setAttribute('role', 'group');tabs.setAttribute('aria-label', AieyesI18n.t("选择服务器"));tabs.dataset.serverSelector = '';content.prepend(tabs);tabs.setAttribute('aria-label', AieyesI18n.t("服务器筛选"));tabs.onclick = (event) => {const button = event.target.closest('[data-server-view]');if (button) setView(button.dataset.serverView);};if (!PANEL) {head.querySelector('#add-server').onclick = () => openSettings({ category: 'hosts', section: 'add-host' });head.querySelector('#sample').onclick = () => userRefresh('hosts');}}
+      const head = document.createElement('div');head.className = 'section-head server-toolbar';head.innerHTML = `<div class="server-toolbar-start"><span class="muted" data-server-count></span></div>${PANEL ? '' : `<div class="server-toolbar-end"><button type="button" id="add-server" class="tinted">${AieyesI18n.t("添加 SSH 主机")}</button><button id="sample" title="${AieyesI18n.t("刷新当前筛选中已启用的主机")}" aria-label="${AieyesI18n.t("刷新当前筛选中已启用的主机")}">${AieyesI18n.t("刷新当前主机")}</button></div>`}`;content.prepend(head);const tabs = document.createElement('div');tabs.className = 'agent-selector server-selector';tabs.setAttribute('role', 'group');tabs.setAttribute('aria-label', AieyesI18n.t("选择服务器"));tabs.dataset.serverSelector = '';content.prepend(tabs);tabs.setAttribute('aria-label', AieyesI18n.t("服务器筛选"));tabs.onclick = (event) => {const button = event.target.closest('[data-server-view]');if (button) setView(button.dataset.serverView);};if (!PANEL) {head.querySelector('#add-server').onclick = () => openSettings({ category: 'hosts', section: 'add-host' });head.querySelector('#sample').onclick = () => userRefresh('hosts');}}
     const snapshot = serverViewSnapshot(), { hosts, samples, view, issues, paused, selected } = snapshot;
     for (const key of expansion.keys()) if (!hosts.some((h) => key === 'host:' + h.id || key.startsWith('group:' + h.id + ':'))) expansion.delete(key);
     if (state.settings && view !== state.serverView) setView(view, false);

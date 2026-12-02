@@ -130,4 +130,123 @@ mod unix {
             "a transcript first flushed at exit retains its observed launch mode"
         );
     }
+
+    #[test]
+    fn codex_exec_history_resumed_in_the_tui_is_visible_without_showing_other_exec_runs() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let data = root.join("data");
+        let logs = data.join("sessions");
+        let workspace = root.join("project");
+        fs::create_dir_all(&logs).unwrap();
+        fs::create_dir(&workspace).unwrap();
+        let cli = root.join("codex");
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_aieyes-core"), &cli).unwrap();
+        let resumed_id = "01234567-89ab-4cde-8f01-23456789abcd";
+        let background_id = "01234567-89ab-4cde-8f01-23456789abce";
+        let internal_id = "01234567-89ab-4cde-8f01-23456789abcf";
+        let stamp = chrono::Utc::now().to_rfc3339();
+        for id in [resumed_id, background_id, internal_id] {
+            let header = json!({"type":"session_meta","payload":{"id":id,"cwd":workspace,
+                "timestamp":"2024-01-01T00:00:00Z","source":"exec","originator":"codex_exec"}});
+            let started = json!({"type":"event_msg","timestamp":stamp,"payload":{"type":"task_started","turn_id":id}});
+            fs::write(
+                logs.join(format!("{id}.jsonl")),
+                format!("{header}\n{started}\n"),
+            )
+            .unwrap();
+        }
+        let settings = Settings {
+            sources: vec![Source {
+                id: "codex".into(),
+                provider: "codex".into(),
+                path: data.to_string_lossy().into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut monitor = SessionMonitor::default();
+        assert!(
+            monitor
+                .read(&settings, SystemTime::now())
+                .sessions
+                .is_empty()
+        );
+        let launch = |id: &str, headless: bool, internal: bool| {
+            let mut command = Command::new(&cli);
+            command
+                .current_dir(&workspace)
+                .env("CODEX_HOME", &data)
+                .env("AIEYES_DATA_DIR", root.join(format!("parked-{id}")))
+                .env("AIEYES_AUTO_SCAN", "off")
+                .env_remove("AIEYES_INTERNAL")
+                .args([
+                    "--profile",
+                    "fixture",
+                    "--disable",
+                    "fixture-feature",
+                    "-c",
+                    "model=\"PRIVATE_ARGV_CONTENT\"",
+                ]);
+            if headless {
+                command.arg("exec");
+            }
+            command.args(["resume", id]);
+            if internal {
+                command.env("AIEYES_INTERNAL", "1");
+            }
+            Agent(
+                command
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            )
+        };
+        let resumed = launch(resumed_id, false, false);
+        let _background = launch(background_id, true, false);
+        let _internal = launch(internal_id, false, true);
+        // A resumed turn appends to the existing transcript without rewriting its source.
+        use std::io::Write;
+        writeln!(
+            fs::OpenOptions::new()
+                .append(true)
+                .open(logs.join(format!("{resumed_id}.jsonl")))
+                .unwrap(),
+            "{}",
+            json!({"type":"response_item","timestamp":stamp,"payload":{"type":"reasoning"}})
+        )
+        .unwrap();
+        // A cold monitor must recover the resumed thread from its unchanged creation header.
+        let mut monitor = SessionMonitor::default();
+        for _ in 0..2 {
+            let snapshot = monitor.read(&settings, SystemTime::now());
+            assert_eq!(
+                snapshot.sessions.len(),
+                1,
+                "Only the exact interactive resume is visible"
+            );
+            assert_eq!(snapshot.sessions[0].native_session, resumed_id);
+            assert_eq!(snapshot.sessions[0].pid, Some(resumed.0.id()));
+            assert_eq!(
+                snapshot.sessions[0].phase,
+                aieyes_core::sessions::Phase::Thinking
+            );
+            assert!(
+                !serde_json::to_string(&snapshot)
+                    .unwrap()
+                    .contains("PRIVATE_")
+            );
+        }
+        drop(resumed);
+        writeln!(fs::OpenOptions::new().append(true).open(logs.join(format!("{resumed_id}.jsonl"))).unwrap(),
+            "{}", json!({"type":"event_msg","timestamp":stamp,"payload":{"type":"task_complete","turn_id":resumed_id}})).unwrap();
+        let snapshot = monitor.read(&settings, SystemTime::now());
+        assert_eq!(snapshot.sessions.len(), 1);
+        assert_eq!(
+            snapshot.sessions[0].phase,
+            aieyes_core::sessions::Phase::Complete
+        );
+    }
 }

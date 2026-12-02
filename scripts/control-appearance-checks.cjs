@@ -49,18 +49,21 @@ module.exports=async function verifyControls({browser,url,data,installFixture,ou
             const control=select.closest('.win-select')??select;
             return {name:select.name||select.id,rect:control.getBoundingClientRect().toJSON(),row:select.closest('.form-row').getBoundingClientRect().toJSON()};
           }));
-          assert.deepEqual(appearance.map(choice=>choice.name),['appearanceLanguage','appearanceTheme','appearanceAccent',...(platform==='windows'?['material-main','material-floating']:[]),'quota-style-panel','quota-style-detail','appearanceChartPalette','appearanceChartContrast']);
+          assert.deepEqual(appearance.map(choice=>choice.name),['appearanceLanguage','appearanceTheme','appearanceAccent',...(platform==='windows'?['material-main','material-floating']:[]),'quota-style-panel','quota-style-detail','appearanceChartPalette','appearanceChartContrast','menuQuotaRingFirst','menuQuotaRingSecond']);
           for(const {rect,row} of appearance) {
             assert(rect.width>=Math.min(160,row.right-rect.x)&&rect.right<=row.right,'appearance choices have a readable width and fit their form');
             assert.equal(rect.x,appearance[0].rect.x,'selected text starts in the same column');
             assert.equal(rect.height,design['control-md'],'form fields use the control-md size (§5.1)');
           }
-          const surfaces=await page.evaluate(()=>({card:getComputedStyle(document.querySelector('#general-form')).backgroundColor,
+          const surfaces=await page.evaluate(()=>({cards:[...document.querySelectorAll('#general-form > .settings-appearance-group')].map(el=>getComputedStyle(el).backgroundColor),
             panel:getComputedStyle(document.documentElement).getPropertyValue('--panel').trim(),
             sidebar:getComputedStyle(document.querySelector('aside > nav')).backgroundColor}));
           assert.equal(alpha(surfaces.sidebar),0,'settings navigation shares the window backdrop');
-          assert.equal(alpha(surfaces.card)<1,material!=='opaque','settings cards follow the material of their own window');
-          if(material!=='opaque')assert.deepEqual(surfaces.card.match(/[\d.]+/g).map(Number),surfaces.panel.match(/[\d.]+/g).map(Number),'settings and floating cards share a surface');
+          assert.equal(surfaces.cards.length,4,'appearance settings have four separate groups');
+          for(const card of surfaces.cards) {
+            assert.equal(alpha(card)<1,material!=='opaque','settings cards follow the material of their own window');
+            if(material!=='opaque')assert.deepEqual(card.match(/[\d.]+/g).map(Number),surfaces.panel.match(/[\d.]+/g).map(Number),'settings and floating cards share a surface');
+          }
           // Inspect painted control colors, including modern color()/relative RGB.
           // Alpha < 1 alone allowed the previous .94/.97 overlays to pass.
           const finishes=await page.evaluate(()=>{
@@ -112,6 +115,15 @@ module.exports=async function verifyControls({browser,url,data,installFixture,ou
             await page.evaluate(()=>{state.page='settings';state.settingsTab='general';state.generalTab='appearance';render();});
           }
           if(material!=='opaque')continue;
+          await page.setViewportSize({width:1800,height:840});
+          const wide=await page.evaluate(()=>({
+            parent:document.querySelector('#settings-panel').getBoundingClientRect().toJSON(),
+            cards:[...document.querySelectorAll('.settings-appearance-group')].map(el=>el.getBoundingClientRect().toJSON())
+          }));
+          for(const card of wide.cards) {
+            assert(Math.abs(card.x-wide.parent.x)<1&&Math.abs(card.right-wide.parent.right)<1,'appearance groups follow the content width as the window grows');
+          }
+          await capture(`appearance-${theme}-wide`);
           await page.setViewportSize({width:640,height:440});
           const minimum=await page.locator('[data-general-section=appearance] .form-row').evaluateAll(rows=>rows.map(row=>({
             row:row.getBoundingClientRect().toJSON(),label:row.querySelector('label').getBoundingClientRect().toJSON(),select:(row.querySelector('.win-select')??row.querySelector('select')).getBoundingClientRect().toJSON()})));
@@ -201,7 +213,7 @@ module.exports=async function verifyControls({browser,url,data,installFixture,ou
       }
       await page.evaluate(()=>{state.settingsTab='general';state.generalTab='appearance';renderSettings(false);__setDesktopMaterials('acrylic','opaque');});
       await session.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-transparency',value:'reduce'}]});
-      assert.equal(alpha(await page.locator('#general-form').evaluate(el=>getComputedStyle(el).backgroundColor)),1,'reduced transparency makes settings cards opaque');
+      for(const fill of await page.locator('#general-form > .settings-appearance-group').evaluateAll(elements=>elements.map(el=>getComputedStyle(el).backgroundColor)))assert.equal(alpha(fill),1,'reduced transparency makes settings cards opaque');
       if(platform==='windows') {
         await page.locator('[data-general-section=appearance] .win-select-trigger').first().click();
         const reduced=await page.locator('.win-select-menu:popover-open').evaluate(el=>({fill:getComputedStyle(el).backgroundColor,blur:getComputedStyle(el).backdropFilter}));

@@ -4671,5 +4671,19 @@ globalThis.AieyesMessages = {
   "手动采样": "Manual sampling",
   "7d 容量推算": "7d capacity projection",
   "{0} 个样本": "{0} samples",
-  "缺少账户标识": "Account identifier is required"
+  "缺少账户标识": "Account identifier is required",
+  "小卡": "Mini cards",
+  "小卡样式": "Mini card style",
+  "总额": "Total",
+  "充值": "Paid",
+  "必填": "Required",
+  "SSH 别名或地址（必填）": "SSH alias or address (required)",
+  "状态详情": "Status details",
+  "已同步": "Synced",
+  "延迟": "Delayed",
+  "向左查看更多": "See more to the left",
+  "向右查看更多": "See more to the right",
+  "刷新当前主机": "Refresh filtered hosts",
+  "其他模型（{0}）": "Other models ({0})",
+  "网络：{0}": "Network: {0}"
 };

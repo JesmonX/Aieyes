@@ -154,7 +154,53 @@ pub(crate) fn meter_amount(unit: &str, value: f64) -> String {
     }
 }
 
+pub(crate) fn visible_meters(
+    quota: &QuotaSnapshot,
+) -> impl Iterator<Item = &crate::models::QuotaMeter> {
+    let qoder = crate::qoder_family::is_qoder(&quota.provider);
+    quota.meters.iter().filter(move |m| {
+        !qoder || !(m.total == Some(0.0) && m.used == 0.0 && m.remaining == Some(0.0))
+    })
+}
+
 pub fn ring(quota: &QuotaSnapshot) -> Ring {
+    let qoder = crate::qoder_family::is_qoder(&quota.provider);
+    let meters: Vec<_> = visible_meters(quota).collect();
+    if qoder {
+        let order = ["addOnQuota", "userQuota", "orgResourcePackage"];
+        let mut buckets: Vec<_> = meters
+            .iter()
+            .filter(|m| {
+                m.used_known != Some(false)
+                    && m.total.is_some_and(|t| t > 0.0)
+                    && m.used.is_finite()
+            })
+            .collect();
+        buckets.sort_by_key(|m| {
+            order
+                .iter()
+                .position(|id| *id == m.id)
+                .unwrap_or(order.len())
+        });
+        let credit_arc = |meter: &crate::models::QuotaMeter| Arc {
+            remaining: 100.0 - (meter.used / meter.total.unwrap_or(1.0)).clamp(0.0, 1.0) * 100.0,
+            resets_at: None,
+            window_minutes: None,
+            unused: false,
+        };
+        if let Some(top) = buckets.first() {
+            return if let Some(bottom) = buckets.get(1) {
+                Ring::Duo {
+                    top: credit_arc(top),
+                    bottom: credit_arc(bottom),
+                }
+            } else {
+                Ring::Single {
+                    top: credit_arc(top),
+                }
+            };
+        }
+    }
     let windows = ring_windows(quota);
     match pick(&windows) {
         (Some(top), Some(bottom)) => {
@@ -166,7 +212,7 @@ pub fn ring(quota: &QuotaSnapshot) -> Ring {
         (Some(top), None) => return Ring::Single { top: arc(top) },
         _ => {}
     }
-    if let Some(meter) = quota.meters.iter().find(|m| {
+    if let Some(meter) = meters.iter().find(|m| {
         m.used_known != Some(false) && m.total.is_some_and(|t| t > 0.0) && m.used.is_finite()
     }) {
         let fraction = (meter.used / meter.total.unwrap_or(1.0)).clamp(0.0, 1.0);
@@ -192,7 +238,7 @@ pub fn ring(quota: &QuotaSnapshot) -> Ring {
             low,
         };
     }
-    if let Some(meter) = quota.meters.iter().find(|m| m.remaining.is_some()) {
+    if let Some(meter) = meters.iter().find(|m| m.remaining.is_some()) {
         return Ring::Coin {
             amount: meter_amount(&meter.unit, meter.remaining.unwrap_or_default()),
             low,
@@ -420,6 +466,54 @@ mod tests {
         };
         assert!(matches!(ring(&meter), Ring::Single { top } if top.remaining == 75.0));
         assert_eq!(ring(&QuotaSnapshot::default()), Ring::Empty);
+    }
+
+    #[test]
+    fn qoder_credit_rings_do_not_require_a_subscription() {
+        for provider in ["qoder", "qoder-cn"] {
+            let mut quota = QuotaSnapshot {
+                provider: provider.into(),
+                plan: Some("personal_standard".into()),
+                meters: vec![
+                    QuotaMeter {
+                        id: "userQuota".into(),
+                        total: Some(0.0),
+                        remaining: Some(0.0),
+                        ..Default::default()
+                    },
+                    QuotaMeter {
+                        id: "addOnQuota".into(),
+                        total: Some(2100.0),
+                        remaining: Some(2100.0),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            };
+            assert!(matches!(ring(&quota), Ring::Single { top } if top.remaining == 100.0));
+            quota.meters[0].total = Some(2000.0);
+            quota.meters[0].used = 500.0;
+            quota.meters[0].remaining = Some(1500.0);
+            assert!(
+                matches!(ring(&quota), Ring::Duo { top, bottom } if top.remaining == 100.0 && bottom.remaining == 75.0)
+            );
+            quota.meters.remove(0);
+            assert!(matches!(ring(&quota), Ring::Single { top } if top.remaining == 100.0));
+            quota.meters[0].used = 2100.0;
+            quota.meters[0].remaining = Some(0.0);
+            assert!(matches!(ring(&quota), Ring::Single { top } if top.remaining == 0.0));
+            quota.meters[0].used = 0.0;
+            quota.meters[0].total = Some(0.0);
+            assert_eq!(ring(&quota), Ring::Empty);
+            quota.meters[0] = QuotaMeter {
+                id: "orgResourcePackage".into(),
+                used: 20.0,
+                total: Some(100.0),
+                remaining: Some(80.0),
+                ..Default::default()
+            };
+            assert!(matches!(ring(&quota), Ring::Single { top } if top.remaining == 80.0));
+        }
     }
 
     #[test]

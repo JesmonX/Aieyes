@@ -248,9 +248,7 @@ fn project_orbit_quota(quota: &QuotaSnapshot, now: i64) -> Option<PetOrbitQuota>
     let mut ring = quota_ring::ring(quota);
     let mut credits = Vec::new();
     if quota.windows.is_empty() {
-        let meters: Vec<_> = quota
-            .meters
-            .iter()
+        let meters: Vec<_> = quota_ring::visible_meters(quota)
             .filter_map(|m| {
                 if m.unit != "credits" {
                     return None;
@@ -266,7 +264,7 @@ fn project_orbit_quota(quota: &QuotaSnapshot, now: i64) -> Option<PetOrbitQuota>
         let mut displayed = Vec::new();
         if crate::qoder_family::is_qoder(&quota.provider) {
             displayed.extend(
-                ["addOnQuota", "userQuota"]
+                ["addOnQuota", "userQuota", "orgResourcePackage"]
                     .into_iter()
                     .filter_map(|id| meters.iter().copied().find(|(m, _)| m.id == id)),
             );
@@ -995,6 +993,18 @@ mod tests {
         assert_eq!(pet.credits[0].label, "Add-on");
         assert_eq!(pet.credits[1].label, "Plan");
         assert_eq!(pet.summary, "25/25 · 28.50/50");
+        quota.meters[0] = meter("userQuota", "Plan", 0.0, Some(0.0), Some(0.0));
+        let pet = project_orbit_quota(&quota, 0).unwrap();
+        assert!(matches!(pet.ring, Ring::Single { top } if top.remaining == 100.0));
+        assert_eq!(pet.credits.len(), 1);
+        assert_eq!(
+            pet.summary, "25/25",
+            "No 0/0 subscription in the pet's quota details"
+        );
+        quota.meters[1] = meter("addOnQuota", "Add-on", 25.0, Some(25.0), Some(0.0));
+        assert_eq!(project_orbit_quota(&quota, 0).unwrap().summary, "0/25");
+        quota.meters[1] = meter("addOnQuota", "Add-on", 0.0, Some(0.0), Some(0.0));
+        assert!(project_orbit_quota(&quota, 0).is_none());
 
         quota.provider = "kiro".into();
         quota.meters = vec![meter("plan", "Plan", 2.5, Some(50.0), None)];

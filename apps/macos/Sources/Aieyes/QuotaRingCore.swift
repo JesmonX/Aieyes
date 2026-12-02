@@ -10,14 +10,14 @@ enum QuotaCardStyle: String, CaseIterable, Identifiable {
         switch self {
         case .card: return L("卡片")
         case .dial: return L("表盘")
-        case .tile: return L("双列")
+        case .tile: return L("小卡")
         }
     }
     var help: String {
         switch self {
         case .card: return L("卡片样式")
         case .dial: return L("表盘样式")
-        case .tile: return L("双列样式")
+        case .tile: return L("小卡样式")
         }
     }
     var symbol: String {
@@ -76,9 +76,10 @@ struct QuotaRingItem: Identifiable, Equatable {
 
 /// Same rules as the core's `quota_ring.rs` and the Web UI's `quota-rings.js`.
 enum QuotaRingModel {
-    static func items(_ quota: Quota) -> [QuotaRingItem] {
-        if quota.provider == "kiro", !quota.visibleMeters.isEmpty {
-            return quota.visibleMeters.map { meter in
+    static func items(_ quota: Quota, accessory: Bool = false) -> [QuotaRingItem] {
+        let meters = quota.visibleMeters.filter(quota.isCreditMeter)
+        if !meters.isEmpty, quota.provider == "kiro" || !isQoderCredits(quota) && quota.windows.isEmpty && (quota.balances ?? []).isEmpty && quota.extraUsage == nil {
+            return meters.map { meter in
                 var bucket = quota
                 bucket.windows = []; bucket.meters = [meter]
                 let (kind, hidden) = ring([], quota: bucket)
@@ -86,7 +87,7 @@ enum QuotaRingModel {
             }
         }
         guard quota.groupsWindows, !quota.windows.isEmpty else {
-            let (kind, hidden) = ring(quota.windows, quota: quota)
+            let (kind, hidden) = ring(quota.windows, quota: quota, accessory: accessory)
             return [QuotaRingItem(quota: quota, group: nil, kind: kind, hidden: hidden)]
         }
         let groups = quota.windows.reduce(into: [String]()) { result, window in if !result.contains(window.groupLabel) { result.append(window.groupLabel) } }
@@ -109,7 +110,7 @@ enum QuotaRingModel {
         if let top = timed.first, let bottom = timed.first(where: { $0.windowMinutes != top.windowMinutes }) { return (top, bottom) }
         return (windows.first, nil)
     }
-    private static func currency(_ code: String) -> String {
+    static func currency(_ code: String) -> String {
         switch code.trimmingCharacters(in: .whitespaces).uppercased() {
         case "CNY", "RMB": return "¥"
         case "USD": return "$"
@@ -121,14 +122,13 @@ enum QuotaRingModel {
         let text = String(format: value.rounded() == value ? "%.0f" : "%.2f", value)
         return unit == "usd" ? "$" + text : unit == "cny" ? "¥" + text : text
     }
-    static func ring(_ windows: [QuotaWindow], quota: Quota) -> (QuotaRingKind, [QuotaWindow]) {
+    static func ring(_ windows: [QuotaWindow], quota: Quota, accessory: Bool = false) -> (QuotaRingKind, [QuotaWindow]) {
         if isQoderCredits(quota) {
-            guard let meter = quota.meters?.first(where: { $0.id == "userQuota" }), let fraction = meter.fraction else { return (.empty, []) }
-            let addon = quota.meters?.first { $0.id == "addOnQuota" }
-            // Keep addon above plan, including the empty track when no addon capacity exists.
-            let top = QuotaRingArc(remaining: 100 - (addon?.fraction ?? 1) * 100, resetsAt: nil, windowMinutes: nil, unused: false, name: addon?.label ?? "Addon credits")
-            let bottom = QuotaRingArc(remaining: 100 - fraction * 100, resetsAt: nil, windowMinutes: nil, unused: false, name: meter.label)
-            return (.duo(top: top, bottom: bottom), [])
+            let arcs = qoderCreditMeters(quota, accessory: accessory).compactMap { meter in
+                meter.fraction.map { QuotaRingArc(remaining: 100 - $0 * 100, resetsAt: nil, windowMinutes: nil, unused: false, name: meter.label) }
+            }
+            if arcs.count >= 2 { return (.duo(top: arcs[0], bottom: arcs[1]), []) }
+            if let arc = arcs.first { return (.single(arc), []) }
         }
         let (top, bottom) = pick(windows)
         let hidden = windows.filter { $0.id != top?.id && $0.id != bottom?.id }
@@ -183,11 +183,10 @@ enum QuotaRingModel {
                     meter.resetsAt.map { Format.resetCountdown($0, now: now) } ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
         }
         if isQoderCredits(item.quota) {
-            let rows = ["addOnQuota", "userQuota"].map { id in
-                let meter = item.quota.meters?.first { $0.id == id }
-                return (id == "userQuota" ? "Plan credits " : "Addon credits ") + qoderCreditNumber(meter?.remaining) + "/" + qoderCreditNumber(meter?.total)
+            let rows = qoderCreditMeters(item.quota).map { meter in
+                qoderCreditLabel(meter) + " " + compactCreditRatio(meter)
             }
-            return ([item.quota.name] + rows).joined(separator: " · ")
+            if !rows.isEmpty { return ([item.quota.name] + rows).joined(separator: " · ") }
         }
         var parts = [item.group.map { item.quota.name + " · " + $0 } ?? item.quota.name]
         func window(_ arc: QuotaRingArc) -> String {
@@ -214,7 +213,7 @@ struct MenuRingSnapshot: Equatable {
     static func make(settings: Settings, quotas: [Quota], now: Date = Date()) -> MenuRingSnapshot? {
         let preference = settings.menuQuotaRing ?? MenuQuotaRing()
         guard preference.enabled, let quota = quotas.first(where: { !(settings.hideFreeQuotaCards == true && $0.freePlan == true) }),
-              let item = QuotaRingModel.items(quota).first, item.kind != .empty else { return nil }
+              let item = QuotaRingModel.items(quota, accessory: true).first, item.kind != .empty else { return nil }
         return MenuRingSnapshot(provider: quota.provider, kind: item.kind, label: QuotaRingModel.label(item.kind, values: preference.values, now: now))
     }
 }
@@ -369,12 +368,29 @@ func compactQuotaGroup(_ name: String) -> String {
 }
 
 func isQoderCredits(_ quota: Quota) -> Bool { ["qoder", "qoder-cn"].contains(quota.provider) }
+func qoderCreditMeters(_ quota: Quota, accessory: Bool = false) -> [QuotaMeter] {
+    let meters = quota.visibleMeters
+    // Pet/menu ring keeps its existing top add-on, bottom plan arrangement.
+    guard accessory, let addon = meters.first(where: { $0.id == "addOnQuota" }) else { return meters }
+    return [addon] + meters.filter { $0.id != "addOnQuota" }
+}
+func qoderCreditLabel(_ meter: QuotaMeter) -> String {
+    switch meter.id {
+    case "userQuota": return L("套餐")
+    case "addOnQuota": return L("加购")
+    case "orgResourcePackage": return L("组织")
+    default: return L(meter.label)
+    }
+}
+func compactCreditRatio(_ meter: QuotaMeter) -> String {
+    qoderCreditNumber(meter.availableCredits) + (meter.total.map { "/" + qoderCreditNumber($0) } ?? "")
+}
 func qoderCreditNumber(_ value: Double?) -> String {
     guard let value, value.isFinite else { return "—" }
     return String(format: value.rounded() == value ? "%.0f" : "%.2f", value)
 }
 func qoderCreditSum(_ quota: Quota) -> String {
-    let plan = quota.meters?.first { $0.id == "userQuota" }?.remaining
-    let addon = quota.meters?.first { $0.id == "addOnQuota" }?.remaining
-    return qoderCreditNumber(plan) + (addon == 0 ? "" : "+" + qoderCreditNumber(addon))
+    let amounts = qoderCreditMeters(quota).compactMap(\.availableCredits).filter(\.isFinite)
+    guard !amounts.isEmpty else { return "—" }
+    return amounts.enumerated().filter { $0.offset == 0 || $0.element != 0 }.map { qoderCreditNumber($0.element) }.joined(separator: "+")
 }

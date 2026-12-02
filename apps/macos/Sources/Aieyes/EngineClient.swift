@@ -1547,7 +1547,10 @@ struct AccountFlowResult {
     var menuText: String {
         switch settings.menuMetric {
         case "tokens": return Format.compact(menuDashboard.summary.total)
-        case "quota": return menuDashboard.quotas.first { quota in !(settings.hideFreeQuotaCards == true && quota.freePlan == true) }?.windows.first.map { String(format: "%.0f%%", max(0, 100 - $0.usedPercent)) } ?? ""
+        case "quota":
+            guard let quota = menuDashboard.quotas.first(where: { !(settings.hideFreeQuotaCards == true && $0.freePlan == true) }),
+                  let item = QuotaRingModel.items(quota, accessory: true).first else { return "" }
+            return QuotaRingModel.label(item.kind, values: ["topRemaining"])
         case "cpu": return hosts.first?.sample?.cpu?.first(where: { $0.id == "cpu" })?.utilization.map { String(format: "%.0f%%", $0) } ?? ""
         default: return ""
         }

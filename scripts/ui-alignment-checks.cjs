@@ -4,6 +4,32 @@ const path=require('node:path');
 const design=require('../docs/ui-design-tokens.json').dimensions;
 const near=(actual,expected,label)=>assert(Math.abs(actual-expected)<1,`${label}: ${actual} vs ${expected}`);
 
+async function verifyTableOcclusion(page) {
+  const disclosure=page.locator('.heat-table').first(),viewport=disclosure.locator('.table-scroll');
+  const wasOpen=await disclosure.evaluate(el=>el.open);await disclosure.evaluate(el=>el.open=true);
+  await viewport.scrollIntoViewIfNeeded();await viewport.evaluate(el=>el.dataset.tableProbe='');
+  // Paint an unmistakable body color and remove the header's backing. Pixels must stay below
+  // the sticky header even when a platform cannot apply backdrop-filter inside a table.
+  const style=await page.addStyleTag({content:'[data-table-probe] thead {background:transparent!important;} [data-table-probe] tbody,[data-table-probe] tbody :is(th,td) {background:rgb(255,0,255)!important;}'});
+  try {
+    for(const top of [19,85,0]) {
+      await viewport.evaluate((el,top)=>el.scrollTop=top,top);
+      await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+      const geometry=await viewport.evaluate(el=>({header:el.querySelector('thead').getBoundingClientRect().bottom-el.getBoundingClientRect().top,dpr:devicePixelRatio}));
+      const pixels=await page.evaluate(async({png,geometry})=>{
+        const img=new Image();img.src='data:image/png;base64,'+png;await img.decode();
+        const canvas=document.createElement('canvas');canvas.width=img.width;canvas.height=img.height;
+        const ctx=canvas.getContext('2d');ctx.drawImage(img,0,0);const data=ctx.getImageData(0,0,img.width,img.height).data;
+        let header=0,body=0;const edge=Math.floor(geometry.header*geometry.dpr);
+        for(let y=2;y<img.height-2;y++)for(let x=2;x<img.width-2;x++){const i=(y*img.width+x)*4;if(data[i]>200&&data[i+1]<50&&data[i+2]>200){if(y<edge-1)header++;else if(y>edge+1)body++;}}
+        return {header,body};
+      },{png:(await viewport.screenshot({animations:'disabled'})).toString('base64'),geometry});
+      assert.equal(pixels.header,0,'scrolling body pixels never bleed through a translucent table header');
+      assert(pixels.body>1000,'visible table rows remain painted, including after scrolling back to the top');
+    }
+  } finally {await style.evaluate(el=>el.remove());await viewport.evaluate(el=>delete el.dataset.tableProbe);await disclosure.evaluate((el,open)=>el.open=open,wasOpen);}
+}
+
 async function verifyTrendLabels(page,platform,width) {
   // Observe actual glyph bounds so dense histories cannot clip or overlap date labels.
   const cases=await page.evaluate(()=>{
@@ -89,6 +115,7 @@ module.exports=async function verifyAlignment({browser,url,data,installFixture,o
       await capture('charts');
       await page.locator('.heatmap').scrollIntoViewIfNeeded();
       await capture('heatmap');
+      await verifyTableOcclusion(page);
       const rings=await page.evaluate(()=>{
         const previous=state.cost,probe=document.createElement('div');document.body.append(probe);
         const results=[];
@@ -113,6 +140,17 @@ module.exports=async function verifyAlignment({browser,url,data,installFixture,o
         const suffix=narrow?'-minimum':'';
         await page.evaluate(()=>{state.page='settings';state.settingsTab='hosts';render();editItem();});
         await checkDialog('#editor','dialog-host-width','host-editor'+suffix);
+        await page.evaluate(()=>{state.settingsTab='prices';state.prices=__fixture.prices;renderSettings(false);});
+        const pricing=await page.evaluate(()=>{
+          const units=document.querySelector('.price-units'),rect=el=>el.getBoundingClientRect().toJSON();
+          return {controls:[...document.querySelectorAll('.price-toolbar input,.price-toolbar button')].map(rect),units:rect(units),next:rect(units.nextElementSibling)};
+        });
+        for(const control of pricing.controls) {
+          near(control.height,design['control-md'],'price search and toolbar actions use one control size');
+          assert(control.x>=0&&control.right<=page.viewportSize().width,'price actions remain reachable in a narrow window');
+        }
+        assert(pricing.next.y-pricing.units.bottom>=design['space-control'],'price units and bulk actions have breathing room above the list');
+        await capture('prices'+suffix);
         await page.evaluate(()=>editPrice(__fixture.prices[0]));
         await checkDialog('#editor','dialog-price-width','price-editor'+suffix);
         await page.evaluate(()=>AieyesAgentSettings.advanced(state.settings.sources[0],'codex'));

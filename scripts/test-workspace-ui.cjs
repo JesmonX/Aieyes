@@ -79,7 +79,6 @@ async function checkScopedViews(page) {
     state.trendDayIndex = 0;
     render();
   });
-  if (!await page.locator('.model-legend').evaluate(el => el.open)) await page.locator('.model-legend > summary').click();
   await page.locator('[data-trend-model="A"]').click();
   const builds = await page.evaluate(() => window.prepareCalls);
   await page.evaluate(() => { trendGrowth = performance.now(); drawTrend(); });
@@ -215,14 +214,22 @@ async function checkScopedViews(page) {
     assert.deepEqual(await page.evaluate(()=>({live:document.querySelector('#trend-reading').getAttribute('aria-live'),role:document.querySelector('#trend').getAttribute('role'),
       details:document.querySelector('#trend').getAttribute('aria-details'),table:!!document.getElementById('daily-usage'),heatTitle:document.querySelector('[data-heat-day]')?.hasAttribute('title')??false,
       heatLive:document.querySelector('.heat-reading')?.getAttribute('aria-live')??null})),{live:null,role:'img',details:'daily-usage',table:true,heatTitle:false,heatLive:null});
-    // The model legend is shown by default. Disclosure choices (a collapsed legend, an opened year table)
-    // survive background renders and the Token/cost switch.
-    assert.equal(await page.locator('.model-legend').evaluate(el=>el.open),true,'Model legend is shown by default');
+    assert(await page.locator('.model-legend > .model-key button').count()>0,'Leading models are visible by default');
     assert.equal(await page.locator('.legend .model .color').count()>0,true,'Model ring rows carry colour swatches');
-    await page.locator('.model-legend > summary').click();
+    await page.evaluate(()=>{
+      const first=state.dashboard.dayModels[0];
+      state.dashboard.dayModels=[first,...Array.from({length:6},(_,i)=>({...first,model:'legend-'+i,usage:{...first.usage,total:(i+1)*9e5,cost:6-i}}))];
+      render();
+    });
+    const topModels=()=>page.locator('.model-legend > .model-key button').evaluateAll(es=>es.map(el=>el.dataset.trendModel));
+    assert.equal((await topModels())[0],'legend-5');
+    const more=page.locator('.model-legend > details');
+    assert.equal(await more.evaluate(el=>el.open),false);
+    await more.locator('summary').click();
     const yearTable=await page.locator('.heat-table').count();if(yearTable)await page.locator('.heat-table > summary').first().click();
-    await page.evaluate(()=>{render();state.cost=!state.cost;render();});
-    assert.equal(await page.locator('.model-legend').evaluate(el=>el.open),false,'Collapsed model legend stays collapsed');
+    await page.evaluate(()=>{render();state.cost=true;render();});
+    assert.equal((await topModels())[0],'legend-0');
+    assert.equal(await more.evaluate(el=>el.open),true,'The remaining legend stays open across renders and metric changes');
     if(yearTable)assert.equal(await page.locator('.heat-table').first().evaluate(el=>el.open),true,'Year table stays open');
     await page.evaluate(()=>{state.cost=!state.cost;render();});
     assert.match(await page.evaluate(()=>exactUsage({total:1234567,cost:1.234567,tokens:{}})),/1\.234567 USD/,'Exact details retain their precision');

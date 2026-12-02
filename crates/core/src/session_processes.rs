@@ -318,8 +318,8 @@ impl Snapshot {
                 .with_cwd(UpdateKind::Always)
                 .with_environ(UpdateKind::Always),
         );
-        // These native logs lack a workspace header. Query only their writers;
-        // Pi/Kimi and database sessions use the cheaper native metadata match.
+        // Codex's TUI picker can resume an old exec log without an argv session ID.
+        // DSH/Grok logs lack workspace headers. Other clients use metadata matching.
         let writers: Vec<_> = ids
             .iter()
             .filter(|id| {
@@ -331,7 +331,8 @@ impl Snapshot {
                         .collect();
                     ["deepseek-harness", "grok"].iter().any(|provider| {
                         providers.contains(provider) && session_events::is_program(provider, &argv)
-                    })
+                    }) || providers.contains("codex")
+                        && session_events::headless_argv("codex", &argv).is_some()
                 })
             })
             .map(|id| id.as_u32())
@@ -436,7 +437,7 @@ impl Snapshot {
                             ])
                             .or_else(|| {
                                 match a.positional.as_slice() {
-                                    ["resume", id, ..]
+                                    ["resume", id, ..] | ["exec" | "e", "resume", id, ..]
                                         if *provider == "codex"
                                             && crate::channels::codex::valid_id(id) =>
                                     {
@@ -573,6 +574,13 @@ impl Snapshot {
             let p = &self.processes[pi];
             let classification = if p.internal {
                 Some(session_events::INTERNAL)
+            } else if provider == "codex"
+                && strength < 2
+                && p.classification == Some(session_events::INTERACTIVE)
+            {
+                // A nearby TUI in the same workspace is not enough to turn an
+                // unrelated exec task into an interactive session.
+                None
             } else {
                 p.classification
             };
@@ -745,6 +753,38 @@ mod tests {
         wrong.2.process_start = 100;
         assert_eq!(
             snapshot.associate("pi", &[wrong.clone()])[&wrong.0].classification,
+            Some(session_events::INTERNAL)
+        );
+    }
+    #[test]
+    fn codex_interactive_override_requires_an_exact_session_not_just_its_workspace() {
+        let sessions = [session("a", "/project/a")];
+        let mut p = process(1, "/project/a", &["pi"]);
+        p.provider = "codex".into();
+        let mut snapshot = Snapshot {
+            processes: vec![p],
+            ..Default::default()
+        };
+        assert_eq!(
+            snapshot.associate("codex", &sessions)[&sessions[0].0].classification,
+            None
+        );
+        snapshot.processes[0].selected_session = Some("a".into());
+        assert_eq!(
+            snapshot.associate("codex", &sessions)[&sessions[0].0].classification,
+            Some(session_events::INTERACTIVE)
+        );
+        snapshot.processes[0].selected_session = None;
+        snapshot.processes[0]
+            .files
+            .insert(sessions[0].1.path.clone());
+        assert_eq!(
+            snapshot.associate("codex", &sessions)[&sessions[0].0].classification,
+            Some(session_events::INTERACTIVE)
+        );
+        snapshot.processes[0].internal = true;
+        assert_eq!(
+            snapshot.associate("codex", &sessions)[&sessions[0].0].classification,
             Some(session_events::INTERNAL)
         );
     }

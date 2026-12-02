@@ -65,6 +65,32 @@ class ProcessTests(unittest.TestCase):
         self.assertEqual(set(result),{path})
         self.assertEqual(result[path]['classification'],'headless')
 
+    def test_codex_resume_uses_exact_identity_and_does_not_promote_nearby_exec_tasks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=pathlib.Path(directory).resolve();logs=root/'sessions';logs.mkdir()
+            ids=['01234567-89ab-4cde-8f01-23456789abcd','01234567-89ab-4cde-8f01-23456789abce','01234567-89ab-4cde-8f01-23456789abcf']
+            stamp=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime());started=int(time.time())
+            for identity in ids:
+                header=dict(type='session_meta',payload=dict(id=identity,source='exec',originator='codex_exec',cwd=str(root),timestamp='2024-01-01T00:00:00Z'))
+                event=dict(type='event_msg',timestamp=stamp,payload=dict(type='task_started',turn_id=identity))
+                (logs/(identity+'.jsonl')).write_text(json.dumps(header)+'\n'+json.dumps(event)+'\n')
+            common=['codex','--profile','fixture','--disable','feature','-c','model="PRIVATE_ARGV"']
+            processes=[dict(provider='codex',pid=10+i,start=started,argv=common+(['exec'] if i==1 else [])+['resume',identity],
+                            workspace=str(root),root=str(root),internal=i==2,files=set()) for i,identity in enumerate(ids)]
+            result=m.collect(dict(provider='codex',id='codex',path=str(root)),{},processes=processes)
+            verdicts={pathlib.Path(row['key']).stem:next((e['classification'] for e in reversed(row['events']) if e.get('classification')),None) for row in result['files']}
+            self.assertEqual(verdicts,dict(zip(ids,['interactive','headless','internal'])))
+            self.assertNotIn('PRIVATE_',json.dumps(result))
+            # A TUI picker has no session argument, but its open transcript is exact evidence.
+            process=dict(processes[0],argv=['codex'],files={str(logs/(ids[0]+'.jsonl'))})
+            result=m.collect(dict(provider='codex',id='codex',path=str(root)),{},processes=[process])
+            promoted=[pathlib.Path(row['key']).stem for row in result['files'] if any(e.get('classification')=='interactive' for e in row['events'])]
+            self.assertEqual(promoted,[ids[0]])
+            path=str(logs/(ids[0]+'.jsonl'))
+            candidate=(path,dict(path=path,session=ids[0],workspace=str(root),created=started),{})
+            process['files']=set()
+            self.assertNotIn('classification',m.associate_native_processes('codex',[candidate],[process])[path])
+
     def test_first_hook_directory_is_discovered_without_waiting_for_reconciliation(self):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory).resolve(); (root/'projects').mkdir()

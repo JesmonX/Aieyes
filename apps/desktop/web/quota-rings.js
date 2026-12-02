@@ -63,23 +63,33 @@
   }
   const isQoderCredits = q => ['qoder','qoder-cn'].includes(q.provider);
   const creditNumber = n => Number.isFinite(n) ? (Number.isInteger(n) ? String(n) : n.toFixed(2)) : '—';
+  function visibleMeters(q) {
+    const meters = q.meters ?? [];
+    const visible = meters.filter(m => !(isCreditMeter(q, m) && m.total === 0 && m.used === 0 && !(m.remaining > 0) && !(m.overage > 0)));
+    if (!isQoderCredits(q)) return visible;
+    const order = ['userQuota','addOnQuota','orgResourcePackage'];
+    const rank = m => {const index = order.indexOf(m.id);return index < 0 ? order.length : index;};
+    return visible.sort((a,b) => rank(a) - rank(b));
+  }
+  const isCreditMeter = (q, m) => isQoderCredits(q) || m.unit === 'credits';
+  const meterLabel = m => ({userQuota:t("套餐"),addOnQuota:t("加购"),orgResourcePackage:t("组织")})[m.id] ?? t(m.label);
+  const creditRemaining = m => Number.isFinite(m.remaining) ? m.remaining : m.usedKnown !== false && Number.isFinite(m.total) && Number.isFinite(m.used) ? Math.max(0, m.total - m.used) : null;
+  const creditRatio = m => creditNumber(creditRemaining(m)) + (Number.isFinite(m.total) ? '/' + creditNumber(m.total) : '');
   function qoderCreditSum(q) {
-    const plan = (q.meters ?? []).find(m => m.id === 'userQuota'), addon = (q.meters ?? []).find(m => m.id === 'addOnQuota');
-    return creditNumber(plan?.remaining) + (addon?.remaining === 0 ? '' : '+' + creditNumber(addon?.remaining));
+    const amounts = visibleMeters(q).map(creditRemaining).filter(Number.isFinite);
+    return amounts.length ? amounts.filter((value,index) => index === 0 || value !== 0).map(creditNumber).join('+') : '—';
   }
   function ring(q, windows = windowSets(q)[0].windows) {
     if (isQoderCredits(q)) {
-      const meter = (q.meters ?? []).find(m => m.id === 'userQuota');
-      if (!meter || meter.usedKnown === false || !(meter.total > 0) || !Number.isFinite(meter.used)) return {kind:'empty'};
-      const addon = (q.meters ?? []).find(m => m.id === 'addOnQuota');
-      // Credit buckets have fixed halves: addon above plan, even when no addon capacity exists.
-      const creditArc = meter => ({remaining:meter?.usedKnown !== false && meter?.total > 0 && Number.isFinite(meter.used) ? 100 - Math.min(1,Math.max(0,meter.used/meter.total))*100 : 0, resetsAt:null,windowMinutes:null,unused:false,meter});
-      return {kind:'duo', top:creditArc(addon), bottom:creditArc(meter)};
+      const meters = visibleMeters(q).filter(m => m.usedKnown !== false && m.total > 0 && Number.isFinite(m.used));
+      const creditArc = meter => ({remaining:100 - Math.min(1,Math.max(0,meter.used/meter.total))*100,resetsAt:null,windowMinutes:null,unused:false,meter});
+      if (meters.length > 1) return {kind:'duo',top:creditArc(meters[0]),bottom:creditArc(meters[1])};
+      if (meters.length) return {kind:'single',top:creditArc(meters[0])};
     }
     const [top, bottom] = pick(windows);
     if (top && bottom) return { kind: 'duo', top: arc(top), bottom: arc(bottom) };
     if (top) return { kind: 'single', top: arc(top) };
-    const meters = q.meters ?? [];
+    const meters = visibleMeters(q);
     const meter = meters.find((m) => m.usedKnown !== false && m.total > 0 && Number.isFinite(m.used));
     if (meter) {
       const fraction = Math.min(1, Math.max(0, meter.used / meter.total));
@@ -133,11 +143,14 @@
   // ---- Tile models ----
   function models(q) {
     const key = q.provider + ':' + q.accountId,grouped = groupsWindows(q);
-    if (q.provider === 'kiro' && q.meters?.length) return q.meters.map((meter, index) => {
-      let value = ring({...q, windows: [], meters: [meter]});
-      if (value.kind === 'empty' && q.error) value = {kind:'error'};
-      return {id:key + '#meter:' + meter.id, index, key, q, meter, group:'', name:t(meter.label), ring:value, hidden:[]};
-    });
+    if (q.provider === 'kiro' || !isQoderCredits(q) && !q.windows?.length && !q.balances?.length && !q.extraUsage) {
+      const credits = visibleMeters(q).filter(m => isCreditMeter(q, m));
+      if (credits.length) return credits.map((meter, index) => {
+        let value = ring({...q, windows: [], meters: [meter]});
+        if (value.kind === 'empty' && q.error) value = {kind:'error'};
+        return {id:key + '#meter:' + meter.id, index, key, q, meter, group:'', name:t(meter.label), ring:value, hidden:[]};
+      });
+    }
     return windowSets(q).map((set, index) => {
       let value = ring(q, set.windows);
       if (value.kind === 'empty' && q.error) value = { kind: 'error' };
@@ -190,11 +203,11 @@
   }
   const separators = () => globalThis.AieyesI18n?.language === 'en' ? { comma: ', ', semi: '; ' } : { comma: '，', semi: '；' };
   function label(m, now) {
-    if (m.meter) return [m.q.name, t(m.meter.label), creditNumber(m.meter.remaining) + '/' + creditNumber(m.meter.total), m.meter.resetsAt > 0 ? globalThis.AieyesUI?.resetText(m.meter.resetsAt, now) : ''].filter(Boolean).join(separators().semi);
-    if (isQoderCredits(m.q)) return m.q.name + ': ' + ['addOnQuota','userQuota'].map(id => {
-      const meter = (m.q.meters ?? []).find(m => m.id === id);
-      return (id === 'userQuota' ? 'Plan credits ' : 'Addon credits ') + creditNumber(meter?.remaining) + '/' + creditNumber(meter?.total);
-    }).join('; ');
+    if (m.meter) return [m.q.name, t(m.meter.label), creditRatio(m.meter), m.meter.resetsAt > 0 ? globalThis.AieyesUI?.resetText(m.meter.resetsAt, now) : ''].filter(Boolean).join(separators().semi);
+    if (isQoderCredits(m.q)) {
+      const rows = visibleMeters(m.q).map(meter => meterLabel(meter) + ' ' + creditRatio(meter));
+      if (rows.length) return m.q.name + ': ' + rows.join('; ');
+    }
     const { comma, semi } = separators(),value = m.ring,name = m.group ? m.q.name + ' · ' + m.group : m.q.name;
     const half = (a) => [[slot(a, m.group), t("剩余 {0}", percent(a.remaining))].filter(Boolean).join(' '), resetFull(a, now)].filter(Boolean).join(comma);
     const parts = value.kind === 'duo' ? [half(value.top), half(value.bottom)] : value.kind === 'single' ? [half(value.top)] : value.kind === 'coin' ? [t("可用余额") + ' ' + value.amount, ...(value.split ? [t("赠送 {0}",value.split.granted),t("充值 {0}",value.split.paid)] : [])] : [];
@@ -252,10 +265,13 @@
     return `<span class="ring" data-kind="${value.kind}"${value.low ? ' data-low' : ''}${m.q.staleSince ? ' data-stale' : ''} style="--ring-size:${size}px">${ringSVG(value, size, width)}<span class="ring-center">${center}</span></span>`;
   }
   function dialCenter(m, now) {
-    if (m.meter) return `<span class="ring-value meter-credit-value"><span class="ring-swap-time">${esc(creditNumber(m.meter.remaining))}</span><span class="ring-swap-pct">${m.ring.top ? percent(m.ring.top.remaining) : '—'}</span></span>${m.meter.resetsAt > 0 ? `<span class="ring-value ring-sub">${timeHTML({resetsAt:m.meter.resetsAt}, now)}</span>` : ''}`;
-    if (isQoderCredits(m.q) && m.ring.kind === 'duo') {
-      const line = a => `<span class="ring-value qoder-credit-value"><span class="ring-swap-time">${esc(creditNumber(a.meter?.remaining))}</span><span class="ring-swap-pct">${percent(a.remaining)}</span></span>`;
-      return line(m.ring.top) + '<i class="ring-divider" aria-hidden="true"></i>' + line(m.ring.bottom);
+    const meters = m.meter ? [m.meter] : isQoderCredits(m.q) ? visibleMeters(m.q) : [];
+    if (meters.length) {
+      const ratios = meters.slice(0, 2).map(meter => {
+        const ratio = creditRatio(meter);
+        return `<span class="dial-credit-ratio" data-remaining="${esc(creditNumber(creditRemaining(meter)))}" title="${esc(meterLabel(meter) + ' ' + ratio)}"><span class="dial-credit-measure" data-value="${esc(ratio)}" aria-hidden="true"></span><span class="dial-credit-value">${esc(ratio)}</span></span>`;
+      }).join('');
+      return `<span class="dial-credit">${ratios}</span>${m.meter?.resetsAt > 0 ? `<span class="ring-value ring-sub">${timeHTML({resetsAt:m.meter.resetsAt}, now)}</span>` : ''}`;
     }
     const value = m.ring;
     if (value.kind === 'duo') {
@@ -274,21 +290,31 @@
   }
   function tileCenter(m) {
     const value = m.ring,number = (a) => `<span class="ring-num" data-level="${level(a.remaining)}">${Math.round(a.remaining)}</span>`;
+    if ((m.meter || isQoderCredits(m.q) && visibleMeters(m.q).length) && value.kind !== 'error') return '<span class="ring-credit-symbol" aria-hidden="true">Ⓒ</span>';
     if (value.kind === 'duo') return number(value.top) + number(value.bottom);
     if (value.kind === 'single') return number(value.top);
-    if (value.kind === 'coin') return value.split ? balanceCenter(value, false) : mark(m.q.provider);
+    if (value.kind === 'coin' && ['deepseek','deepseek-harness'].includes(m.q.provider)) return `<span class="ring-amount tile-balance-total" title="${esc(value.amount)}"${value.low ? ' data-level="danger"' : ''}><span class="tile-balance-value">${esc(value.amount)}</span></span>`;
+    if (value.kind === 'coin') return mark(m.q.provider);
     if (value.kind === 'error') return '<span class="ring-bang" aria-hidden="true">!</span>';
     return '';
   }
   function tileTimes(m, now) {
-    if (m.meter) return `<span class="tile-time meter-credit-ratio"><span>${esc(creditNumber(m.meter.remaining))}/</span><wbr><span>${esc(creditNumber(m.meter.total))}</span></span>${m.meter.resetsAt > 0 ? `<span class="tile-time meter-reset">${timeHTML({resetsAt:m.meter.resetsAt}, now)}</span>` : ''}`;
-    if (isQoderCredits(m.q)) return ['addOnQuota','userQuota'].map(id => {
-      const meter = (m.q.meters ?? []).find(m => m.id === id), name = id === 'userQuota' ? 'Plan credits' : 'Addon credits';
-      return `<span class="tile-time qoder-credit-ratio" title="${name}" aria-label="${name} ${esc(creditNumber(meter?.remaining))}/${esc(creditNumber(meter?.total))}">${esc(creditNumber(meter?.remaining))}/${esc(creditNumber(meter?.total))}</span>`;
-    }).join('');
+    if (m.meter) return `<span class="tile-time meter-credit-ratio">${esc(creditRatio(m.meter))}</span>${m.meter.resetsAt > 0 ? `<span class="tile-time meter-reset">${timeHTML({resetsAt:m.meter.resetsAt}, now)}</span>` : ''}`;
+    if (isQoderCredits(m.q)) {
+      const meters = visibleMeters(m.q);
+      if (meters.length) return meters.map(meter => {
+        const name = meterLabel(meter), ratio = creditRatio(meter);
+        return `<span class="tile-time qoder-credit-ratio"><span>${esc(name)}</span> <strong>${esc(ratio)}</strong></span>`;
+      }).join('');
+    }
     const value = m.ring,line = (a) => {const tone = level(a.remaining);return `<span class="tile-time" data-level="${tone}">${tone === 'danger' ? GLYPH.warn : ''}${timeHTML(a, now)}</span>`;};
     if (value.kind === 'duo') return line(value.top) + line(value.bottom);
     if (value.kind === 'single') return line(value.top);
+    if (value.kind === 'coin' && ['deepseek','deepseek-harness'].includes(m.q.provider) && m.q.balances?.length) {
+      const balance = m.q.balances[0],prefix = currency(balance.currency);
+      const facts = [[t("总额"),value.amount],[t("充值"),prefix + balance.toppedUp],[t("赠送"),prefix + balance.granted]];
+      return `<span class="tile-balance-facts"${value.low ? ' data-level="danger"' : ''}>${facts.map(([name, amount], index) => `<span class="tile-balance-line"${index ? ' data-balance-secondary' : ''}><span>${esc(name)}</span> <strong>${esc(amount)}</strong></span>`).join('')}</span>`;
+    }
     if (value.kind === 'coin') return `<span class="tile-time"${value.low ? ' data-level="danger"' : ''}>${value.low ? GLYPH.warn : ''}<span class="tile-amount">${esc(value.amount)}</span></span>${value.low ? `<span class="tile-sub" data-level="danger">${esc(t("余额不足"))}</span>` : ''}`;
     if (value.kind === 'error') return `<span class="tile-time" data-level="danger">${esc(t("额度更新失败"))}</span>`;
     return '<span class="tile-time">—</span>';
@@ -300,7 +326,7 @@
   function tileHTML(m, tileStyle, now) {
     const text = label(m, now),list = extras(m, tileStyle).slice(0, 2);
     const attributes = `type="button" class="quota-tile" data-style="${tileStyle}" data-provider="${esc(m.q.provider)}" data-quota-account="${esc(m.key)}" data-quota-tile="${esc(m.id)}" aria-expanded="${open === m.id}" aria-label="${esc(text)}" title="${esc(text)}"`;
-    if (tileStyle === 'dial') return `<button ${attributes}>${ringHTML(m, 'dial', dialCenter(m, now))}<span class="tile-name">${mark(m.q.provider)}<span>${esc(shortName(m.name))}</span></span>${list.length ? `<span class="tile-extras">${extrasHTML(list)}</span>` : ''}</button>`;
+    if (tileStyle === 'dial') return `<button ${attributes}>${ringHTML(m, 'dial', dialCenter(m, now))}<span class="tile-name">${mark(m.q.provider)}<span>${esc(shortName(m.name))}</span></span>${isQoderCredits(m.q) && visibleMeters(m.q).length ? `<span class="dial-credit-buckets">${visibleMeters(m.q).map(meter => `<span title="${esc(meterLabel(meter) + ' ' + creditRatio(meter))}">${esc(meterLabel(meter))}${visibleMeters(m.q).length > 2 ? ' ' + esc(creditRatio(meter)) : ''}</span>`).join(' · ')}</span>` : ''}${list.length ? `<span class="tile-extras">${extrasHTML(list)}</span>` : ''}</button>`;
     const plan = !m.group && !m.meter && m.q.plan ? globalThis.AieyesUI?.subscription(m.q.plan) ?? m.q.plan : '';
     return `<button ${attributes}><span class="tile-head">${mark(m.q.provider)}<span class="tile-head-name">${esc(shortName(m.name))}</span>${plan ? `<span class="tile-plan">${esc(plan)}</span>` : ''}</span><span class="tile-body">${ringHTML(m, 'tile', tileCenter(m))}<span class="tile-times">${tileTimes(m, now)}</span><span class="tile-extras">${extrasHTML(list)}</span></span></button>`;
   }
@@ -323,8 +349,8 @@
     return `<div class="quota-rings" data-style="${tileStyle}">${body}</div>`;
   }
   function switchHTML(current = style()) {
-    const names = { card: t("卡片样式"), dial: t("表盘样式"), tile: t("双列样式") };
-    return `<div class="segmented quota-style-switch" role="group" aria-label="${esc(t("额度显示样式"))}">${STYLES.map((s) => `<button type="button" data-quota-style="${s}" aria-pressed="${s === current}" tabindex="${s === current ? 0 : -1}" title="${esc(names[s])}" aria-label="${esc(names[s])}">${GLYPH[s]}<span class="quota-style-label">${esc(({ card: t("卡片"), dial: t("表盘"), tile: t("双列") })[s])}</span></button>`).join('')}</div>`;
+    const names = { card: t("卡片样式"), dial: t("表盘样式"), tile: t("小卡样式") };
+    return `<div class="segmented quota-style-switch" role="group" aria-label="${esc(t("额度显示样式"))}">${STYLES.map((s) => `<button type="button" data-quota-style="${s}" aria-pressed="${s === current}" tabindex="${s === current ? 0 : -1}" title="${esc(names[s])}" aria-label="${esc(names[s])}">${GLYPH[s]}<span class="quota-style-label">${esc(({ card: t("卡片"), dial: t("表盘"), tile: t("小卡") })[s])}</span></button>`).join('')}</div>`;
   }
 
   // ---- Live updates ----
@@ -366,6 +392,27 @@
     const card = tile.nextElementSibling;if (card) globalThis.AieyesMotion?.enter(card, 'disclosure');
   }
   if (globalThis.document) {
+    // Measure with the loaded font. Credit ratios keep their caption size and drop only
+    // the denominator; a small balance ring scales its complete amount to fit the circle.
+    const content = document.querySelector('#content'), observed = new Set();
+    const readingSelector = '.dial-credit-ratio,.tile-balance-total', measureSelector = '.dial-credit-measure,.tile-balance-value';
+    const readingSizes = new ResizeObserver(entries => {
+      const roots = new Set(entries.map(({target}) => target.closest(readingSelector)));
+      const readings = [...roots].filter(el => el?.isConnected && el.clientWidth > 0).map(el => {
+        const measure = el.querySelector(measureSelector), balance = el.classList.contains('tile-balance-total');
+        const width = balance ? parseFloat(getComputedStyle(measure).width) : measure.getBoundingClientRect().width;
+        return {el, balance, value:balance ? String(Math.min(1, (el.clientWidth - 0.5) / width)) : width <= el.clientWidth + 0.25 ? measure.dataset.value : el.dataset.remaining};
+      });
+      for (const {el, balance, value} of readings) {
+        if (balance) {if (el.style.getPropertyValue('--balance-scale') !== value) el.style.setProperty('--balance-scale', value);}
+        else {const label = el.querySelector('.dial-credit-value');if (label.textContent !== value) label.textContent = value;}
+      }
+    });
+    const observeReadings = () => {
+      for (const el of observed) if (!el.isConnected) {readingSizes.unobserve(el);readingSizes.unobserve(el.querySelector(measureSelector));observed.delete(el);}
+      for (const el of content.querySelectorAll(readingSelector)) if (!observed.has(el)) {observed.add(el);readingSizes.observe(el);readingSizes.observe(el.querySelector(measureSelector));}
+    };
+    if (content) {new MutationObserver(observeReadings).observe(content, {childList:true, subtree:true});observeReadings();}
     document.addEventListener('click', (event) => {
       if (!(event.target instanceof Element)) return;
       const choice = event.target.closest('[data-quota-style]');
@@ -373,7 +420,7 @@
       const tile = event.target.closest('.quota-rings > button[data-quota-tile]');
       if (tile) {toggle(tile);return;}
       // The open card's own title collapses it back into its tile.
-      const summary = event.target.closest('.quota-rings > [data-ring-detail] .quota-disclosure > summary');
+      const summary = event.target.closest('.quota-rings > [data-ring-detail] [data-close-ring-detail]');
       if (summary) {const owner = grid()?.querySelector(`[data-quota-tile="${CSS.escape(open)}"]`);if (owner) {toggle(owner);owner.focus({ preventScroll: true });}}
     });
   }
@@ -384,6 +431,6 @@
     active() {return Boolean(grid());},
     switchHTML, gridHTML, replace, refreshTimes,
     // Exposed for tests: the same rules as quota_ring.rs.
-    qoderCreditSum, ringSVG, shortName, pick, ring, models, compactMinutes, resetText, level, groupsWindows,
+    visibleMeters, isCreditMeter, meterLabel, qoderCreditSum, ringSVG, shortName, pick, ring, models, compactMinutes, resetText, level, groupsWindows,
   };
 })();

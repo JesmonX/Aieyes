@@ -87,6 +87,52 @@ const {fixture}=require('./workspace-ui-fixture.cjs');
    assert.equal(meter.clipped,false,'Qoder CN remaining credits must wrap without clipping: '+JSON.stringify(meter));
    assert.deepEqual(errors,[]);await page.close();
   }
+  // Switching styles must return to the same collapsed geometry without needing an expand/collapse.
+  for(const platform of ['windows','linux']){
+   const page=await browser.newPage({viewport:{width:1294,height:840},reducedMotion:'reduce'});
+   await page.addInitScript(fixture,{platform});
+   await page.addInitScript(()=>{navigationFixture.settings.accounts.splice(2,4);navigationFixture.quotas.splice(2,4);});
+   await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);await page.evaluate(()=>AieyesApp.ready);
+   const settle=()=>page.evaluate(async()=>{await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));});
+   const gap=()=>page.evaluate(()=>{const [first,next]=document.querySelectorAll('.quota-group-shell');return next.getBoundingClientRect().top-first.getBoundingClientRect().bottom;});
+   await settle();
+   const baseline=await gap();assert(baseline>=12&&baseline<=24,`${platform}: expected a normal group gap, got ${baseline}`);
+   for(const style of ['tile','dial','tile']){
+    await page.locator(`[data-quota-style=${style}]`).click();await settle();
+    await page.locator('[data-quota-style=card]').click();await settle();
+    assert(Math.abs(await gap()-baseline)<1,`${platform}: ${style} → card changed the group gap from ${baseline} to ${await gap()}`);
+    const title=page.locator('.quota-card[data-provider=codex] .quota-title').first();
+    await title.click();await settle();await title.click();await settle();
+    assert(Math.abs(await gap()-baseline)<1,`${platform}: expanding and collapsing must preserve the group gap`);
+   }
+   await page.setViewportSize({width:640,height:440});await settle();
+   const menu=page.locator('.quota-view-menu'),toggle=menu.locator('> summary');
+   assert(await toggle.isVisible());assert.equal(await menu.evaluate(el=>el.open),false);
+   assert(await page.locator('#read-quotas').isVisible(),'Quota refresh stays directly available in a short window');
+   await toggle.focus();await page.keyboard.press('Enter');
+   assert(await page.locator('[data-quota-style=tile]').isVisible(),'Keyboard opens the compact display controls');
+   const popup=await menu.locator('.quota-view-options').boundingBox();
+   assert(popup.x>=0&&popup.x+popup.width<=640&&popup.y+popup.height<=440,'Compact controls fit the window');
+   await page.locator('[data-quota-style=tile]').click();await settle();
+   assert.equal(await menu.evaluate(el=>el.open),false,'Choosing a style closes the compact menu');
+   assert((await page.locator('.quota-tile').first().boundingBox()).y<260,'The short-window header leaves space for quota content');
+   await toggle.focus();await page.keyboard.press('Enter');await page.keyboard.press('Escape');
+   assert.equal(await menu.evaluate(el=>el.open),false);assert(await toggle.evaluate(el=>el===document.activeElement));
+   await toggle.click();await page.locator('.quota-heading h2').click();
+   assert.equal(await menu.evaluate(el=>el.open),false,'Clicking outside closes the compact controls');
+   // A session warning can push the quota controls near the bottom of a short window.
+   await page.evaluate(()=>renderLiveSessions({sessions:[],sources:[],unavailable:true}));await settle();
+   await toggle.click();await settle();
+   const raised=await menu.locator('.quota-view-options').boundingBox();
+   assert(raised.x>=0&&raised.x+raised.width<=640&&raised.y>=(platform==='windows'?40:0)&&raised.y+raised.height<=440,'Compact controls stay in the viewport when a warning pushes the heading down');
+   await page.keyboard.press('Escape');
+   await page.evaluate(()=>renderLiveSessions({sessions:[],sources:[],unavailable:false}));await settle();
+   await toggle.focus();await page.setViewportSize({width:1294,height:840});await settle();
+   assert(await toggle.isHidden());assert(await page.locator('[data-quota-style=tile]').isVisible());
+   assert.equal(await page.locator('[data-quota-style=tile]').getAttribute('aria-pressed'),'true','Resizing retains the selected style');
+   assert(await page.locator('[data-quota-style=tile]').evaluate(el=>el===document.activeElement),'Focus moves from the hidden menu toggle to the active style');
+   await page.close();
+  }
   // A partial multi-account group must leave the unused workspace columns free, including its heading hit area.
   for(const platform of ['windows','linux']){
    const page=await browser.newPage({viewport:{width:1600,height:1000},reducedMotion:'reduce'}),errors=[];

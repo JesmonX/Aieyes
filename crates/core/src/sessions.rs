@@ -1063,10 +1063,10 @@ impl Reader {
                 }
                 continue;
             }
-            // Creation source is independent of the tools called in a normal
-            // conversation. Unknown sources fail closed, including subagents.
+            // Tools do not change a thread's creation source. A proved TUI
+            // resume may revive an exec thread; unknown roots remain excluded.
             if source.provider == "codex"
-                && !matches!(cursor.activity.session_source.as_str(), "cli" | "vscode")
+                && !session_events::codex_interactive_source(&cursor.activity)
                 && cursor.activity.parent_session.is_empty()
             {
                 continue;

@@ -64,7 +64,7 @@ enum SettingsIndex {
         Entry(title: "账户顺序", category: "general", page: "panel", keywords: ["order", "sort", #"排序"#]),
         Entry(title: "显示桌宠", category: "general", page: "desktop", keywords: ["pet", #"桌面宠物"#]),
         Entry(title: "全屏时隐藏", category: "general", page: "desktop", keywords: ["pet", "fullscreen"]),
-        Entry(title: "菜单栏", category: "general", page: "desktop", keywords: ["menu bar", #"显示内容"#, #"额度圆环"#]),
+        Entry(title: "菜单栏", category: "general", page: "appearance", keywords: ["menu bar", #"显示内容"#, #"额度圆环"#]),
         Entry(title: "登录时启动 Aieyes", category: "general", page: "system", keywords: ["login", "startup", "autostart", #"开机"#]),
         Entry(title: "在 Dock 图标上显示等待输入的会话数", category: "general", page: "system", keywords: ["dock", "badge", #"徽标"#]),
         Entry(title: "应用链接", category: "general", page: "system", keywords: ["aieyes://", "link", "url", "shortcuts", #"快捷指令"#]),

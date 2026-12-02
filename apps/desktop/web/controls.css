@@ -92,6 +92,10 @@ label:has(> input[type=checkbox]:disabled) { color:var(--muted); cursor:default;
 .settings-layout { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--space-layout); align-items:start; }
 .settings-subpage { min-width:0; display:grid; gap:var(--settings-section-gap); container:settings-form / inline-size; }
 .settings-subpage > .card { margin:0; }
+.settings-appearance-form { display:grid; gap:var(--settings-section-gap); min-width:0; }
+.settings-appearance-group { margin:0; }
+.settings-appearance-group > h2 { margin:0 0 8px; }
+.settings-appearance-group > .form-row:last-child { border-bottom:0; }
 .settings-block .card { background:var(--settings-card-fill); border-color:var(--card-border); }
 .settings-block .card .card { background:transparent; border-color:transparent; border-radius:0; box-shadow:none; }
 .settings-block .card .card + .card { border-top-color:var(--border); }
@@ -101,7 +105,7 @@ label:has(> input[type=checkbox]:disabled) { color:var(--muted); cursor:default;
 .form-row > .form-row-value { color:var(--muted); font-size:var(--font-body); overflow-wrap:anywhere; }
 .form-row input:not([type=checkbox]),.form-row select { width:100%; }
 .form-row textarea { min-height:76px; resize:vertical; font-family:var(--font-code); font-size:var(--font-secondary); }
-[data-general-section=appearance] .form-row { grid-template-columns:minmax(0,1fr) 220px; margin:0; padding:8px 0; border-bottom:1px solid var(--border); }
+[data-general-section=appearance] .form-row { grid-template-columns:minmax(0,1fr) var(--field-choice-width); margin:0; padding:8px 0; border-bottom:1px solid var(--border); }
 [data-general-section=appearance] .form-row select { justify-self:end; width:100%; max-width:100%; }
 @container settings-form (max-width:420px) {
   [data-general-section=appearance] .form-row { grid-template-columns:minmax(0,1fr); gap:6px; }
@@ -234,15 +238,16 @@ dialog[open] { animation:control-reveal .18s var(--ease); }
 .wake-toolbar { margin-bottom:16px; }
 .actions,.price-toolbar,.dialog-foot { align-items:center; }
 :is([data-add-quota],[data-source-add],[data-agent-host],[data-machine-account-refresh],#scan-accounts,#refresh-quota,#add-host,#wake-add,#wake-refresh,#ssh-import) { min-height:var(--control-md); }
-:is(.header-actions,.dialog-foot,.agent-selector,.settings-agent-selector,.settings-categories,.setup-toolbar,.server-toolbar,.price-toolbar,.wake-toolbar) button { min-height:var(--control-md); }
+:is(.header-actions,.dialog-foot,.agent-selector,.settings-agent-selector,.settings-categories,.setup-toolbar,.server-toolbar,.price-toolbar,.wake-toolbar) :is(button,input:not([type=checkbox],[type=radio],[type=range]),select,.multi-trigger) { min-height:var(--control-md); }
+.price-units button:not(.help-note) { min-height:var(--control-md); }
 :is(.settings-agent-selector,.settings-categories) button { padding-block:4px; }
 :is(.refresh-menu,.panel-menu,.panel-more-menu,.machine-menu-body,.workspace-help-menu) button { min-height:var(--control-md); }
 /* Filter bars stay small, including their fields. */
-:is(.filters,.range-controls,.price-toolbar,.section-head) :is(input:not([type=checkbox],[type=radio]),textarea,.multi-trigger) { min-height:var(--control-sm); }
-:is(.filters,.range-controls,.price-toolbar,.section-head) select { height:auto; min-height:var(--control-sm); }
+:is(.filters,.range-controls,.section-head) :is(input:not([type=checkbox],[type=radio]),textarea,.multi-trigger) { min-height:var(--control-sm); }
+:is(.filters,.range-controls,.section-head) select { height:auto; min-height:var(--control-sm); }
 /* Short action buttons keep their label on one line instead of growing tall when a row narrows. */
 :is(#read-quotas,#order-quotas,#refresh,.analysis-link,.sampling-manage,.back-link),
-:is(.section-actions,.actions,.dialog-foot,.dialog-actions,.machine-actions,.server-card-actions,.price-toolbar,.wake-toolbar,.setup-toolbar,.desktop-actions,.settings-save-bar,.price-virtual-row,.quota-links,.orbit-actions) > button,
+:is(.section-actions,.actions,.dialog-foot,.dialog-actions,.machine-actions,.server-card-actions,.price-toolbar-actions,.wake-toolbar,.setup-toolbar,.desktop-actions,.settings-save-bar,.price-virtual-row,.quota-links,.orbit-actions) > button,
 .server-toolbar button { white-space:nowrap; flex-shrink:0; }
 /* Switches and checkboxes are hit through their label; keep that target at least 24px tall. Padding
    centers a single line in it, and the control stays on the first line when the label wraps. */

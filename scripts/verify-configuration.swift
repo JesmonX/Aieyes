@@ -149,6 +149,36 @@ import Foundation
         precondition(notificationSettings.quotaResetNotifications?.unexpected == false && notificationSettings.quotaResetNotifications?.natural == true)
         precondition(notificationSettings.quotaAutoResume == true)
         precondition(model.settingsDraft == notificationSettings, "Notification switches must settle after autosaving")
+        for volume in [0.0, 0.37] {
+            let sound = SessionSoundSettings(needsInput: volume > 0, complete: volume > 0,
+                needsInputTone: CoreContract.sessionSoundTones.last!.id, completeTone: "default", volume: volume)
+            model.settingsDraft.sessionSounds = sound
+            await model.saveGeneralConfiguration()
+            let saved: Settings = try await other.call("settings.get")
+            precondition(saved.sessionSounds == sound && model.settingsDraft == saved,
+                         "Session sound switches, tone and volume must persist independently")
+        }
+        for enabled in [true, false] {
+            let alerts = ServerAlertSettings(enabled: enabled, cpuPercent: 65, memoryPercent: 75, durationSeconds: 180)
+            model.settingsDraft.serverAlerts = alerts
+            await model.saveGeneralConfiguration()
+            let saved: Settings = try await other.call("settings.get")
+            precondition(saved.serverAlerts == alerts && model.settingsDraft == saved,
+                         "Server alert thresholds and the off switch must persist independently")
+        }
+        let webhook = WebhookTarget(name: "Fixture", url: "http://127.0.0.1:9/unused")
+        for preferences in [
+            WebhookSettings(enabled: true, targets: [webhook], sessionComplete: false),
+            WebhookSettings(enabled: false, targets: [webhook], sessionComplete: false),
+            WebhookSettings(enabled: false, targets: [])
+        ] {
+            model.settingsDraft.webhooks = preferences
+            await model.saveGeneralConfiguration()
+            let saved: Settings = try await other.call("settings.get")
+            precondition(saved.webhooks == preferences && model.settingsDraft == saved,
+                         "Webhook creation, subscriptions, disabling and removal must reach the core")
+        }
+        print("Native sound, server-alert and webhook autosave: independently saved and reloaded, including mute, disable and removal")
         for preferences in [QuotaResetNotificationSettings(unexpected: true, natural: false), QuotaResetNotificationSettings()] {
             var next = model.settings
             next.accounts[0].quotaResetNotifications = preferences

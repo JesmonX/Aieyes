@@ -110,7 +110,7 @@ canvas { display:block; width:100%; height:var(--chart-height); }
 .cli-diagnostic { display:grid; gap:6px; justify-items:start; margin:8px 0; }
 .cli-diagnostic p { margin:0; }
 /* --- Settings ------------------------------------------------------------ */
-.settings-block { max-width: 900px; }
+.settings-block { min-width:0; }
 .metric-section { border-top: 1px solid var(--border); padding: 12px 0; }
 .metric-section summary { display: flex; align-items: center; gap: 9px; font-size: var(--font-secondary); font-weight:var(--weight-medium); }
 .metric-detail { padding: 9px 4px 4px; font-size: var(--font-secondary); color: var(--muted); }
@@ -118,8 +118,19 @@ canvas { display:block; width:100%; height:var(--chart-height); }
 .metric-row { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; }
 .metric-detail strong { font-weight:var(--weight-medium); font-variant-numeric: tabular-nums; }
 .prices-list, .pricing-gaps { max-height: 300px; overflow: auto; }
-.price-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 15px; }
-.price-toolbar input { flex: 1; min-width: 160px; }
+.price-settings { display:grid; gap:var(--settings-section-gap); min-width:0; container:price-settings / inline-size; }
+.price-settings > .card { margin:0; }
+.price-toolbar { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:var(--space-control); }
+.price-toolbar input { width:100%; min-width:0; }
+.price-toolbar-actions { display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:var(--space-control); }
+.price-toolbar > .saved-feedback { grid-column:1 / -1; }
+.price-toolbar > .saved-feedback:empty { display:none; }
+.price-units { flex-wrap:wrap; gap:var(--space-control); }
+.price-units > .actions { margin-inline-start:auto; }
+.price-settings > .settings-details { padding:var(--space-card); }
+@container price-settings (max-width:40em) {
+  .price-toolbar { grid-template-columns:minmax(0,1fr); }
+}
 .host-selectors { display: grid; gap: 14px; margin: 21px 0; }
 .host-selectors .section-head { margin: 4px 0 0; }
 .device-selects { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
@@ -425,21 +436,34 @@ button.host-status[aria-disabled=true] { cursor:progress; }
 .discard-guard p { margin:0 0 8px; }
 .quota-disclosure:not([open]) + .quota-content .quota-reset { display:none; }
 @media (prefers-contrast:more) { :root { --card-border:var(--ink); } }
-.table-scroll { max-width:100%; overflow:auto; scrollbar-gutter:stable; }
-.table-scroll table { width:100%; border-collapse:separate; border-spacing:0; font-size:var(--font-secondary); }
-.table-scroll th,.table-scroll td { padding:10px 8px; text-align:right; border-bottom:1px solid var(--card-border); font-variant-numeric:tabular-nums; white-space:nowrap; }
-.table-scroll th:first-child { text-align:left; white-space:normal; min-width:140px; }
-.table-scroll thead th { position:sticky; top:0; background:var(--surface-sunken); color:var(--muted); font-weight:var(--weight-medium); z-index:1; vertical-align:middle; white-space:normal; line-height:max(var(--line-secondary),1.285em); }
+.table-scroll { min-width:0; max-width:100%; overflow:auto; scrollbar-gutter:stable; scroll-padding-top:var(--table-header-height,40px); border:1px solid var(--card-border); border-radius:var(--radius-card); }
+.table-scroll:focus-visible { outline-offset:2px; }
+.table-scroll table { width:100%; border-collapse:separate; border-spacing:0; font-size:var(--font-secondary); line-height:max(var(--line-secondary),1.285em); }
+.table-scroll th,.table-scroll td { padding:10px 12px; text-align:right; vertical-align:middle; border-bottom:1px solid var(--card-border); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.table-scroll tr > :first-child { padding-inline-start:var(--space-card); }
+.table-scroll tr > :last-child { padding-inline-end:var(--space-card); }
+.table-scroll th:first-child { text-align:left; min-width:max(140px,12em); }
+.table-scroll tbody th:first-child { white-space:normal; }
+/* A shared, translucent header follows the card finish. scroll-affordance.js clips body rows
+   behind it: transparent WebView2 windows cannot reliably blur overlapping table content. */
+.table-scroll thead { position:sticky; top:0; z-index:1; background:color-mix(in srgb,var(--ink) 4%,var(--card-fill)); }
+.table-scroll thead th { color:var(--muted); font-weight:var(--weight-medium); }
+.table-scroll tbody[data-header-clipped] { clip-path:inset(var(--table-header-overlap,0px) 0 0); }
 .table-scroll tbody th { font-weight:var(--weight-regular); }
-.daily-table [data-day-toggle] { display:inline-flex; align-items:center; gap:6px; padding:4px 0; border:0; background:transparent; box-shadow:none; font:inherit; color:var(--ink); white-space:nowrap; }
-.daily-table [data-day-toggle]:hover { background:var(--soft); transform:none; }
+.table-scroll tbody:last-of-type > tr:not([hidden]):not(:has(~ tr:not([hidden]))) > :is(th,td) { border-bottom:0; }
+.table-scroll tbody tr:is(:hover,:focus-within) > :is(th,td) { background:var(--soft); }
+.daily-table [data-day-toggle] { display:inline-flex; align-items:center; gap:6px; min-height:var(--hit-target); padding:0; border:0; background:transparent; box-shadow:none; font:inherit; color:var(--ink); white-space:nowrap; }
+.daily-table [data-day-toggle]:hover { background:transparent; transform:none; }
 .daily-table [data-day-toggle] .ui-icon { width:12px; height:12px; transform:rotate(-90deg); }
 .daily-table [data-day-toggle][aria-expanded=true] .ui-icon { transform:none; }
-.daily-table .day-model th { padding-inline-start:26px; }
-.table-scroll .day-model { display:table-row; }
+.daily-table .day-model th { padding-inline-start:calc(var(--space-card) + 18px); }
+.table-scroll .day-model { display:table-row; background:color-mix(in srgb,var(--ink) 2%,transparent); }
 .table-scroll .day-model[hidden] { display:none; }
 .table-scroll .day-model th { max-width:280px; overflow-wrap:anywhere; }
 .table-scroll .day-model td:last-child { display:table-cell; }
+.daily-table > [data-more-days] { display:flex; width:100%; min-height:var(--control-md); padding:8px var(--space-card); border:0; border-top:1px solid var(--card-border); border-radius:0; background:transparent; box-shadow:none; }
+.daily-table > [data-more-days]:hover { background:var(--soft); }
+.daily-table > [data-more-days]:focus-visible { outline-offset:-3px; }
 .model-key button { display:flex; gap:6px; align-items:center; border:0; box-shadow:none; background:none; text-align:left; overflow-wrap:anywhere; font-size:var(--font-secondary); }
 .model-key button[aria-pressed=false] { text-decoration:line-through; color:var(--muted); }
 .model-key i { width:8px; height:8px; border-radius:50%; flex-shrink:0; }
@@ -670,7 +694,8 @@ details:has([data-command-field]) > label { display:grid; gap:8px; margin:12px 0
 #manual-sampling > summary { cursor:pointer; font-weight:var(--weight-strong); margin:12px 0; }
 .prices-list { height:auto; max-height:322px; padding:0; overflow:auto; position:relative; scrollbar-gutter:stable; }
 .price-list-spacer { position:relative; }
-.prices-list .price-virtual-row { position:absolute; left:0; right:0; height:var(--price-row-height,64px); min-height:var(--price-row-height,64px); box-sizing:border-box; margin:0; padding:8px 16px; flex-wrap:nowrap; }
+.prices-list .price-virtual-row { position:absolute; left:0; right:0; height:var(--price-row-height,64px); min-height:var(--price-row-height,64px); box-sizing:border-box; margin:0; padding:8px var(--space-card); flex-wrap:nowrap; border-radius:0; background-size:calc(100% - 2 * var(--space-card)) 1px; }
+.price-virtual-row:focus-within { background-color:var(--soft); }
 .price-virtual-row .row-body { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .price-virtual-row .row-body small { overflow:hidden; text-overflow:ellipsis; }
 #existing-mappings > summary { cursor:pointer; margin:12px 0; }

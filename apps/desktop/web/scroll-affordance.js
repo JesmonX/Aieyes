@@ -8,6 +8,47 @@
     timers.set(target,setTimeout(()=>{delete target.dataset.scrolling;timers.delete(target);},800));
   },{capture:true,passive:true});
 })();
+/* Keep a translucent sticky table header readable without another blur layer. Clip only the
+   portion of each body behind the header, so data, column sizing and keyboard navigation stay native.
+   Read all rectangles before writing; unbounded tables at scrollTop=0 do no geometry work. */
+(() => {
+  const SCROLLER='.table-scroll',mounted=new Map(),owners=new WeakMap(),clipped=new WeakSet();
+  const update=(el,measure=false)=>{
+    if(!el.isConnected)return;
+    const table=mounted.get(el),head=table?.tHead;if(!head)return;
+    const header=measure||el.scrollTop>0?head.getBoundingClientRect():null;
+    if(measure&&header.height>0)el.style.setProperty('--table-header-height',header.height+'px');
+    if(!el.scrollTop&&!clipped.has(el))return;
+    const edge=el.scrollTop>0?header.bottom:-Infinity;
+    const rows=[...table.tBodies].map(body=>{const rect=body.getBoundingClientRect();return {body,overlap:Math.min(rect.height,Math.max(0,Math.ceil(edge-rect.top-.01)))};});
+    let hasClip=false;
+    for(const {body,overlap} of rows){
+      if(overlap>0){hasClip=true;body.dataset.headerClipped='';body.style.setProperty('--table-header-overlap',overlap+'px');}
+      else if(body.hasAttribute('data-header-clipped')){delete body.dataset.headerClipped;body.style.removeProperty('--table-header-overlap');}
+    }
+    if(hasClip)clipped.add(el);else clipped.delete(el);
+  };
+  const sizes=new ResizeObserver(rows=>{const hosts=new Set(rows.map(({target})=>owners.get(target)));for(const el of hosts)if(el?.isConnected)update(el,true);});
+  const mount=node=>{
+    if(!(node instanceof Element))return;
+    const hosts=new Set([...(node.matches(SCROLLER)?[node]:[]),...node.querySelectorAll(SCROLLER)]),owner=node.closest(SCROLLER);if(owner)hosts.add(owner);
+    for(const el of hosts){
+      const table=el.querySelector(':scope > table');if(!table)continue;
+      const old=mounted.get(el);
+      if(old!==table){if(old)sizes.unobserve(old);else{owners.set(el,el);sizes.observe(el);}mounted.set(el,table);owners.set(table,el);sizes.observe(table);}
+      update(el,true);
+    }
+  };
+  new MutationObserver(rows=>{
+    for(const row of rows){
+      for(const node of row.removedNodes)if(node instanceof Element)for(const [el,table] of mounted)if(node===el||node.contains(el)){sizes.unobserve(el);sizes.unobserve(table);mounted.delete(el);clipped.delete(el);}
+      row.addedNodes.forEach(mount);
+    }
+  }).observe(document.documentElement,{childList:true,subtree:true});
+  document.addEventListener('scroll',event=>{if(event.target instanceof Element&&event.target.matches(SCROLLER))update(event.target);},{capture:true,passive:true});
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>mount(document.documentElement));
+  else mount(document.documentElement);
+})();
 /* Single-line tab strips (.tab-scroller): edges fade only on the side that hides tabs, a vertical
    wheel scrolls sideways, and the selected tab is kept in view after every render. */
 (() => {
@@ -15,6 +56,12 @@
   const update=el=>{
     const max=el.scrollWidth-el.clientWidth,value=[el.scrollLeft>1&&'start',el.scrollLeft<max-1&&'end'].filter(Boolean).join(' ');
     if((el.dataset.overflow??'')!==value){if(value)el.dataset.overflow=value;else delete el.dataset.overflow;}
+    const wrapper=el.parentElement;
+    if(!wrapper?.hasAttribute('data-tab-overflow'))return;
+    for(const [name,direction] of [['start',-1],['end',1]]){
+      const button=wrapper.querySelector(`[data-scroll-tabs="${direction}"]`);
+      if(button)button.hidden=!value.includes(name);
+    }
   };
   const reveal=el=>{
     const active=el.querySelector(':scope > :is([aria-pressed=true],[aria-current],.active)');if(!active||el.scrollWidth<=el.clientWidth)return;
@@ -28,6 +75,19 @@
   };
   new MutationObserver(rows=>{for(const row of rows)row.addedNodes.forEach(mount);}).observe(document.documentElement,{childList:true,subtree:true});
   document.addEventListener('scroll',event=>{if(event.target instanceof Element&&event.target.matches(SCROLLER))update(event.target);},{capture:true,passive:true});
+  document.addEventListener('click',event=>{
+    const button=event.target instanceof Element?event.target.closest('[data-scroll-tabs]'):null;
+    if(!button)return;
+    const scroller=button.parentElement.querySelector(SCROLLER);
+    if(!scroller)return;
+    const direction=Number(button.dataset.scrollTabs),max=scroller.scrollWidth-scroller.clientWidth;
+    scroller.scrollLeft=Math.max(0,Math.min(max,scroller.scrollLeft+direction*Math.max(48,scroller.clientWidth-56)));
+    update(scroller);
+    if(button.hidden){
+      const other=button.parentElement.querySelector('[data-scroll-tabs]:not([hidden])');
+      other?.focus({preventScroll:true});
+    }
+  });
   document.addEventListener('wheel',event=>{
     const el=event.target instanceof Element?event.target.closest(SCROLLER):null;
     if(!el||event.ctrlKey||Math.abs(event.deltaX)>=Math.abs(event.deltaY))return;

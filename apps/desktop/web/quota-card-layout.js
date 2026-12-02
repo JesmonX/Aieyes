@@ -113,8 +113,8 @@
       if (column && item.style.getPropertyValue(COLUMN) !== column) item.style.setProperty(COLUMN, column);
     }
   }
-  // Only cards are observed. Spans settle inside the callback, before paint, so a growing card
-  // never overlaps its neighbour for a frame; the outer group grid follows from the same reads.
+  // Spans settle before paint. Inner grids can change height after placement without resizing
+  // their cards, so the outer grid must also follow those changes after a style switch.
   const sizes = new ResizeObserver(rows => {
     const grids = new Set();
     for (const { target } of rows) {
@@ -125,7 +125,7 @@
     for (const inner of [true, false]) for (const grid of grids) if (grid.matches('.quotas') === inner) layout(grid);
   });
   // Group headings move their cards without resizing them (font loading, language), so they are observed too.
-  const WATCHED = '.quotas > *, .quota-group-shell .quota-group-heading';
+  const WATCHED = '.quotas, .quotas > *, .quota-group-shell .quota-group-heading';
   const discover = () => {
     // A card removed while its provider group is collapsed already has zero size,
     // so ResizeObserver need not deliver another entry that could release it.

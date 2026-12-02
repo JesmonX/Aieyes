@@ -6,7 +6,7 @@
   function accept(next) {snapshot = Array.isArray(next?.sites) ? next : null;draw();}
   function draw() {
     const button = document.querySelector('#panel-latency');if (button) {button.textContent = busy ? AieyesI18n.t("出站测试中…") : AieyesI18n.t("测试出站连接");button.title = detail(snapshot);button.disabled = busy;}
-    const activity = document.querySelector('#activity');if (activity && PANEL) {const base = activity.textContent.split(AieyesI18n.t(" · 网络："))[0],text = AieyesI18n.t("{0} · 网络：{1}", base, busy ? AieyesI18n.t("测试中…") : label(snapshot));activity.textContent = text;activity.title = text + '\n' + detail(snapshot);activity.setAttribute('aria-label', AieyesI18n.t(state.page === 'servers' ? "{0}；点击刷新服务器" : "{0}；点击刷新记录", text));}
+    drawActivityLine();
   }
   async function refresh(force = false) {
     if (busy || !force && Date.now() - attempted < 300000) return;
@@ -15,7 +15,9 @@
     try {const measured = await api('network.test', { force });if (revision === testedRevision) accept(measured);} catch (error) {if (revision === testedRevision && typeof notify === 'function') notify(String(error), 'error');} finally
     {busy = false;draw();}
   }
-  window.AieyesNetwork = { label, detail, refresh, draw, invalidate() {revision++;snapshot = null;attempted = 0;draw();} };
+  window.AieyesNetwork = { label, detail, refresh, draw,
+    statusText: () => AieyesI18n.t("网络：{0}", busy ? AieyesI18n.t("测试中…") : label(snapshot)),
+    statusDetail: () => detail(snapshot), invalidate() {revision++;snapshot = null;attempted = 0;draw();} };
   Promise.resolve(appReady).then(async () => {
     await window.__TAURI__.event.listen('desktop:network', ({ payload }) => {attempted = Date.now();accept(payload);});
     try {accept(await api('network.status'));} catch {accept(null);}

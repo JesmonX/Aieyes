@@ -334,6 +334,20 @@ struct SettingsView: View {
                 }
                 ChartPalettePreview(preset: model.settingsDraft.appearance?.chartPalette ?? "classic", contrast: model.settingsDraft.appearance?.chartContrast ?? "high")
             }
+            Section(L("菜单栏")) {
+                HelpNote(title: L("菜单栏"), text: L("菜单栏显示今日全部数据，独立于页面筛选。"))
+                Picker(L("显示内容"), selection: $model.settingsDraft.menuMetric) { Text(L("图标")).tag("icon"); Text(L("今日全部 Token")).tag("tokens"); Text(L("首个账户剩余额度")).tag("quota"); Text(L("首台服务器 CPU")).tag("cpu") }
+                Toggle(L("菜单栏图标显示额度圆环"), isOn: menuRingBinding(\.enabled))
+                if model.settingsDraft.menuQuotaRing?.enabled ?? true {
+                    ForEach(0..<2, id: \.self) { slot in
+                        Picker(slot == 0 ? L("圆环旁第一个值") : L("圆环旁第二个值"), selection: menuRingValue(slot)) {
+                            Text(L("不显示")).tag("")
+                            ForEach(MenuQuotaRing.options, id: \.self) { Text(MenuQuotaRing.optionTitle($0)).tag($0) }
+                        }
+                    }
+                    Text(L("圆环取首个账户：上半圈 5h，下半圈 7d。")).font(AppFont.secondary).foregroundStyle(.secondary)
+                }
+            }
             }
             if model.generalPage == "panel" {
             Section(L("面板")) {
@@ -367,20 +381,6 @@ struct SettingsView: View {
                 }
                 Text(L("支持本机 Codex、Claude Code、Antigravity、Kimi Code 和 ZCode 的 CLI 会话。原订阅额度恢复后，仍开着的中断会话会收到一次「继续」。"))
                     .font(AppFont.secondary).foregroundStyle(.secondary)
-            }
-            Section(L("菜单栏")) {
-                HelpNote(title: L("菜单栏"), text: L("菜单栏显示今日全部数据，独立于页面筛选。"))
-                Picker(L("显示内容"), selection: $model.settingsDraft.menuMetric) { Text(L("图标")).tag("icon"); Text(L("今日全部 Token")).tag("tokens"); Text(L("首个账户剩余额度")).tag("quota"); Text(L("首台服务器 CPU")).tag("cpu") }
-                Toggle(L("菜单栏图标显示额度圆环"), isOn: menuRingBinding(\.enabled))
-                if model.settingsDraft.menuQuotaRing?.enabled ?? true {
-                    ForEach(0..<2, id: \.self) { slot in
-                        Picker(slot == 0 ? L("圆环旁第一个值") : L("圆环旁第二个值"), selection: menuRingValue(slot)) {
-                            Text(L("不显示")).tag("")
-                            ForEach(MenuQuotaRing.options, id: \.self) { Text(MenuQuotaRing.optionTitle($0)).tag($0) }
-                        }
-                    }
-                    Text(L("圆环取首个账户：上半圈 5h，下半圈 7d。")).font(AppFont.secondary).foregroundStyle(.secondary)
-                }
             }
             }
             if model.generalPage == "refresh" {
@@ -662,6 +662,7 @@ struct HostEditor: View {
     @State private var discoveryRequest = UUID()
     @State private var discoveryInfo: String?
     private var connectionIdentity: String { host.connectionIdentity + password }
+    private var hostTargetValid: Bool { host.id == "local" || !host.target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     @State private var discoveryError: String?
     private let discoveryEngine = EngineClient()
     private var groups: [(String, String)] { [("cpu","CPU"),("memory",L("内存")),("gpu","GPU"),("filesystems",L("文件系统")),("disk",L("磁盘 I/O")),("network",L("网络"))] }
@@ -714,7 +715,7 @@ struct HostEditor: View {
                 if host.id != "local" {
                 if let model { Button(L("从 SSH 配置导入")) { importSSH = true }.sheet(isPresented: $importSSH) { SSHConfigImportView(model: model) { if initialDraft == draftValue { dismiss() } } } }
                 LabeledContent(L("名称")) { TextField(L("名称"), text: $host.name).labelsHidden() }
-                LabeledContent(L("SSH 别名或地址")) { TextField(L("SSH 别名或地址"), text: $host.target, prompt: Text(L("my-server 或 user@host"))).labelsHidden() }
+                LabeledContent(L("SSH 别名或地址（必填）")) { TextField(L("SSH 别名或地址（必填）"), text: $host.target, prompt: Text(L("my-server 或 user@host"))).labelsHidden() }
                 LabeledContent(L("端口")) { TextField(L("端口"), text: Binding(get: { host.port.map(String.init) ?? "" }, set: { host.port = Int($0) }), prompt: Text(L("跟随配置"))).labelsHidden().frame(width: DesignTokens.fieldHintWidth) }
                 Picker(L("登录方式"), selection: Binding(get: { host.authMode ?? "ssh" }, set: { host.authMode = $0 })) {
                     Text(L("SSH 配置 / 密钥")).tag("ssh"); Text(L("用户名和密码")).tag("password")
@@ -723,7 +724,7 @@ struct HostEditor: View {
                 if host.authMode == "password" { LabeledContent(L("密码（留空保留）")) { SecureField(L("密码（留空保留）"), text: $password).labelsHidden() } }
                 else { HStack { LabeledContent(L("密钥路径")) { TextField(L("密钥路径"), text: $host.identityFile, prompt: Text(L("跟随 SSH 配置"))).labelsHidden() }; Button(L("选择…")) { let panel = NSOpenPanel(); panel.showsHiddenFiles = true; if panel.runModal() == .OK { host.identityFile = panel.url?.path ?? host.identityFile } } } }
                 }
-                Button(discovering ? L("读取中…") : L("连接并读取设备")) { Task { await discover() } }.disabled(discovering || host.target.isEmpty)
+                Button(discovering ? L("读取中…") : L("连接并读取设备")) { Task { await discover() } }.disabled(discovering || !hostTargetValid)
                 DisclosureGroup(L("监控指标与设备")) {
                 Section {
                     MultiSelectPicker(title: L("采集项目"), options: groups.map { SelectionOption(id: $0.0, label: $0.1) }, selected: Set(host.metrics)) { selected, _ in
@@ -747,7 +748,7 @@ struct HostEditor: View {
                 }
             }.formStyle(AdaptiveGroupedFormStyle()).background(OverlayScrollStyle()).textFieldStyle(.aieyes)
             if let saveError { ErrorNotice(message: saveError) }
-            HStack { Spacer(); Button(L("取消")) { cancel() }.keyboardShortcut(.cancelAction); Button(saving ? L("保存中…") : L("保存")) { Task { saving = true; saveError = nil; defer { saving = false }; host.devices = MonitorSelection.parse(devices); if host.name.isEmpty { host.name = host.target }; do { try await onSave(host, password) } catch { saveError = error.localizedDescription } } }.buttonStyle(.aieyesPrimary).keyboardShortcut(.defaultAction).disabled(host.target.isEmpty || saving) }.padding(20)
+            HStack { Spacer(); Button(L("取消")) { cancel() }.keyboardShortcut(.cancelAction); Button(saving ? L("保存中…") : L("保存")) { Task { saving = true; saveError = nil; defer { saving = false }; host.devices = MonitorSelection.parse(devices); if host.name.isEmpty { host.name = host.target }; do { try await onSave(host, password) } catch { saveError = error.localizedDescription } } }.buttonStyle(.aieyesPrimary).keyboardShortcut(.defaultAction).disabled(!hostTargetValid || saving) }.padding(20)
         }.font(AppFont.body).frame(width: DesignTokens.dialogHostWidth, height: EditorLayout.height(650)).onChange(of: connectionIdentity) { _, _ in discoveryRequest = UUID(); discovered = [:]; discoveryInfo = nil; discoveryError = L("连接配置已更改，请重新读取设备") }
         .updateDraftGuard(host.id == "local" ? L("本机监测") : L("SSH 主机"), snapshot: draftValue, dirty: !initialDraft.isEmpty && initialDraft != draftValue, saving: saving || discovering, save: {
             saving = true; defer { saving = false }; saveError = nil

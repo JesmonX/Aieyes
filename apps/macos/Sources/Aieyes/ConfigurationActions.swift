@@ -181,6 +181,9 @@ extension AppModel {
                 next.appearance = settingsDraft.appearance; next.proxy = settingsDraft.proxy
                 next.proxyTestUrls = settingsDraft.proxyTestUrls; next.menuMetric = settingsDraft.menuMetric; next.menuQuotaRing = settingsDraft.menuQuotaRing
                 next.quotaResetNotifications = settingsDraft.quotaResetNotifications
+                next.sessionSounds = settingsDraft.sessionSounds
+                next.serverAlerts = settingsDraft.serverAlerts
+                next.webhooks = settingsDraft.webhooks
                 next.quotaAutoResume = settingsDraft.quotaAutoResume
                 next.historyShowDeletedAccounts = settingsDraft.historyShowDeletedAccounts
                 next.preciseCounting = settingsDraft.preciseCounting

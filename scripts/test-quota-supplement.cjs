@@ -36,10 +36,10 @@ function fixture(){
  const estimateRow=detail.locator('.supplement-facts .estimate-row');assert(!/容量倍率/.test(await estimateRow.innerText()),`${surface} ${width} ${style}: estimate row must not name the capacity ratio`);assert.equal(await estimateRow.evaluate(e=>getComputedStyle(e.querySelector('strong')).textAlign),'right',`${surface} ${width} ${style}: estimate values must align right`);
  assert(await detail.evaluate(e=>e.scrollWidth<=e.clientWidth+1),`${surface} ${width} ${style}: detail overflow`);
  if(surface==='floating.html' && width===450 && style==='tile'){assert((await detail.boundingBox()).height<320,'Narrow details with the analysis action row should remain compact');await page.screenshot({path:'.local/quota-supplement.png',fullPage:true});}
- await detail.locator('summary').click();assert.equal(await page.locator('[data-ring-detail]').count(),0);
+ await detail.locator('[data-close-ring-detail]').click();assert.equal(await page.locator('[data-ring-detail]').count(),0);
  await tiles.nth(1).click();assert.equal(await page.locator('[data-ring-detail] .orb-context strong').innerText(),'Claude and GPT Models');
  await page.locator('[data-ring-detail] [data-estimate]').first().click();assert.equal(await page.locator('#estimate-window').inputValue(),'Claude and GPT Models:300');await page.locator('#quota-close').click();
- await page.locator('[data-ring-detail] summary').click();
+ await page.locator('[data-ring-detail] [data-close-ring-detail]').click();
  await page.evaluate(()=>{state.provider='codex';state.accountKey='';const q=state.dashboard.quotas.find(q=>q.provider==='codex');q.identity={email:'layout@example.test'};q.windows=[300,10080].map(m=>({id:String(m),name:m===300?'5h':'7d',windowMinutes:m,usedPercent:59,resetsAt:Date.now()/1000+3600}));q.bankReset={availableCount:2,credits:[{id:'test',title:'Reset Credit',status:'available',expiresAt:1900000000},{id:'test2',title:'Weekly Reset',status:'available',expiresAt:1900000100}]};render();});
  await page.locator('button[data-quota-account="codex:c"]').click();
  const bank=page.locator('[data-agent-detail="ring-bank:codex:c"]');assert.equal(await bank.evaluate(e=>e.open),false);await bank.locator('summary').click();assert.match(await bank.innerText(),/Reset Credit/);
@@ -72,30 +72,93 @@ function fixture(){
  await page.evaluate(()=>{const q={...agyFixture.q,provider:'qoder-cn',accountId:'cn',name:'Qoder CN',plan:'pro',windows:[],meters:[{id:'userQuota',label:'Plan Credits',unit:'credits',used:25,total:2000,remaining:1975,resetsAt:1900000000},{id:'addOnQuota',label:'Addon Credits',unit:'credits',used:2,total:20,remaining:18}]};window.qoderFixture=q;document.querySelector('.quota-rings').outerHTML=AieyesQuotaRings.gridHTML([{account:{id:'cn',provider:'qoder-cn'},quota:q}]);});
  assert.equal(await page.locator('.tile-credit-facts,[data-ring-reset]').count(),0);
  if(style==='dial') {
-   assert.deepEqual(await page.locator('.qoder-credit-value .ring-swap-time').allTextContents(),['18','1975']);
+   await page.evaluate(async()=>{await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));});
+   const readings=surface==='floating.html'?['1975','18/20']:['1975/2000','18/20'];
+   assert.deepEqual(await page.locator('.dial-credit-ratio').allTextContents(),readings,`${surface} ${width}: credit ratios at normal caption size`);
    await page.locator('.quota-tile').hover();
-   assert.deepEqual(await page.locator('.qoder-credit-value .ring-swap-pct').allTextContents(),['90%','99%']);
-   assert(await page.locator('.qoder-credit-value .ring-swap-pct').first().isVisible());
-   assert(!await page.locator('.qoder-credit-value .ring-swap-time').first().isVisible());
+   assert.deepEqual(await page.locator('.dial-credit-ratio').allInnerTexts(),readings);
+   assert.equal(await page.locator('.ring-swap-pct').count(),0);
  }
- else {assert.deepEqual(await page.locator('.qoder-credit-ratio').allTextContents(),['18/20','1975/2000']);assert.deepEqual(await page.locator('.ring-num').allTextContents(),['90','99']);}
+ else {
+   assert.deepEqual(await page.locator('.qoder-credit-ratio strong').allTextContents(),['1975/2000','18/20']);
+   assert.equal(await page.locator('.ring-num').count(),0);
+ }
  assert.equal(await page.locator('.ring[data-kind="duo"] .ring-track').count(),2);
- assert.deepEqual(await page.evaluate(()=>{qoderFixture.meters.reverse();const r=AieyesQuotaRings.ring(qoderFixture);return [r.kind,r.top.meter.id,r.top.remaining,r.bottom.meter.id,r.bottom.remaining];}),['duo','addOnQuota',90,'userQuota',98.75]);
- assert.deepEqual(await page.evaluate(()=>{const r=AieyesQuotaRings.ring({...qoderFixture,provider:'qoder'});return [r.kind,r.top.remaining,r.bottom.remaining];}),['duo',90,98.75]);
- assert.equal(await page.evaluate(()=>AieyesQuotaRings.ring({...qoderFixture,meters:qoderFixture.meters.map(m=>m.id==='addOnQuota'?{...m,total:0}:m)}).top.remaining),0);
+ assert.deepEqual(await page.evaluate(()=>{qoderFixture.meters.reverse();const r=AieyesQuotaRings.ring(qoderFixture);return [r.kind,r.top.meter.id,r.top.remaining,r.bottom.meter.id,r.bottom.remaining];}),['duo','userQuota',98.75,'addOnQuota',90]);
+ assert.deepEqual(await page.evaluate(()=>{const r=AieyesQuotaRings.ring({...qoderFixture,provider:'qoder'});return [r.kind,r.top.remaining,r.bottom.remaining];}),['duo',98.75,90]);
+ assert.deepEqual(await page.evaluate(()=>{const r=AieyesQuotaRings.ring({...qoderFixture,meters:qoderFixture.meters.map(m=>m.id==='addOnQuota'?{...m,total:0,used:0,remaining:0}:m)});return [r.kind,r.top.remaining];}),['single',98.75]);
  assert.equal(await page.evaluate(()=>{qoderFixture.meters.find(m=>m.id==='addOnQuota').remaining=0;return AieyesQuotaRings.qoderCreditSum(qoderFixture);}), '1975');
- assert.equal(await page.evaluate(()=>AieyesQuotaRings.ring({...qoderFixture,meters:qoderFixture.meters.filter(m=>m.id!=='userQuota')}).kind),'empty');
- for(const label of await page.locator('.qoder-credit-value,.qoder-credit-ratio').all())assert(await label.evaluate(e=>e.scrollWidth<=e.clientWidth+1),`${width} ${style}: Qoder credit text clipped`);
+ assert.equal(await page.evaluate(()=>AieyesQuotaRings.ring({...qoderFixture,meters:qoderFixture.meters.filter(m=>m.id!=='userQuota')}).kind),'single');
+ for(const label of await page.locator('.dial-credit-ratio,.qoder-credit-ratio').all())assert(await label.evaluate(e=>{const value=e.querySelector('.dial-credit-value');return value ? value.getBoundingClientRect().width<=e.clientWidth+1 : e.scrollWidth<=e.clientWidth+1;}),`${width} ${style}: Qoder credit text clipped`);
  if(surface==='floating.html' && width===450){await page.evaluate(async()=>{await Promise.all(document.getAnimations().map(a=>a.finished.catch(()=>{})));});await page.screenshot({path:'.local/qoder-'+style+'.png',fullPage:true});}
+ await page.evaluate(()=>{window.qoderSubscribedFixture=structuredClone(qoderFixture);});
+ for (const provider of ['qoder','qoder-cn']) {
+   await page.evaluate(provider=>{
+     const q={...qoderFixture,provider,plan:'personal_standard',meters:[
+       {id:'userQuota',label:'Plan Credits',unit:'credits',used:0,total:0,remaining:0},
+       {id:'addOnQuota',label:'Addon Credits',unit:'credits',used:0,total:2100,remaining:2100}
+     ]};
+     window.qoderFixture=q;
+     state.dashboard.quotas=state.dashboard.quotas.filter(row=>row.provider!==provider).concat(q);
+     document.querySelector('.quota-rings').outerHTML=AieyesQuotaRings.gridHTML([{account:{id:q.accountId,provider},quota:q}]);
+     const card=document.createElement('div');card.id='no-plan-card';card.innerHTML=quotaCard(q);document.querySelector('#content').append(card);
+   },provider);
+   assert.equal(await page.locator('.ring[data-kind="single"] .ring-fill').count(),1,'Addon-only credits have a full ring');
+   assert.equal(await page.locator('#no-plan-card [data-meter="userQuota"]').count(),0,'Zero-capacity plan must not appear as 0/0');
+   assert.equal(await page.locator('#no-plan-card [data-meter="addOnQuota"] strong').innerText(),'2100 / 2100 Credits');
+   const label=await page.locator('button[data-quota-tile]').getAttribute('aria-label');
+   assert(!label.includes('0/0')&&!label.includes('套餐'),'Accessible text must describe only actual entitlements');
+   assert.equal(await page.evaluate(()=>AieyesQuotaRings.qoderCreditSum(qoderFixture)),'2100');
+   if(style==='dial') {
+     await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+     assert.deepEqual(await page.locator('.dial-credit-ratio').allTextContents(),surface==='floating.html'?['2100']:['2100/2100']);
+   }
+   else assert.deepEqual(await page.locator('.qoder-credit-ratio strong').allTextContents(),['2100/2100']);
+   await page.locator('button[data-quota-tile]').click();
+   assert.deepEqual(await page.locator('[data-ring-detail] .supplement-meters .meter-summary').allTextContents(),['2100 / 2100 Credits'],
+     'Expanded Qoder details show remaining credits and omit the zero-capacity plan');
+   if(surface==='floating.html' && width===450)await page.screenshot({path:'.local/qoder-addon-only-detail-'+style+'.png',fullPage:true});
+   await page.locator('[data-ring-detail] [data-close-ring-detail]').click();
+   const depleted=await page.evaluate(()=>{
+     const q={...qoderFixture,meters:qoderFixture.meters.map(m=>m.id==='addOnQuota'?{...m,used:2100,remaining:0}:m)};
+     const r=AieyesQuotaRings.ring(q);return [r.kind,r.top.remaining,AieyesQuotaRings.visibleMeters(q).length];
+   });
+   assert.deepEqual(depleted,['single',0,1],'Exhausted capacity remains visible');
+   assert.equal(await page.evaluate(()=>AieyesQuotaRings.ring({...qoderFixture,meters:[{id:'orgResourcePackage',used:20,total:100,remaining:80}]}).top.remaining),80);
+   assert.equal(await page.evaluate(()=>AieyesQuotaRings.ring({...qoderFixture,meters:qoderFixture.meters.filter(m=>m.id==='userQuota')}).kind),'empty');
+   await page.locator('#no-plan-card').evaluate(el=>el.remove());
+ }
+ if(surface==='floating.html' && width===450)await page.screenshot({path:'.local/qoder-addon-only-'+style+'.png',fullPage:true});
+ await page.evaluate(()=>{window.qoderFixture=qoderSubscribedFixture;});
  await page.evaluate(()=>{const q={...qoderFixture,provider:'deepseek',accountId:'ds',name:'DeepSeek',meters:[],balances:[{currency:'CNY',total:'100',granted:'25',toppedUp:'75'}]};window.dsFixture=q;document.querySelector('.quota-rings').outerHTML=AieyesQuotaRings.gridHTML([{account:{id:'ds',provider:'deepseek'},quota:q}]);});
  assert.equal(await page.evaluate(()=>AieyesQuotaRings.ring(dsFixture).split.share),.25);
  assert.equal(await page.locator('.ring-granted').count(),1);
  assert.equal(await page.locator('.ring-paid').count(),1);
- assert.match(await page.locator('.balance-granted').textContent(),/¥25/);
- assert.match(await page.locator('.balance-paid').textContent(),/¥75/);
+ if (style==='dial') {
+   assert.match(await page.locator('.balance-granted').textContent(),/¥25/);
+   assert.match(await page.locator('.balance-paid').textContent(),/¥75/);
+ } else {
+   assert.equal(await page.locator('.ring-center').innerText(),'¥100','The small DeepSeek ring shows its total balance');
+   assert.equal(await page.locator('.balance-granted,.balance-paid').count(),0);
+ }
  for(const amounts of [[0,100],[25,0],[-1,100],['bad',100]]) {
    const split=await page.evaluate(([g,p])=>AieyesQuotaRings.ring({...dsFixture,balances:[{currency:'CNY',total:'100',granted:String(g),toppedUp:String(p)}]}).split,amounts);
    assert.equal(Boolean(split),amounts[0]===25);
+ }
+ if (style==='tile') {
+   assert.match(await page.locator('.tile-balance-line').first().innerText(),/总额\s*¥100/);
+   assert.equal(await page.locator('[data-balance-secondary]:visible').count(),await page.locator('.tile-balance-facts').evaluate(el=>el.clientWidth>=115) ? 2 : 0);
+   for(const [total,granted,toppedUp] of [['230.56','30.00','200.56'],['12345.67','45.67','12300.00']]) {
+     await page.evaluate(balance=>{const q={...dsFixture,balances:[{currency:'CNY',...balance}]};document.querySelector('.quota-rings').outerHTML=AieyesQuotaRings.gridHTML([{account:{id:'ds',provider:'deepseek'},quota:q}]);},{total,granted,toppedUp});
+     await page.evaluate(()=>document.fonts.ready);
+     await page.waitForFunction(()=>{const value=document.querySelector('.tile-balance-value'),outer=value.parentElement.getBoundingClientRect(),inner=value.getBoundingClientRect();return inner.width>0&&inner.left>=outer.left-.25&&inner.right<=outer.right+.25;});
+     assert.equal(await page.locator('.tile-balance-total').innerText(),'¥'+total,'The complete decimal balance fits inside the small ring');
+   }
+   const balanceRing=page.locator('.tile-balance-total').locator('..').locator('..'),original=await balanceRing.getAttribute('style');
+   await balanceRing.evaluate(el=>el.style.setProperty('--ring-size','140px'));
+   await page.waitForFunction(()=>document.querySelector('.tile-balance-total').style.getPropertyValue('--balance-scale')==='1');
+   await balanceRing.evaluate((el,style)=>el.setAttribute('style',style),original);
+   await page.waitForFunction(()=>Number(document.querySelector('.tile-balance-total').style.getPropertyValue('--balance-scale'))<1);
  }
  assert(await page.locator('.quota-rings').evaluate(e=>e.scrollWidth<=e.clientWidth+1),`DeepSeek overflow: ${surface} ${width} ${style}`);
  if(surface==='floating.html' && width===450)await page.screenshot({path:'.local/deepseek-'+style+'.png',fullPage:true});
@@ -126,9 +189,21 @@ function fixture(){
  assert.equal(await kiroTiles.locator('[data-ring-reset]').count(),3,'Every bucket keeps its own reset, including unknown capacity');
  assert.deepEqual(await kiroTiles.locator('[data-ring-reset]').allTextContents(),['1d','7d','2d']);
  if(style==='dial'){
-   assert.deepEqual(await kiroTiles.locator('.meter-credit-value .ring-swap-time').allTextContents(),['1975.25','75','—']);
-   await kiroTiles.first().focus();assert(await kiroTiles.first().locator('.ring-swap-pct').isVisible());
- } else assert.deepEqual(await kiroTiles.locator('.meter-credit-ratio').allTextContents(),['1975.25/2000','75/100','—/—']);
+   await page.evaluate(()=>document.fonts.ready);
+   await page.waitForFunction(()=>document.querySelector('[data-quota-account="kiro:kiro-fixture"] .dial-credit-value').textContent==='1975.25');
+   assert.deepEqual(await kiroTiles.locator('.dial-credit-ratio').allTextContents(),['1975.25','75/100','—']);
+   assert.match(await kiroTiles.first().locator('.dial-credit-ratio').getAttribute('title'),/1975\.25\/2000/,'Full precision and capacity remain in the tooltip');
+   assert(await kiroTiles.locator('.dial-credit-ratio').evaluateAll(els=>els.every(el=>getComputedStyle(el).fontSize===getComputedStyle(el).getPropertyValue('--font-caption').trim())), 'Credit readings keep the normal caption size');
+   const ring=kiroTiles.first().locator('.ring'),original=await ring.getAttribute('style');
+   await ring.evaluate(el=>el.style.setProperty('--ring-size','140px'));
+   await page.waitForFunction(()=>document.querySelector('[data-quota-account="kiro:kiro-fixture"] .dial-credit-value').textContent==='1975.25/2000');
+   await ring.evaluate((el,style)=>el.setAttribute('style',style),original);
+   await page.waitForFunction(()=>document.querySelector('[data-quota-account="kiro:kiro-fixture"] .dial-credit-value').textContent==='1975.25');
+   // Real keyboard navigation activates :focus-visible even after pointer interactions.
+   await kiroTiles.first().focus();await page.keyboard.press('Tab');await page.keyboard.press('Shift+Tab');
+   assert(await kiroTiles.first().locator('.dial-credit-ratio').isVisible());
+   assert.equal(await kiroTiles.first().locator('.ring-swap-pct').count(),0);
+ } else assert.deepEqual(await kiroTiles.locator('.meter-credit-ratio').allTextContents(),['1975.25/2000','75/100','—']);
  assert(await page.locator('.quota-rings').evaluate(e=>e.scrollWidth<=e.clientWidth+1),`Kiro overflow: ${surface} ${width} ${style}`);
  for(const label of await kiroTiles.locator('.meter-credit-ratio,.ring-center,.tile-times').all())assert(await label.evaluate(e=>e.scrollWidth<=e.clientWidth+1),`Kiro clipped: ${surface} ${width} ${style}`);
  if(surface==='floating.html'&&width===450){await page.evaluate(async()=>{await Promise.all(document.getAnimations().map(a=>a.finished.catch(()=>{})));});await page.screenshot({path:'.local/kiro-'+style+'-collapsed.png',fullPage:true});}
@@ -141,7 +216,7 @@ function fixture(){
  await page.evaluate(()=>{kiroFixture.meters.reverse();AieyesQuotaRings.replace(kiroFixture);});
  assert.equal(await page.locator('[aria-expanded=true][data-quota-tile]').getAttribute('data-quota-tile'),selected,'Refreshing or reordering buckets preserves the open ring');
  if(surface==='floating.html'&&width===450){await page.evaluate(async()=>{await Promise.all(document.getAnimations().map(a=>a.finished.catch(()=>{})));});await page.screenshot({path:'.local/kiro-'+style+'-expanded.png',fullPage:true});}
- await page.locator('[data-ring-detail] summary').click();assert.equal(await page.locator('[data-ring-detail]').count(),0);
+ await page.locator('[data-ring-detail] [data-close-ring-detail]').click();assert.equal(await page.locator('[data-ring-detail]').count(),0);
  assert.equal(await page.evaluate(()=>AieyesQuotaRings.models({...kiroFixture,meters:kiroFixture.meters.slice(0,1)}).length),1);
  assert.equal(await page.evaluate(()=>AieyesQuotaRings.models({...kiroFixture,meters:[]})[0].ring.kind),'empty');
  assert.deepEqual(errors,[]);await page.close();

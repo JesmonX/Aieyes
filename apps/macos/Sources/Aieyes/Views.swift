@@ -198,14 +198,20 @@ extension EnvironmentValues {
 /// Content x-offset and width inside an `EdgeFadingScroller`.
 struct EdgeFadingScrollerMetrics: PreferenceKey {
     static let defaultValue: [CGFloat] = [0, 0]
-    static func reduce(value: inout [CGFloat], nextValue: () -> [CGFloat]) { value = nextValue() }
+    static func reduce(value: inout [CGFloat], nextValue: () -> [CGFloat]) {
+        // Unmeasured siblings must not replace the scroll content's actual geometry.
+        let next = nextValue()
+        if next[1] > 0 { value = next }
+    }
 }
 /// A single-line chip row that fades only the edge hiding chips, and keeps the selected chip in view.
 /// Chips must carry `.id(value)` matching `selection`.
 struct EdgeFadingScroller<Content: View, Selection: Hashable>: View {
     var selection: Selection
     var fade: CGFloat = 24
+    var edgeControls = false
     @ViewBuilder var content: Content
+    private enum Boundary: Hashable { case start, end }
     @State private var offset: CGFloat = 0
     @State private var contentWidth: CGFloat = 0
     @State private var viewport: CGFloat = 0
@@ -218,7 +224,11 @@ struct EdgeFadingScroller<Content: View, Selection: Hashable>: View {
         let edges = Self.overflow(offset: offset, contentWidth: contentWidth, viewport: viewport)
         ScrollViewReader { proxy in
             ScrollView(.horizontal) {
-                content.background(GeometryReader { geometry in
+                HStack(spacing: 0) {
+                    if edgeControls { Color.clear.frame(width: 1).id(Boundary.start).accessibilityHidden(true) }
+                    content
+                    if edgeControls { Color.clear.frame(width: 1).id(Boundary.end).accessibilityHidden(true) }
+                }.background(GeometryReader { geometry in
                     Color.clear.preference(key: EdgeFadingScrollerMetrics.self, value: [geometry.frame(in: .named(space)).minX, geometry.size.width])
                 })
             }
@@ -238,10 +248,28 @@ struct EdgeFadingScroller<Content: View, Selection: Hashable>: View {
                     LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: edges.end ? fade : 0)
                 }
             }
+            .overlay(alignment: .leading) {
+                if edgeControls && edges.start { edgeButton(.start, proxy: proxy) }
+            }
+            .overlay(alignment: .trailing) {
+                if edgeControls && edges.end { edgeButton(.end, proxy: proxy) }
+            }
             .accessibilityValue(edges.start || edges.end ? L("可左右滚动查看更多") : "")
             .onAppear { proxy.scrollTo(selection, anchor: .center) }
             .onChange(of: selection) { _, value in withMotion(.spring) { proxy.scrollTo(value, anchor: .center) } }
         }
+    }
+    private func edgeButton(_ edge: Boundary, proxy: ScrollViewProxy) -> some View {
+        let start = edge == .start
+        let title = start ? L("向左查看更多") : L("向右查看更多")
+        return Button {
+            withMotion(.spring) { proxy.scrollTo(edge, anchor: start ? .leading : .trailing) }
+        } label: {
+            Image(systemName: start ? "chevron.left" : "chevron.right")
+                .font(AppFont.caption.weight(.semibold)).frame(width: 24, height: 24)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).help(title).accessibilityLabel(title)
     }
 }
 
@@ -432,7 +460,7 @@ struct RootView: View, Equatable {
         WhatsNewBanner(service: model.outbound) { model.openWhatsNew() }
         if model.settings.sources.isEmpty && model.settings.accounts.isEmpty { connectionGuide }
         // One chip row (not ViewThatFits) so the sliding selection has a single matched source.
-        EdgeFadingScroller(selection: filters.provider) { HStack(spacing: 4) { agentButtons }.motion(.spring, value: filters.provider) }
+        EdgeFadingScroller(selection: filters.provider, edgeControls: true) { HStack(spacing: 4) { agentButtons }.motion(.spring, value: filters.provider) }
         sessionStrip
         Surface(spacing: 6, padding: 12) {
             ViewThatFits(in: .horizontal) {
@@ -790,18 +818,29 @@ private struct SurfaceHeader: View {
 private struct SurfaceFooter: View {
     @SurfaceModel var model: AppModel
     var compact: Bool, activePage: String
-    private var footerStatus: String { (activePage == "servers" ? model.serverStatusText : model.statusText) + L(" · 网络：") + (model.networkBusy ? L("测试中…") : model.networkTest?.label ?? L("连接未测试")) }
+    @AppStorage(NativePanelKey.panelWidth.rawValue) private var panelWidth = PanelWidth.standard.rawValue
+    @State private var statusDetailsOpen = false
+    private var narrowPanel: Bool { compact && panelWidth == PanelWidth.compact.rawValue }
+    private var syncStatus: String { activePage == "servers" ? model.serverStatusText : model.statusText }
+    private var footerStatus: String { syncStatus + L(" · 网络：") + (model.networkBusy ? L("测试中…") : model.networkTest?.label ?? L("连接未测试")) }
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
         let _ = interfaceLanguage;
         VStack(alignment: .leading, spacing: compact ? 3 : 8) {
-            // Read-only status (M-15): refreshing has its own button, menu item and ⌘R.
-            HStack(spacing: 6) {
-                Circle().fill(model.busy || model.quotaBusy || model.serverBusy ? Palette.accent : !model.actionFailures.isEmpty ? Palette.danger : (activePage == "servers" ? model.hasStaleHosts : model.hasStaleUsage) ? Palette.warn : Palette.ok).frame(width: 7, height: 7)
-                Text(footerStatus).font(.system(size: compact ? DesignTokens.fontCaption : DesignTokens.fontSecondary)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
-            }.frame(maxWidth: .infinity, alignment: .leading)
-                .help(footerStatus + "\n" + (model.networkTest?.detail ?? L("可从更多菜单测试出站连接")))
-                .accessibilityElement(children: .combine)
+            if narrowPanel {
+                Button { statusDetailsOpen.toggle() } label: { statusLine(syncStatus) }
+                    .accessibilityHint(L("状态详情"))
+                    .popover(isPresented: $statusDetailsOpen, arrowEdge: .bottom) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(L("状态详情")).font(AppFont.section)
+                            Text(footerStatus)
+                            Text(model.networkTest?.detail ?? L("可从更多菜单测试出站连接")).font(AppFont.caption).foregroundStyle(.secondary)
+                        }.padding(14).frame(width: 290, alignment: .leading)
+                    }
+            } else {
+                statusLine(footerStatus)
+                    .help(footerStatus + "\n" + (model.networkTest?.detail ?? L("可从更多菜单测试出站连接")))
+            }
             // The main window keeps global actions in the menu bar and toolbar; only the panel repeats them.
             if compact { HStack(spacing: 8) {
                 Spacer(minLength: 0)
@@ -817,6 +856,12 @@ private struct SurfaceFooter: View {
                 } label: { Image(systemName: "ellipsis").frame(width: DesignTokens.iconButtonSize, height: DesignTokens.iconButtonSize).contentShape(Rectangle()) }.menuStyle(.borderlessButton).menuIndicator(.hidden).tint(Color.primary).fixedSize().accessibilityLabel(L("更多操作")).help(L("面板账户、固定、出站测试与退出"))
             } }
             }.buttonStyle(.plain).padding(.horizontal, compact ? DesignTokens.panelChromeInset : 28).padding(.vertical, compact ? DesignTokens.panelFootPaddingY : 10)
+    }
+    private func statusLine(_ text: String) -> some View {
+        HStack(spacing: 6) {
+            Circle().fill(model.busy || model.quotaBusy || model.serverBusy ? Palette.accent : !model.actionFailures.isEmpty ? Palette.danger : (activePage == "servers" ? model.hasStaleHosts : model.hasStaleUsage) ? Palette.warn : Palette.ok).frame(width: 7, height: 7)
+            Text(text).font(.system(size: compact ? DesignTokens.fontCaption : DesignTokens.fontSecondary)).foregroundStyle(.secondary).lineLimit(1)
+        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()).accessibilityElement(children: .combine)
     }
 }
 
@@ -923,6 +968,7 @@ struct Sparkline: Shape {
 private final class UsageChartData {
     let days: [Aggregate], rows: [DayModel], models: [String], dates: [String], axisDates: [String]
     let grouped: [String: [DayModel]]
+    let modelsByTokens: [String], modelsByCost: [String]
     private static let cache: NSCache<NSString, UsageChartData> = { let value = NSCache<NSString, UsageChartData>(); value.countLimit = 8; value.totalCostLimit = 8 * 1024 * 1024; return value }()
     static func get(days: [Aggregate], rows: [DayModel]) -> UsageChartData {
         var hash = Hasher()
@@ -938,6 +984,13 @@ private final class UsageChartData {
         models = Array(Set(rows.map(\.model))).sorted(); dates = days.map(\.key)
         axisDates = days.enumerated().filter { $0.offset % max(1, days.count / 7) == 0 }.map { $0.element.key }
         grouped = Dictionary(grouping: rows, by: \.day)
+        var tokens: [String: Double] = [:], costs: [String: Double] = [:]
+        for row in rows {
+            tokens[row.model, default: 0] += row.usage.total
+            costs[row.model, default: 0] += row.usage.cost
+        }
+        modelsByTokens = models.sorted { (-tokens[$0, default: 0], $0) < (-tokens[$1, default: 0], $1) }
+        modelsByCost = models.sorted { (-costs[$0, default: 0], $0) < (-costs[$1, default: 0], $1) }
     }
 }
 struct UsageChart: View, Equatable {
@@ -947,7 +1000,7 @@ struct UsageChart: View, Equatable {
     var modelNames: [String: String] = [:]
     @State private var selected: String?
     @State private var hidden = Set<String>()
-    @AppStorage("analysis.modelLegendExpanded") private var legendExpanded = true
+    @AppStorage("analysis.moreModelsExpanded") private var legendExpanded = false
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.days == rhs.days && lhs.rows == rhs.rows && lhs.cost == rhs.cost && lhs.modelNames == rhs.modelNames
     }
@@ -1052,9 +1105,15 @@ struct UsageChart: View, Equatable {
         }.frame(height: DesignTokens.chartReadingHeight, alignment: .leading)
     }
     private var modelLegend: some View {
-        DisclosureGroup(L("模型图例"), isExpanded: $legendExpanded) {
-            FlowLayout { ForEach(models, id: \.self) { name in legendButton(name) } }
-        }.font(AppFont.secondary)
+        let ranked = cost ? data.modelsByCost : data.modelsByTokens
+        return VStack(alignment: .leading, spacing: 6) {
+            FlowLayout { ForEach(Array(ranked.prefix(5)), id: \.self) { name in legendButton(name) } }
+            if ranked.count > 5 {
+                DisclosureGroup(L("其他模型（{0}）", ranked.count - 5), isExpanded: $legendExpanded) {
+                    FlowLayout { ForEach(Array(ranked.dropFirst(5)), id: \.self) { name in legendButton(name) } }
+                }
+            }
+        }.font(AppFont.secondary).accessibilityElement(children: .contain).accessibilityLabel(L("模型图例"))
     }
     private func legendButton(_ name: String) -> some View {
         UsageModelLegendButton(name: name, title: modelNames[name] ?? name,
@@ -1611,21 +1670,22 @@ struct QuotaCard: View, Equatable {
     private var barTint: Color { Palette.knownCategory(quota.provider) ?? Palette.neutralTint }
     private var displayedMeters: [QuotaMeter] { expanded ? quota.visibleMeters : Array(quota.visibleMeters.prefix(2)) }
     private func meterContent(_ meter: QuotaMeter, stacked: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        let title = isQoderCredits(quota) ? qoderCreditLabel(meter) : L(meter.label)
+        return VStack(alignment: .leading, spacing: 5) {
             if stacked {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(L(meter.label)).foregroundStyle(.secondary)
+                    Text(title).foregroundStyle(.secondary)
                     Text(quota.meterSummary(meter)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75).numericTransition(value: quota.meterSummary(meter))
                 }.font(AppFont.secondary).frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 ViewThatFits(in: .horizontal) {
-                    HStack { Text(L(meter.label)).foregroundStyle(.secondary).fixedSize(); Spacer(minLength: 6); Text(quota.meterSummary(meter)).monospacedDigit().fixedSize() }
-                    VStack(alignment: .leading, spacing: 3) { Text(L(meter.label)).foregroundStyle(.secondary); Text(quota.meterSummary(meter)).monospacedDigit().fixedSize(horizontal: false, vertical: true) }
+                    HStack { Text(title).foregroundStyle(.secondary).fixedSize(); Spacer(minLength: 6); Text(quota.meterSummary(meter)).monospacedDigit().fixedSize() }
+                    VStack(alignment: .leading, spacing: 3) { Text(title).foregroundStyle(.secondary); Text(quota.meterSummary(meter)).monospacedDigit().fixedSize(horizontal: false, vertical: true) }
                 }.font(AppFont.secondary)
             }
             if let fraction = meter.fraction { ResourceBar(percent: 100 - fraction * 100, tint: Palette.quotaBar(fraction * 100, healthy: barTint)) }
             if expanded, let reset = meter.resetsAt, reset > 0 { Text(L("重置 ") + Format.date(reset)).font(AppFont.caption).foregroundStyle(.secondary) }
-        }.accessibilityElement(children: .combine).accessibilityLabel(L(meter.label) + "，" + quota.meterSummary(meter))
+        }.accessibilityElement(children: .combine).accessibilityLabel(title + "，" + quota.meterSummary(meter))
     }
     private var agyGroups: [String] {
         quota.windows.reduce(into: [String]()) { result, w in
@@ -1757,7 +1817,7 @@ struct QuotaCard: View, Equatable {
             if expanded {
             balanceContent
             if quota.groupsWindows { agyWindows }
-            else if !quota.windows.isEmpty { LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: expanded ? 1 : 2), alignment: .leading, spacing: expanded ? 14 : 8) {
+            else if !quota.windows.isEmpty { BalancedGridLayout(minimumWidth: 155, spacing: 12, maximumColumns: 2) {
             ForEach(quota.windows) { window in
                 VStack(spacing: 6) {
                     ViewThatFits(in: .horizontal) {
@@ -1770,6 +1830,7 @@ struct QuotaCard: View, Equatable {
             }
             }
             }
+            VStack(alignment: .leading, spacing: 6) {
             if let onEstimate, !quota.groupsWindows, quota.windows.contains(where: { $0.windowMinutes == CoreContract.fiveHourMinutes || $0.windowMinutes == CoreContract.weekMinutes }) || estimate != nil {
                 EstimateEntry(records: quotaHistory.isEmpty ? [estimate].compactMap { $0 } : quotaHistory, quota: quota) { onEstimate(nil) }
             }
@@ -1778,6 +1839,7 @@ struct QuotaCard: View, Equatable {
                 CreditBalanceLabel(balance: quota.credits, estimate: bestCredit).fixedSize(horizontal: false, vertical: true)
                     .help(quota.creditsUpdatedAt.map { L("更新于 ") + Format.date($0) } ?? L("尚未取得 credits 信息"))
                 if let onCredits { EstimateEntry(records: creditHistory.isEmpty ? [creditEstimate].compactMap { $0 } : creditHistory, credits: true, action: onCredits) }
+            }
             }
             if expanded, let bank = quota.bankReset {
                 Divider().opacity(0.5)
@@ -1922,6 +1984,7 @@ struct ServerCard: View, Equatable {
                                 ForEach(networks) { net in VStack(spacing: 4) {
                                     metricRow(net.id, "↓ \(Format.speed(net.rxBytesPerSecond))")
                                     metricRow("", "↑ \(Format.speed(net.txBytesPerSecond))")
+                                    if host.shows("networkTotals") { metricRow(L("累计流量"), "↓ \(Format.bytes(net.rxBytes)) · ↑ \(Format.bytes(net.txBytes))") }
                                     if host.shows("networkErrors") { metricRow(L("错误 / 丢包"), "\(Format.counterTotal(net.rxErrors, net.txErrors)) / \(Format.counterTotal(net.rxDrops, net.txDrops))") }
                                 }.padding(.vertical, 3) }
                             } label: { MetricHeading(icon: "network", title: L("网络"), value: L("{0} 个网卡" , networks.count)) }
@@ -2035,10 +2098,14 @@ struct ServerResourceSummary: View {
             }
             if host.metrics.contains("network") {
                 let networks = host.selectedDevices("network", sample?.network)
-                BalancedGridLayout(minimumWidth: 290, spacing: 9) {
-                    ForEach(networks) { net in
-                        HStack { Text(net.id).lineLimit(1); Spacer(); let speed = "↓ " + Format.speed(net.rxBytesPerSecond) + " · ↑ " + Format.speed(net.txBytesPerSecond); Text(speed).monospacedDigit().numericTransition(value: speed) }.font(AppFont.caption).padding(10).background(Palette.category("network").opacity(Palette.tintSurfaceOpacity), in: RoundedRectangle(cornerRadius: DesignTokens.radiusOverlay))
-                    }
+                if let net = networks.first(where: { $0.id.range(of: #"^(?:vEthernet|Hyper-V|Loopback|Virtual|VMware|utun|awdl|llw|bridge|docker|veth|tun|tap)"#, options: [.regularExpression, .caseInsensitive]) == nil }) ?? networks.first {
+                    HStack {
+                        Text(net.id).lineLimit(1)
+                        Spacer()
+                        let speed = "↓ " + Format.speed(net.rxBytesPerSecond) + " · ↑ " + Format.speed(net.txBytesPerSecond)
+                        Text(speed).monospacedDigit().numericTransition(value: speed)
+                    }.font(AppFont.caption).padding(10)
+                        .background(Palette.category("network").opacity(Palette.tintSurfaceOpacity), in: RoundedRectangle(cornerRadius: DesignTokens.radiusOverlay))
                 }
             }
             ViewThatFits(in: .horizontal) {
@@ -2047,16 +2114,6 @@ struct ServerResourceSummary: View {
             }.font(AppFont.caption).foregroundStyle(.secondary)
             if expanded, host.shows("uptime") {
                 Text(L("连续运行 ") + Format.uptime(sample?.uptime)).font(AppFont.secondary).monospacedDigit().foregroundStyle(.secondary)
-            }
-            if expanded, host.shows("networkTotals"), host.metrics.contains("network") {
-                let networks = host.selectedDevices("network", sample?.network)
-                if networks.isEmpty { Text(sample?.network == nil ? L("累计流量 —") : L("累计流量 无已选网卡")).font(AppFont.secondary).foregroundStyle(.secondary) }
-                ForEach(networks) { net in
-                    ViewThatFits(in: .horizontal) {
-                        HStack { Text(net.id + L(" 累计")); Text("↓ \(Format.bytes(net.rxBytes)) · ↑ \(Format.bytes(net.txBytes))").monospacedDigit() }
-                        VStack(alignment: .leading, spacing: 3) { Text(net.id + L(" 累计")); Text("↓ \(Format.bytes(net.rxBytes)) · ↑ \(Format.bytes(net.txBytes))").monospacedDigit() }
-                    }.font(AppFont.secondary).foregroundStyle(.secondary)
-                }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
