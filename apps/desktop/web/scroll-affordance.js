@@ -28,7 +28,9 @@
     }
     if(hasClip)clipped.add(el);else clipped.delete(el);
   };
-  const sizes=new ResizeObserver(rows=>{const hosts=new Set(rows.map(({target})=>owners.get(target)));for(const el of hosts)if(el?.isConnected)update(el,true);});
+  const pending=new Set();let frame=0;
+  const schedule=el=>{pending.add(el);if(!frame)frame=requestAnimationFrame(()=>{frame=0;for(const host of pending)if(host.isConnected)update(host,true);pending.clear();});};
+  const sizes=new ResizeObserver(rows=>{for(const {target} of rows){const host=owners.get(target);if(host?.isConnected)schedule(host);}});
   const mount=node=>{
     if(!(node instanceof Element))return;
     const hosts=new Set([...(node.matches(SCROLLER)?[node]:[]),...node.querySelectorAll(SCROLLER)]),owner=node.closest(SCROLLER);if(owner)hosts.add(owner);
@@ -68,7 +70,9 @@
     const start=active.offsetLeft,end=start+active.offsetWidth;
     if(start<el.scrollLeft+FADE)el.scrollLeft=start-FADE;else if(end>el.scrollLeft+el.clientWidth-FADE)el.scrollLeft=end-el.clientWidth+FADE;
   };
-  const sizes=new ResizeObserver(rows=>{for(const {target} of rows){if(target.isConnected)update(target);else{sizes.unobserve(target);mounted.delete(target);}}});
+  const pending=new Set();let frame=0;
+  const schedule=el=>{pending.add(el);if(!frame)frame=requestAnimationFrame(()=>{frame=0;for(const scroller of pending)if(scroller.isConnected)update(scroller);pending.clear();});};
+  const sizes=new ResizeObserver(rows=>{for(const {target} of rows){if(target.isConnected)schedule(target);else{sizes.unobserve(target);mounted.delete(target);}}});
   const mount=node=>{
     if(node.nodeType!==1)return;
     for(const el of [...(node.matches(SCROLLER)?[node]:[]),...node.querySelectorAll(SCROLLER)]){if(!mounted.has(el)){mounted.add(el);sizes.observe(el);}reveal(el);update(el);}
@@ -104,7 +108,9 @@
     const max=el.scrollHeight-el.clientHeight,value=[el.scrollTop>1&&'start',el.scrollTop<max-1&&'end'].filter(Boolean).join(' ');
     if((el.dataset.voverflow??'')!==value){if(value)el.dataset.voverflow=value;else delete el.dataset.voverflow;}
   };
-  const sizes=new ResizeObserver(rows=>{for(const {target} of rows){if(target.isConnected)update(target);else{sizes.unobserve(target);mounted.delete(target);}}});
+  const pending=new Set();let frame=0;
+  const schedule=el=>{pending.add(el);if(!frame)frame=requestAnimationFrame(()=>{frame=0;for(const nav of pending)if(nav.isConnected)update(nav);pending.clear();});};
+  const sizes=new ResizeObserver(rows=>{for(const {target} of rows){if(target.isConnected)schedule(target);else{sizes.unobserve(target);mounted.delete(target);}}});
   const mount=node=>{
     if(node.nodeType!==1)return;
     for(const el of [...(node.matches(NAV)?[node]:[]),...node.querySelectorAll(NAV)]){if(!mounted.has(el)){mounted.add(el);sizes.observe(el);}update(el);}

@@ -47,13 +47,7 @@ pub fn default_for_provider(provider: &str) -> Option<AutoValuationConfig> {
     .then(AutoValuationConfig::default_enabled)
 }
 pub fn default_for_source(s: &Source) -> Option<AutoValuationConfig> {
-    if s.path.trim().is_empty() {
-        return None;
-    }
-    if s.provider == "custom" {
-        return (!s.quota_command.trim().is_empty()).then(AutoValuationConfig::default_enabled);
-    }
-    if !s.quota_command.trim().is_empty() {
+    if s.path.trim().is_empty() || !s.quota_command.trim().is_empty() {
         return None;
     }
     default_for_provider(&s.provider)
