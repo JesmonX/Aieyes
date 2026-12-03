@@ -1,4 +1,4 @@
-//! Opt-in source-level valuation. Ambiguous intervals never enter either cost pool.
+//! Source-level automatic valuation (enabled by default on valuation-capable history sources). Ambiguous intervals never enter either cost pool.
 use crate::{
     Engine,
     estimates::{CreditEstimate, Estimate, EstimateCommon, QuotaEstimate},
@@ -29,6 +29,34 @@ pub struct AutoValuationConfig {
     /// Read old consent modes for migration; classification now always follows evidence.
     #[serde(skip_serializing)]
     pub mode: String,
+}
+impl AutoValuationConfig {
+    pub fn default_enabled() -> Self {
+        Self {
+            enabled: true,
+            consent_version: CONSENT_VERSION,
+            mode: String::new(),
+        }
+    }
+}
+pub fn default_for_provider(provider: &str) -> Option<AutoValuationConfig> {
+    matches!(
+        provider,
+        "codex" | "claude" | "antigravity" | "zcode" | "opencode" | "kimi"
+    )
+    .then(AutoValuationConfig::default_enabled)
+}
+pub fn default_for_source(s: &Source) -> Option<AutoValuationConfig> {
+    if s.path.trim().is_empty() {
+        return None;
+    }
+    if s.provider == "custom" {
+        return (!s.quota_command.trim().is_empty()).then(AutoValuationConfig::default_enabled);
+    }
+    if !s.quota_command.trim().is_empty() {
+        return None;
+    }
+    default_for_provider(&s.provider)
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -2058,6 +2086,29 @@ mod tests {
         );
         let old: Source = serde_json::from_value(json!({"id":"old","provider":"codex"})).unwrap();
         assert!(old.auto_valuation.is_none());
+
+        // Upgrading pre-v13 settings enables automatic valuation by default on eligible sources,
+        // while preserving explicit opt-outs once at v13.
+        let mut legacy: Settings = serde_json::from_value(json!({
+            "version": 12,
+            "sources": [
+                {"id": "c", "provider": "codex", "path": "/codex"},
+                {"id": "d", "provider": "deepseek", "path": ""},
+                {"id": "b", "provider": "codebuddy", "path": "/buddy"}
+            ]
+        }))
+        .unwrap();
+        legacy.migrate();
+        assert_eq!(legacy.version, 13);
+        assert_eq!(
+            legacy.sources[0].auto_valuation,
+            Some(AutoValuationConfig::default_enabled())
+        );
+        assert!(legacy.sources[1].auto_valuation.is_none());
+        assert!(legacy.sources[2].auto_valuation.is_none());
+        legacy.sources[0].auto_valuation = None;
+        legacy.migrate();
+        assert!(legacy.sources[0].auto_valuation.is_none());
     }
     #[test]
     fn automatic_subscription_sampling_keeps_shared_history_unattributed() {

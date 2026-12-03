@@ -14,7 +14,7 @@
   const formatNote = (format) => ({ text: AieyesI18n.t("以 POST 发送纯文本，标题与内容各占一行。"), bark: AieyesI18n.t("填写 Bark 推送地址，以设备密钥结尾。"), slack: AieyesI18n.t("填写 Slack Incoming Webhook 地址。"), wechat: AieyesI18n.t("填写企业微信群机器人的 Webhook 地址。"), feishu: AieyesI18n.t("填写飞书群机器人的 Webhook 地址。") })[format] ?? AieyesI18n.t("以 POST 发送 JSON，含 event、title、text、at 与 data 字段。");
   function host(url) {try {return new URL(String(url).trim()).hostname;} catch (_) {return '';}}
   function valid(url) {try {const parsed = new URL(String(url).trim());return ['http:', 'https:'].includes(parsed.protocol) && Boolean(parsed.hostname);} catch (_) {return false;}}
-  const toggle = (attribute, checked, label, disabled = false) => `<label class="quota-confirm"><input type="checkbox" role="switch" ${attribute} ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''}>${label}</label>`;
+  const toggle = (attribute, checked, label, disabled = false) => `<div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" ${attribute} ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''}>${label}</label></div>`;
   function testHTML(id) {
     const test = tests.get(id);
     if (test === 'delivered') return `<p class="webhook-test ok" role="status">${uiIcon('checked')}${AieyesI18n.t("测试消息已送达")}</p>`;
@@ -29,7 +29,7 @@
     const p = preferences(),full = p.targets.length >= MAX;
     return `<section class="card webhook-settings" data-settings-section="webhook"><h2>Webhook</h2>${toggle('id="webhooks-enabled"', p.enabled, AieyesI18n.t("发送 Webhook 通知"))}<p class="muted tiny">${AieyesI18n.t("事件发生时向接收地址发送一条消息：会话消息包含 Agent、机器与项目文件夹名，额度消息包含账户与额度窗口，服务器消息包含主机与使用率。")}</p></section>`
       + `<section class="card webhook-targets" data-settings-section="targets"><h2>${AieyesI18n.t("接收地址")}</h2>${p.targets.length ? `<div class="webhook-list">${p.targets.map(rowHTML).join('')}</div>` : `<p class="muted">${AieyesI18n.t("尚未添加接收地址")}</p>`}<div class="actions"><button type="button" id="webhook-add" ${full ? 'disabled' : ''}>${AieyesI18n.t("添加地址")}</button>${full ? `<span class="muted tiny">${AieyesI18n.t("最多 8 个接收地址")}</span>` : ''}</div></section>`
-      + `<section class="card webhook-events" data-settings-section="events"><h2>${AieyesI18n.t("通知事件")}</h2>${EVENTS.map(([key, label]) => toggle(`data-webhook-event="${key}"`, p[key], AieyesI18n.t(label))).join('')}<p class="muted tiny">${AieyesI18n.t("额度重置发送每一次已确认的重置；服务器告警使用“通知”中的阈值与持续时间。")}</p></section>`;
+      + `<section class="card webhook-events" data-settings-section="events"><h2>${AieyesI18n.t("通知事件")}</h2><div class="setting-rows-list">${EVENTS.map(([key, label]) => toggle(`data-webhook-event="${key}"`, p[key], AieyesI18n.t(label))).join('')}</div><p class="muted tiny">${AieyesI18n.t("额度重置发送每一次已确认的重置；服务器告警使用“通知”中的阈值与持续时间。")}</p></section>`;
   }
   // Saves one change on top of the stored settings; the page repaints from the saved value.
   async function save(change) {

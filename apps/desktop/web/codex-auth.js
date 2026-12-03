@@ -155,7 +155,7 @@
     const revision = flow,p = info?.profiles.find((p) => p.id === profileId),dialog = document.createElement('dialog');
     loginReview = dialog;
     dialog.className = 'editor-dialog';dialog.id = 'codex-login-confirm';
-    dialog.innerHTML = `<h2>${p ? AieyesI18n.t("重新登录") : AieyesI18n.t("添加 Codex 账户")}</h2><p>${AieyesI18n.t("默认以邮箱命名，可在账户设置中修改。")}</p><p>${AieyesI18n.t("将在{0}保存登录。{1}", selected().hostId ? AieyesI18n.t("服务器") : AieyesI18n.t("本机"), p ? AieyesI18n.t("请使用原账户。") : '')}</p><p class="error" role="alert"></p><div class="dialog-foot"><button data-login-cancel>${AieyesI18n.t("取消")}</button><button data-login-start class="primary">${AieyesI18n.t("开始登录")}</button></div>`;
+    dialog.innerHTML = `<div class="dialog-head"><h2>${p ? AieyesI18n.t("重新登录") : AieyesI18n.t("添加 Codex 账户")}</h2></div><div class="codex-login-body"><p>${AieyesI18n.t("默认以邮箱命名，可在账户设置中修改。")}</p><p>${AieyesI18n.t("将在{0}保存登录。{1}", selected().hostId ? AieyesI18n.t("服务器") : AieyesI18n.t("本机"), p ? AieyesI18n.t("请使用原账户。") : '')}</p><p class="error" role="alert"></p></div><div class="dialog-foot"><button data-login-cancel>${AieyesI18n.t("取消")}</button><button data-login-start class="primary">${AieyesI18n.t("开始登录")}</button></div>`;
     let sending = false;
     const close = () => {dialog.close();dialog.remove();if (loginReview === dialog) loginReview = null;paint();};
     dialog.oncancel = (event) => {event.preventDefault();if (!sending) close();};

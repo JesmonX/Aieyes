@@ -1378,17 +1378,29 @@
   function settingsHTML() {
     return `<div class="card">
       <h2>${esc(tr('等待输入快捷交互'))}</h2>
-      <label class="quota-confirm"><input type="checkbox" role="switch" id="interaction-enabled">${esc(tr('启用桌宠等待输入交互弹窗'))}</label>
-      <p class="muted tiny">${esc(tr('点击等待输入的 Agent 徽章可直接审批、选择选项或回复，不依赖飞书渠道。'))}</p>
-      <div id="interaction-options">
-        <label class="quota-confirm"><input type="checkbox" role="switch" id="interaction-auto-popup">${esc(tr('等待输入时自动浮出弹窗'))}</label>
-        <p class="muted tiny">${esc(tr('不抢占当前应用键盘焦点；全屏隐藏桌宠时不弹出，同一请求关闭后不重复弹出。'))}</p>
-        <label class="quota-confirm"><input type="checkbox" role="switch" id="interaction-claude-questions">${esc(tr('在弹窗中回答 Claude / Qoder 提问选项'))}</label>
-        <label class="quota-confirm"><input type="checkbox" role="switch" id="interaction-claude-approvals">${esc(tr('在弹窗中审批 Claude / Qoder 工具权限'))}</label>
-        <p class="muted tiny">${esc(tr('开启后会拦截 Claude / Qoder CLI 工具授权并在弹窗显示「允许本次 / 拒绝 / 回原终端」；应用退出或超时将自动交还终端。'))}</p>
-        <label class="quota-confirm"><input type="checkbox" role="switch" id="interaction-kiro-approvals">${esc(tr('在弹窗中审批 Kiro CLI 工具权限'))}</label>
-        <p class="muted tiny">${esc(tr('适用于 Kiro CLI 3.4.0 及更新版本的新 V3 会话。可允许或拒绝本次操作，超时后交还原终端。'))}</p>
-        <label class="quota-confirm"><input type="checkbox" role="switch" id="interaction-allow-terminal">${esc(tr('允许通过终端适配发送文本'))}</label>
+      <div class="setting-item">
+        <div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="interaction-enabled">${esc(tr('启用桌宠等待输入交互弹窗'))}</label></div>
+        <p class="muted tiny">${esc(tr('点击等待输入的 Agent 徽章可直接审批、选择选项或回复，不依赖飞书渠道。'))}</p>
+      </div>
+      <div id="interaction-options" class="setting-sublist">
+        <div class="setting-item">
+          <div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="interaction-auto-popup">${esc(tr('等待输入时自动浮出弹窗'))}</label></div>
+          <p class="muted tiny">${esc(tr('不抢占当前应用键盘焦点；全屏隐藏桌宠时不弹出，同一请求关闭后不重复弹出。'))}</p>
+        </div>
+        <div class="setting-item">
+          <div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="interaction-claude-questions">${esc(tr('在弹窗中回答 Claude / Qoder 提问选项'))}</label></div>
+        </div>
+        <div class="setting-item">
+          <div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="interaction-claude-approvals">${esc(tr('在弹窗中审批 Claude / Qoder 工具权限'))}</label></div>
+          <p class="muted tiny">${esc(tr('开启后会拦截 Claude / Qoder CLI 工具授权并在弹窗显示「允许本次 / 拒绝 / 回原终端」；应用退出或超时将自动交还终端。'))}</p>
+        </div>
+        <div class="setting-item">
+          <div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="interaction-kiro-approvals">${esc(tr('在弹窗中审批 Kiro CLI 工具权限'))}</label></div>
+          <p class="muted tiny">${esc(tr('适用于 Kiro CLI 3.4.0 及更新版本的新 V3 会话。可允许或拒绝本次操作，超时后交还原终端。'))}</p>
+        </div>
+        <div class="setting-item">
+          <div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="interaction-allow-terminal">${esc(tr('允许通过终端适配发送文本'))}</label></div>
+        </div>
       </div>
       <p class="error tiny" id="interaction-error" hidden></p>
     </div>`;

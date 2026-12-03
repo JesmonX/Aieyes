@@ -274,6 +274,9 @@ impl Engine {
                 source.codex_home_id.is_none(),
                 "请在账户中读取新目录的登录信息"
             );
+            if source.auto_valuation.is_none() {
+                source.auto_valuation = crate::automatic::default_for_source(&source);
+            }
         }
         let moved = old.is_some_and(|s| s.path != source.path);
         if moved {
@@ -547,6 +550,7 @@ impl Engine {
                             }
                         ),
                         provider: provider.into(),
+                        auto_valuation: crate::automatic::default_for_provider(provider),
                         path: crate::provider_paths::default_path(provider, machine != "local")?,
                         host_id: (machine != "local").then(|| machine.clone()),
                         ..Default::default()
@@ -1055,7 +1059,7 @@ mod tests {
         let mut legacy: Settings = serde_json::from_value(json!({"version":7,"hosts":[{"id":"old","target":"fixture.invalid","enabled":false}],"localMonitor":{"enabled":false}})).unwrap();
         assert!(legacy.local_device_enabled && legacy.hosts[0].monitoring_enabled);
         legacy.migrate();
-        assert_eq!(legacy.version, 12);
+        assert_eq!(legacy.version, 13);
         assert!(legacy.monitored_hosts().iter().all(|host| !host.enabled));
         legacy.local_device_enabled = false;
         legacy.local_monitor.enabled = true;

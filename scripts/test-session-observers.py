@@ -40,7 +40,7 @@ class ObserverTests(unittest.TestCase):
             write(cli.with_suffix('.lock'), dict(pid=123))
             write(root / 'sessions/space/sess_child/session.json', dict(id='child', status='completed', createdReason='subagent', parentSessionId='work', title='PRIVATE'))
             write(root / 'extensions/ignored/session.json', dict(id='ignored'))
-            with patch.object(m, 'kiro_process_classification', return_value='headless'):
+            with patch.object(m, 'kiro_process_classification', return_value=(dict(pid=123, start=10), 'headless')):
                 rows, overflow = m.collect_kiro(root, {})
             self.assertEqual(overflow, 0)
             self.assertEqual(len(rows), 2)
@@ -53,7 +53,32 @@ class ObserverTests(unittest.TestCase):
             cli.with_suffix('.lock').unlink()
             rows, _ = m.collect_kiro(root, {work['key']: work})
             self.assertEqual(next(r for r in rows if r['identity'] == 'work')['events'][0]['classification'], 'headless')
+            write(cli.with_suffix('.lock'), dict(pid=123))
+            for start, expected in [(10, 'headless'), (20, 'unknown')]:
+                with patch.object(m, 'kiro_process_classification', return_value=(dict(pid=123, start=start), None)):
+                    rows, _ = m.collect_kiro(root, {work['key']: work})
+                self.assertEqual(next(r for r in rows if r['identity'] == 'work')['events'][0]['classification'], expected)
             self.assertEqual(m.collect_kiro(root / 'empty', {}), ([], 0))
+
+    def test_remote_hook_rereads_a_resume_with_the_same_modification_time(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            path = root / '.aieyes/session-events/resumed.jsonl'
+            path.parent.mkdir(parents=True)
+            source = dict(provider='cursor', id='cursor', path=directory)
+            old = dict(kind='SessionStart', session='s', classification='headless')
+            path.write_text(json.dumps(old) + '\n')
+            stamp = path.stat()
+            initial = m.collect(source, {}, processes=[])['files'][0]
+            cursors = {str(path): dict(initial, nonInteractive=True)}
+            self.assertEqual(m.collect(source, cursors, processes=[])['ignored'], [str(path)])
+            resume = dict(kind='start', session='s', classificationProcess=dict(pid=10, start=20, extra='PRIVATE'))
+            with path.open('a') as stream:
+                stream.write(json.dumps(resume) + '\n')
+            os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            row = m.collect(source, cursors, processes=[])['files'][0]
+            self.assertEqual(row['events'][-1]['classificationProcess'], dict(pid=10, start=20))
+            self.assertNotIn('PRIVATE', json.dumps(row))
 
     def test_kiro_v3_transcript_exposes_only_the_current_pending_approval_state(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -758,7 +783,7 @@ class ObserverTests(unittest.TestCase):
         with patch.object(m,'process_info',return_value=('sh',0,1)),patch.object(m,'cmdline',return_value=['sh','-c','observe.py '+m.MARKER+' kimi']),patch.object(m.os,'getppid',return_value=7):
             self.assertEqual(m.ancestor('kimi'),(0,0,None))
         with patch.object(m,'process_info',side_effect=lambda pid:('node',0,1) if pid==7 else None),patch.object(m,'cmdline',return_value=['cursor-agent','-p']),patch.object(m.os,'getppid',return_value=7):
-            self.assertEqual(m.ancestor('cursor'),(0,0,'headless'))
+            self.assertEqual(m.ancestor('cursor'),(7,1,'headless'))
 class WorkForkTests(unittest.TestCase):
     def tearDown(self):
         for discovery in m._DISCOVERY.values(): discovery.watch.close()

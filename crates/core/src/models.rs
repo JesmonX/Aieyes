@@ -569,6 +569,7 @@ impl Settings {
     pub fn migrate(&mut self) {
         self.menu_quota_ring.normalize();
         self.appearance.language = crate::localization::normalize(&self.appearance.language).into();
+        let migrate_auto_valuation = (2..13).contains(&self.version);
         if self.version < 2 {
             for source in &self.sources {
                 if !source.account_id.is_empty()
@@ -772,7 +773,14 @@ impl Settings {
                 ids.insert(index + 1, "trae-cn".into());
             }
         }
-        self.version = self.version.max(12);
+        if migrate_auto_valuation {
+            for source in &mut self.sources {
+                if source.auto_valuation.is_none() {
+                    source.auto_valuation = crate::automatic::default_for_source(source);
+                }
+            }
+        }
+        self.version = self.version.max(13);
         self.configuration_issues.clear();
         let mut providers = std::collections::HashSet::new();
         for agent in &self.agents {

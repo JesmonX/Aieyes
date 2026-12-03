@@ -1,6 +1,6 @@
 //! Provider-neutral lifecycle reduction. No prompts, tool arguments or output are retained;
 //! only identifiers, timing, state and the absolute working directory path cross this boundary.
-use crate::sessions::Phase;
+use crate::sessions::{ControlProcess, Phase};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -16,6 +16,9 @@ pub struct Event {
     /// or `AIEYES_INTERNAL`. Empty means no signal.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub classification: String,
+    /// Verified CLI ancestor when a Node-hosted hook has no focusable process.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub classification_process: Option<ControlProcess>,
     /// Codex `session_meta.originator`; only `codex_work_desktop` changes the
     /// displayed provider. It does not decide whether a session is interactive.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -365,14 +368,14 @@ pub fn headless_argv(provider: &str, argv: &[String]) -> Option<&'static str> {
 /// can prove that an old exec thread is now resumed in the interactive TUI.
 pub(crate) fn codex_interactive_source(activity: &Activity) -> bool {
     matches!(activity.session_source.as_str(), "cli" | "vscode")
-        || activity.session_source == "exec" && activity.classification == INTERACTIVE
+        || activity.session_source == "exec" && activity.classification.value == Some(INTERACTIVE)
 }
 
 /// Creation class of a session: `internal` (Aieyes spawned it) and `headless`
 /// are not monitored; `unknown` (no signal) is counted.
 pub fn classify(provider: &str, activity: &Activity) -> &'static str {
     let source = activity.session_source.as_str();
-    if source == INTERNAL_SOURCE || activity.classification == INTERNAL {
+    if source == INTERNAL_SOURCE || activity.classification.value == Some(INTERNAL) {
         return INTERNAL;
     }
     // Explicit log fields outrank argv, except a proved interactive Codex resume.
@@ -394,11 +397,7 @@ pub fn classify(provider: &str, activity: &Activity) -> &'static str {
         }
         _ => {}
     }
-    match activity.classification.as_str() {
-        HEADLESS => HEADLESS,
-        INTERACTIVE => INTERACTIVE,
-        _ => UNKNOWN,
-    }
+    activity.classification.value.unwrap_or(UNKNOWN)
 }
 
 pub fn hook(provider: &str, kind: &str, input: &Value, at: u64) -> Event {
@@ -1134,12 +1133,63 @@ pub fn claude(row: &Value) -> Vec<Event> {
     out
 }
 
+/// Keep an argv verdict across quiet polls, scoped to the process that supplied it.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct RunClassification {
+    pub(crate) value: Option<&'static str>,
+    process: Option<ControlProcess>,
+    // Legacy Node hooks recorded argv and event time but no CLI process identity.
+    unbound_hook_at: u64,
+}
+
+impl RunClassification {
+    fn applies_to(&self, process: ControlProcess) -> bool {
+        self.process.map_or_else(
+            || self.unbound_hook_at == 0 || process.start <= self.unbound_hook_at / 1000,
+            |previous| previous == process,
+        )
+    }
+
+    pub(crate) fn observe(&mut self, process: Option<ControlProcess>, verdict: &str) {
+        if self.value == Some(INTERNAL) {
+            return;
+        }
+        if !verdict.is_empty() {
+            self.value = Some(match verdict {
+                INTERNAL => INTERNAL,
+                HEADLESS => HEADLESS,
+                INTERACTIVE => INTERACTIVE,
+                _ => UNKNOWN,
+            });
+            self.process = process;
+            self.unbound_hook_at = 0;
+        } else if let Some(process) = process {
+            if !self.applies_to(process) {
+                self.value = None;
+                self.unbound_hook_at = 0;
+            }
+            if self.value.is_none() {
+                self.process = Some(process);
+            }
+        }
+    }
+
+    pub(crate) fn inherit_after_reset(&mut self, prior: Self) {
+        if self.value.is_none()
+            && prior.value.is_some()
+            && (prior.value == Some(INTERNAL) || self.process.is_none_or(|p| prior.applies_to(p)))
+        {
+            *self = prior;
+        }
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct Activity {
     pub phase: Option<Phase>,
     pub session: String,
     pub session_source: String,
-    pub classification: String,
+    pub(crate) classification: RunClassification,
     pub originator: String,
     pub model_provider: String,
     pub parent_session: String,
@@ -1258,7 +1308,7 @@ impl Activity {
         self.external_background || !self.background.is_empty()
     }
     pub fn apply(&mut self, e: Event) {
-        self.apply_event(e, false);
+        self.apply_event(e, None);
     }
     pub fn apply_hook(&mut self, provider: &str, mut event: Event) {
         let claude = provider == "claude";
@@ -1280,9 +1330,10 @@ impl Activity {
                 event.call.clear();
             }
         }
-        self.apply_event(event, claude);
+        self.apply_event(event, Some(provider));
     }
-    fn apply_event(&mut self, mut e: Event, claude_hook: bool) {
+    fn apply_event(&mut self, mut e: Event, hook: Option<&str>) {
+        let claude_hook = hook == Some("claude");
         // Older CodeBuddy prompts have no conversationRequestId. Model steps
         // acquire one later; the native parent chain ties them to the prompt,
         // including late events from an earlier turn.
@@ -1320,14 +1371,19 @@ impl Activity {
         if !e.model_provider.is_empty() {
             self.model_provider = e.model_provider.clone();
         }
-        // Events without a signal keep the last one. An Aieyes-internal run stays
-        // internal; otherwise the newest process (e.g. an interactive resume) wins.
-        if !e.classification.is_empty() && self.classification != INTERNAL {
-            self.classification = e.classification.clone();
-        }
-        if e.pid > 0 {
-            self.pid = e.pid;
-            self.process_start = e.process_start;
+        if e.at == 0 || e.at >= self.at {
+            let owner = e
+                .classification_process
+                .filter(|p| p.pid > 0 && p.start > 0)
+                .or_else(|| ControlProcess::verified(e.pid, e.process_start));
+            self.classification.observe(owner, &e.classification);
+            if hook.is_some() && owner.is_none() && !e.classification.is_empty() {
+                self.classification.unbound_hook_at = e.at;
+            }
+            if e.pid > 0 {
+                self.pid = e.pid;
+                self.process_start = e.process_start;
+            }
         }
         if e.kind == "identity" {
             return;
@@ -1689,7 +1745,10 @@ mod tests {
         assert_eq!(classify("kimi", &a), INTERNAL);
         // Explicit log fields outrank argv.
         let mut claude = Activity {
-            classification: INTERACTIVE.into(),
+            classification: RunClassification {
+                value: Some(INTERACTIVE),
+                ..Default::default()
+            },
             session_source: "sdk-cli".into(),
             ..Activity::default()
         };
@@ -1718,14 +1777,14 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(classify("codex", &activity), HEADLESS);
-        activity.classification = INTERACTIVE.into();
+        activity.classification.observe(None, INTERACTIVE);
         assert_eq!(classify("codex", &activity), INTERACTIVE);
         activity.session_source = "future-source".into();
         assert_eq!(classify("codex", &activity), HEADLESS);
         activity.session_source = "guardian_review".into();
         assert_eq!(classify("codex", &activity), HEADLESS);
         activity.session_source = "exec".into();
-        activity.classification = INTERNAL.into();
+        activity.classification.observe(None, INTERNAL);
         assert_eq!(classify("codex", &activity), INTERNAL);
     }
     fn event(kind: &str, call: &str, at: u64) -> Event {

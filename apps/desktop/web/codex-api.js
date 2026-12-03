@@ -14,26 +14,22 @@ window.AieyesCodexAPI = (() => {
   }
   function html() {
     if (!sources().length && !connections().length) return '';
-    return `<section class="card codex-api-settings"><div class="between"><h2>${AieyesI18n.t("Codex · API 连接")}</h2><button data-codex-api="add" ` + (busy || !sources().length ? 'disabled' : '') + `>${AieyesI18n.t("添加 API")}</button></div>` + (
-
-    error ? '<div class="error" role="alert">' + e(AieyesI18n.message(error)) + '</div>' : '') + (notice ? '<p role="status">' + e(AieyesI18n.message(notice)) + '</p>' : '') +
-    connections().map((c) => {
+    const addButton = `<button data-codex-api="add" class="tinted" ${busy || !sources().length ? 'disabled' : ''}>${AieyesI18n.t("添加 API")}</button>`;
+    const items = connections().map((c) => {
       const source = sources().find((s) => s.id === c.sourceId),selected = statuses.get(c.sourceId)?.selected;
       const active = selected?.connectionId === c.id,applied = active && selected.revision === c.revision;
-      return '<div class="api-connection"><div class="list-row"><div class="row-body"><strong>' + e(c.name) + (active ? AieyesI18n.t(" · 当前 API") : '') +
-      '</strong><small>' + e(location(source)) + '</small><small>' + e(c.baseUrl) + '</small>' + (active && !applied ? `<small>${AieyesI18n.t("有已保存的更改，切换后生效")}</small>` : '') + (!available(source) ? `<small>${AieyesI18n.t("采集已暂停或目录不可用；恢复后可切换。")}</small><button data-api-machine-settings>${AieyesI18n.t("机器设置")}</button>` : '') +
-      '</div><button data-codex-api="edit" data-api-id="' + e(c.id) + '" ' + (busy ? 'disabled' : '') + `>${AieyesI18n.t("设置")}</button></div><div class="actions">` +
+      return `<div class="api-connection"><div class="list-row"><div class="row-body"><strong>${e(c.name)}${active ? AieyesI18n.t(" · 当前 API") : ''}</strong><small>${e(location(source))}</small><small class="source-path">${e(c.baseUrl)}</small>${active && !applied ? `<small>${AieyesI18n.t("有已保存的更改，切换后生效")}</small>` : ''}${!available(source) ? `<small>${AieyesI18n.t("采集已暂停或目录不可用；恢复后可切换。")}</small><button data-api-machine-settings>${AieyesI18n.t("机器设置")}</button>` : ''}</div><button data-codex-api="edit" data-api-id="${e(c.id)}" ${busy ? 'disabled' : ''}>${AieyesI18n.t("设置")}</button></div><div class="actions">${
       [['probe', AieyesI18n.t("测试连接")], ['switch', applied ? AieyesI18n.t("正在使用") : AieyesI18n.t("切换到此 API")], ['remove', AieyesI18n.t("移除")]].map(([action, label]) =>
-      '<button data-codex-api="' + action + '" data-api-id="' + e(c.id) + '" ' + (busy || !source || action === 'switch' && (!available(source) || applied) ? 'disabled' : '') + '>' + label + '</button>').join('') + '</div></div>';
-    }).join('') + (
-    !connections().length ? `<p class="muted">${AieyesI18n.t("尚未添加 API 连接。")}</p>` : '') +
-    [...new Set(connections().map((c) => c.sourceId))].map((id) => {
+      `<button data-codex-api="${action}" data-api-id="${e(c.id)}" ${busy || !source || action === 'switch' && (!available(source) || applied) ? 'disabled' : ''}>${label}</button>`).join('')}</div></div>`;
+    }).join('');
+    const listBox = `<div class="account-list-box codex-api-list">${connections().length ? items + `<div class="account-list-foot">${addButton}</div>` : `<div class="account-list-empty"><p class="muted">${AieyesI18n.t("尚未添加 API 连接。")}</p>${addButton}</div>`}</div>`;
+    const devices = [...new Set(connections().map((c) => c.sourceId))];
+    const deviceBox = devices.length ? `<div class="codex-api-devices">${devices.map((id) => {
       const selected = statuses.get(id)?.selected;
-      return '<div class="list-row"><span class="row-body tiny muted">' + e(location(sources().find((s) => s.id === id))) + ' · ' + (
-      selected ? selected.kind === 'api' ? AieyesI18n.t("当前使用 ") + e(selected.name || 'API') : AieyesI18n.t("当前使用账户") : AieyesI18n.t("状态待检查")) +
-      '</span><button data-codex-api="refresh" data-api-source="' + e(id) + '" ' + (busy ? 'disabled' : '') + `>${AieyesI18n.t("刷新状态")}</button>` +
-      '<button data-codex-api="account" data-api-source="' + e(id) + '" ' + (busy || !available(sources().find((s) => s.id === id)) ? 'disabled' : '') + `>${AieyesI18n.t("切换到已保存账户")}</button></div>`;
-    }).join('') + '</section>';
+      return `<div class="list-row"><span class="row-body tiny muted">${e(location(sources().find((s) => s.id === id)))} · ${
+      selected ? selected.kind === 'api' ? AieyesI18n.t("当前使用 ") + e(selected.name || 'API') : AieyesI18n.t("当前使用账户") : AieyesI18n.t("状态待检查")}</span><button data-codex-api="refresh" data-api-source="${e(id)}" ${busy ? 'disabled' : ''}>${AieyesI18n.t("刷新状态")}</button><button data-codex-api="account" data-api-source="${e(id)}" ${busy || !available(sources().find((s) => s.id === id)) ? 'disabled' : ''}>${AieyesI18n.t("切换到已保存账户")}</button></div>`;
+    }).join('')}</div>` : '';
+    return `<section class="card codex-api-settings">${error ? '<div class="error" role="alert">' + e(AieyesI18n.message(error)) + '</div>' : ''}${notice ? '<p role="status">' + e(AieyesI18n.message(notice)) + '</p>' : ''}${listBox}${deviceBox}</section>`;
   }
   function bind() {
     for (const id of new Set(connections().map((c) => c.sourceId))) {

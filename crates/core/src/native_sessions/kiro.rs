@@ -6,7 +6,7 @@
 //! and replies are never included in the activity rows.
 use super::Activity;
 use crate::{
-    session_events::{HEADLESS, INTERACTIVE, INTERNAL},
+    session_events::{HEADLESS, INTERACTIVE, INTERNAL, RunClassification},
     sessions::ControlProcess,
 };
 use serde_json::Value;
@@ -23,7 +23,7 @@ const MESSAGE_TAIL: u64 = 2 * 1024 * 1024;
 #[derive(Clone, Default)]
 pub(crate) struct State {
     // Keep a V2 headless/internal verdict after its process exits.
-    verdicts: HashMap<String, bool>,
+    verdicts: HashMap<String, RunClassification>,
     pub(crate) approval_processes: HashMap<String, ControlProcess>,
 }
 
@@ -130,8 +130,8 @@ pub(crate) fn fingerprint(dir: &Path) -> String {
         })
         .collect();
     let mut locks: Vec<_> = entries(&dir.join("cli"))
-        .map(|e| e.file_name())
-        .filter(|n| n.to_string_lossy().ends_with(".lock"))
+        .filter(|e| e.path().extension().is_some_and(|ext| ext == "lock"))
+        .map(|e| (e.file_name(), e.metadata().and_then(|m| m.modified()).ok()))
         .collect();
     locks.sort();
     format!(
@@ -268,11 +268,12 @@ pub(crate) fn chain_verdict(chain: &[Link]) -> Option<&'static str> {
 
 /// The class of the live process holding a V2 session lock (kiro-cli's `acp`
 /// worker, whose parent is `kiro-cli chat` or the TUI).
-fn live_verdict(pid: u32, started: Option<i64>) -> Option<&'static str> {
+fn live_verdict(pid: u32, started: Option<i64>) -> Option<(ControlProcess, Option<&'static str>)> {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     let mut system = System::new();
     let mut pid = Pid::from_u32(pid);
     let mut chain = vec![];
+    let mut owner = None;
     for depth in 0..6 {
         system.refresh_processes_specifics(
             ProcessesToUpdate::Some(&[pid]),
@@ -287,6 +288,9 @@ fn live_verdict(pid: u32, started: Option<i64>) -> Option<&'static str> {
         // A stale lock whose pid now belongs to another process says nothing.
         if depth == 0 && started.is_some_and(|s| (process.start_time() as i64 - s).abs() > 120) {
             return None;
+        }
+        if depth == 0 {
+            owner = ControlProcess::verified(pid.as_u32(), process.start_time());
         }
         let set = |key: &str| {
             process.environ().iter().any(|e| {
@@ -309,7 +313,7 @@ fn live_verdict(pid: u32, started: Option<i64>) -> Option<&'static str> {
         };
         pid = parent;
     }
-    chain_verdict(&chain)
+    Some((owner?, chain_verdict(&chain)))
 }
 
 fn cwd(v: &Value) -> Option<&str> {
@@ -425,14 +429,14 @@ pub(crate) fn read(dir: &Path, now: u64, state: &mut State) -> Vec<Activity> {
             .then(|| lock(&path.with_extension("lock")))
             .flatten()
             .and_then(|(pid, started)| live_verdict(pid, started));
-        let skip = state.verdicts.get(&id).copied().unwrap_or(false)
-            || cwd(&v).is_some_and(|c| canonical(Path::new(c)) == probe)
-            || match live {
-                Some(verdict) => verdict != INTERACTIVE,
-                None => false,
-            };
-        seen.insert(id.clone(), skip);
-        if skip {
+        let mut verdict = state.verdicts.get(&id).copied().unwrap_or_default();
+        if cwd(&v).is_some_and(|c| canonical(Path::new(c)) == probe) {
+            verdict.observe(None, INTERNAL);
+        } else if let Some((owner, class)) = live {
+            verdict.observe(Some(owner), class.unwrap_or_default());
+        }
+        seen.insert(id.clone(), verdict);
+        if matches!(verdict.value, Some(HEADLESS | INTERNAL)) {
             continue;
         }
         // The IDE creates metadata before the first prompt. Without either a
@@ -577,9 +581,9 @@ mod tests {
                 ("sess_y", "complete", "sess_x"),
             ]
         );
-        assert_eq!(state.verdicts.get("probe"), Some(&true));
-        assert_eq!(state.verdicts.get("sess_z"), Some(&true));
-        assert_eq!(state.verdicts.get("s1"), Some(&false));
+        assert_eq!(state.verdicts["probe"].value, Some(INTERNAL));
+        assert_eq!(state.verdicts["sess_z"].value, Some(INTERNAL));
+        assert_eq!(state.verdicts["s1"].value, None);
 
         let before = fingerprint(&sessions);
         assert!(before.starts_with("kiro:7:"));
@@ -792,6 +796,12 @@ mod tests {
             ["plain"],
             "the verdict outlives the process"
         );
+        // A new live holder without a mode flag resumes the very same session.
+        write(
+            &sessions.join("cli/run.lock"),
+            json!({"pid":std::process::id()}),
+        );
+        assert_eq!(ids(&mut state), ["plain", "run"]);
         state.verdicts.clear();
         assert_eq!(
             ids(&mut state),

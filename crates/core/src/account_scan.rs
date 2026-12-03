@@ -2732,6 +2732,7 @@ impl Engine {
                         ),
                         name: format!("{} · 本机", crate::providers::display_name(provider)),
                         provider: provider.into(),
+                        auto_valuation: crate::automatic::default_for_provider(provider),
                         path: root.to_string_lossy().into_owned(),
                         ..Default::default()
                     });
@@ -3111,6 +3112,7 @@ impl Engine {
                         })
                     {
                         latest.sources.push(Source {
+                            auto_valuation: crate::automatic::default_for_provider(&provider),
                             id: format!(
                                 "scan-{}",
                                 &hash(&format!("{provider}:{machine}:{root}"))[..24]

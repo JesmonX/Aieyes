@@ -10,7 +10,7 @@
   const visible = () => Boolean(document.querySelector('#channel-settings'));
   function statusHTML() {
     if (!status) return `<p class="muted" role="status">${t("正在读取聊天渠道…")}</p>`;
-    return `<div class="setting-row"><strong>${t("连接状态")}</strong><span role="status">${t(connections[status.connection?.state] ?? "未连接")}</span></div>`
+    return `<div class="setting-row"><span>${t("连接状态")}</span><span role="status">${t(connections[status.connection?.state] ?? "未连接")}</span></div>`
       + `<div class="setting-row"><span>${t("个人私聊")}</span><span>${status.paired ? t("已配对") : t("尚未配对")}</span></div>`
       + (status.appId ? `<div class="setting-row"><span>App ID</span><code data-user-text>${escape(status.appId)}</code></div>` : '')
       + (status.connection?.error ? `<p class="error" role="alert">${escape(t(status.connection.error))}</p>` : '')

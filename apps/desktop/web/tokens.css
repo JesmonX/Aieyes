@@ -73,6 +73,11 @@
   --control-bottom-stroke: var(--control-stroke);
   --control-shadow: none;
   --control-pressed-shadow: none;
+  --account-sub-bg: rgb(255 255 255 / .55);
+  --account-sub-quiet-bg: color-mix(in srgb,var(--ink) 2.5%,transparent);
+  --account-sub-foot-bg: color-mix(in srgb,var(--ink) 2.5%,transparent);
+  --account-sub-border: color-mix(in srgb,var(--ink) 10%,transparent);
+  --account-sub-divider: color-mix(in srgb,var(--ink) 8%,transparent);
   --checkbox-stroke: rgba(37,37,40,.58);
   --control-chevron: url("data:image/svg+xml,%3Csvg width='12' height='12' viewBox='0 0 12 12' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='m3 4.5 3 3 3-3' fill='none' stroke='%2362626b' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
@@ -103,6 +108,11 @@
   --control-bottom-stroke: var(--control-stroke);
   --control-shadow: none;
   --control-pressed-shadow: none;
+  --account-sub-bg: rgb(0 0 0 / .15);
+  --account-sub-quiet-bg: rgb(0 0 0 / .09);
+  --account-sub-foot-bg: rgb(0 0 0 / .09);
+  --account-sub-border: color-mix(in srgb,var(--ink) 11%,transparent);
+  --account-sub-divider: color-mix(in srgb,var(--ink) 8.5%,transparent);
   --checkbox-stroke: rgba(239,239,242,.58);
   --control-chevron: url("data:image/svg+xml,%3Csvg width='12' height='12' viewBox='0 0 12 12' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='m3 4.5 3 3 3-3' fill='none' stroke='%23b6b6c0' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
@@ -371,19 +381,44 @@
   --radius-overlay:14px;
   --radius-dialog:16px;
   --radius-badge:5px;
-  --win-pill-track:color-mix(in srgb,var(--ink) 6%,transparent);
+  --win-pill-track:color-mix(in srgb,var(--ink) 5.5%,transparent);
   --win-pill-border:color-mix(in srgb,var(--ink) 8%,transparent);
   --win-pill-hover:color-mix(in srgb,var(--ink) 5%,transparent);
-  --win-pill-thumb:#ffffff;
-  --win-pill-thumb-shadow:0 1px 3px rgba(20,24,34,.10),0 0 0 1px rgba(20,24,34,.05);
+  --win-pill-thumb:rgb(255 255 255 / .76);
+  --win-pill-thumb-shadow:0 1px 2px rgba(20,24,34,.08),0 0 0 1px rgba(20,24,34,.06);
   --window-radius:8px;
 }
+:root[data-platform=windows]:is([data-material=mica],[data-material=acrylic],[data-material=blur]) {
+  --win-pill-track:color-mix(in srgb,var(--ink) 5%,transparent);
+  --win-pill-border:color-mix(in srgb,var(--ink) 9%,transparent);
+  --win-pill-thumb:rgb(255 255 255 / .46);
+  --win-pill-thumb-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 1px 2px rgba(20,24,34,.06),0 0 0 1px rgba(20,24,34,.07);
+  --account-sub-bg:rgb(255 255 255 / .22);
+  --account-sub-quiet-bg:color-mix(in srgb,var(--ink) 3%,transparent);
+  --account-sub-foot-bg:color-mix(in srgb,var(--ink) 2.5%,transparent);
+  --account-sub-border:color-mix(in srgb,var(--ink) 11%,transparent);
+  --account-sub-divider:color-mix(in srgb,var(--ink) 8.5%,transparent);
+}
+:root[data-platform=windows][data-material=acrylic] {
+  --win-pill-thumb:rgb(255 255 255 / .38);
+}
 :root[data-platform=windows][data-theme=dark] {
-  --win-pill-track:color-mix(in srgb,var(--ink) 7.5%,transparent);
+  --win-pill-track:color-mix(in srgb,var(--ink) 7%,transparent);
   --win-pill-border:color-mix(in srgb,var(--ink) 9%,transparent);
   --win-pill-hover:color-mix(in srgb,var(--ink) 6%,transparent);
-  --win-pill-thumb:#36363f;
-  --win-pill-thumb-shadow:inset 0 1px 0 rgba(255,255,255,.10),0 2px 6px rgba(0,0,0,.35);
+  --win-pill-thumb:rgb(255 255 255 / .11);
+  --win-pill-thumb-shadow:inset 0 1px 0 rgba(255,255,255,.09),0 1px 3px rgba(0,0,0,.26);
+}
+:root[data-platform=windows][data-theme=dark]:is([data-material=mica],[data-material=acrylic],[data-material=blur]) {
+  --win-pill-track:color-mix(in srgb,var(--ink) 6%,transparent);
+  --win-pill-border:color-mix(in srgb,var(--ink) 10%,transparent);
+  --win-pill-thumb:rgb(255 255 255 / .12);
+  --win-pill-thumb-shadow:inset 0 1px 0 rgba(255,255,255,.10),0 1px 3px rgba(0,0,0,.24),0 0 0 1px rgba(255,255,255,.07);
+  --account-sub-bg:rgb(0 0 0 / .16);
+  --account-sub-quiet-bg:rgb(0 0 0 / .10);
+  --account-sub-foot-bg:rgb(0 0 0 / .09);
+  --account-sub-border:rgb(255 255 255 / .10);
+  --account-sub-divider:rgb(255 255 255 / .075);
 }
 :root[data-platform=windows][data-surface=panel] {
   --font-body:13px;
@@ -431,7 +466,7 @@
 
 /* Without vibrancy the surfaces must stand on their own. */
 @media (prefers-reduced-transparency: reduce) {
-  :root:root { --panel: var(--solid); --card-fill:var(--solid); --window-tint: var(--solid); --surface-strong: var(--solid); --surface-soft: var(--solid); --surface-sunken: var(--solid); --soft: rgba(120,140,200,.16); --settings-card-fill:var(--settings-card-opaque); --control-fill:var(--solid); --field-fill:var(--solid); }
+  :root:root { --panel: var(--solid); --card-fill:var(--solid); --window-tint: var(--solid); --surface-strong: var(--solid); --surface-soft: var(--solid); --surface-sunken: var(--solid); --soft: rgba(120,140,200,.16); --settings-card-fill:var(--settings-card-opaque); --control-fill:var(--solid); --field-fill:var(--solid); --win-pill-thumb:var(--control-selected); --account-sub-bg:var(--solid); --account-sub-quiet-bg:var(--solid); --account-sub-foot-bg:var(--solid); }
 }
 @media (forced-colors: active) {
   :root:root {
@@ -443,6 +478,7 @@
     --settings-card-fill: Canvas; --control-fill: ButtonFace; --field-fill: Canvas;
     --control-stroke: ButtonText; --control-bottom-stroke: ButtonText; --checkbox-stroke: ButtonText;
     --control-shadow: none; --control-pressed-shadow: none;
+    --account-sub-bg: Canvas; --account-sub-quiet-bg: Canvas; --account-sub-foot-bg: Canvas; --account-sub-border: CanvasText; --account-sub-divider: CanvasText;
   }
 }
 }

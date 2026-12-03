@@ -317,6 +317,7 @@ impl Store {
                                 },
                                 name: format!("{} · 本机", entry.name),
                                 provider: provider.into(),
+                                auto_valuation: crate::automatic::default_for_provider(provider),
                                 // Discover history directories only. Explicit account
                                 // actions own account creation and identity-based naming.
                                 path: root.to_string_lossy().into(),
@@ -332,6 +333,7 @@ impl Store {
                     settings.sources.push(Source {
                         id: format!("local-kimi-work-{}", &hash(&root.to_string_lossy())[..16]),
                         provider: "kimi".into(),
+                        auto_valuation: crate::automatic::default_for_provider("kimi"),
                         name: "Kimi Work · 本机".into(),
                         path: root.to_string_lossy().into(),
                         ..Default::default()

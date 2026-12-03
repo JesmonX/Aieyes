@@ -85,6 +85,8 @@ html[data-platform=windows] :is(.quota-heading[data-show-labels],.quota-view-men
   html:is([data-platform=windows],[data-platform=linux]) button:is(.primary,.tinted) { box-shadow:var(--control-shadow); }
   html:is([data-platform=windows],[data-platform=linux]) button:is(.primary,.tinted):disabled { box-shadow:none; }
   html:is([data-platform=windows],[data-platform=linux]) button.danger { border-color:color-mix(in srgb,var(--danger) 30%,var(--control-stroke)); }
+  html:is([data-platform=windows],[data-platform=linux]) button.danger.subtle { border-color:transparent; background:transparent; }
+  html:is([data-platform=windows],[data-platform=linux]) button.danger.subtle:enabled:hover { background:color-mix(in srgb,var(--danger) 10%,transparent); }
   html:is([data-platform=windows],[data-platform=linux]) :is(input:not([type=checkbox]):not([type=range]),textarea):focus-visible {
     box-shadow:none;
   }

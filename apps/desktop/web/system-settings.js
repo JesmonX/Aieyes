@@ -12,7 +12,7 @@
   function autostartHTML() {
     const autostart = info?.autostart;
     const error = failure || autostart?.error || '';
-    return `<section class="card system-launch" data-settings-section="launch"><h2>${AieyesI18n.t("启动")}</h2><label class="quota-confirm"><input type="checkbox" role="switch" id="system-autostart" ${autostart?.enabled ? 'checked' : ''} ${!autostart?.available || saving ? 'disabled' : ''}>${AieyesI18n.t("登录时启动 Aieyes")}</label>${error ? `<div class="error" role="alert">${AieyesUI.errorHTML(error, AieyesI18n.t("登录时启动设置未保存"))}</div>` : ''}</section>`;
+    return `<section class="card system-launch" data-settings-section="launch"><h2>${AieyesI18n.t("启动")}</h2><div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="system-autostart" ${autostart?.enabled ? 'checked' : ''} ${!autostart?.available || saving ? 'disabled' : ''}>${AieyesI18n.t("登录时启动 Aieyes")}</label></div>${error ? `<div class="error" role="alert">${AieyesUI.errorHTML(error, AieyesI18n.t("登录时启动设置未保存"))}</div>` : ''}</section>`;
   }
   function linksHTML() {
     const links = info?.links ?? [];

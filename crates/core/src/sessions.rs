@@ -83,6 +83,11 @@ pub struct ControlProcess {
     pub pid: u32,
     pub start: u64,
 }
+impl ControlProcess {
+    pub(crate) fn verified(pid: u32, start: u64) -> Option<Self> {
+        (pid > 0 && start > 0).then_some(Self { pid, start })
+    }
+}
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LiveSession {
@@ -944,7 +949,7 @@ impl Reader {
             let cursor = self.cursors.entry(f.key.clone()).or_default();
             let prior = (
                 cursor.activity.session.clone(),
-                cursor.activity.classification.clone(),
+                cursor.activity.classification,
             );
             if f.reset {
                 cursor.activity = Activity::default();
@@ -968,16 +973,15 @@ impl Reader {
                 cursor.activity.turn = turn;
                 cursor.activity.session = f.session;
                 cursor.activity.at = f.activity_at.saturating_mul(1000);
-            } else {
-                for mut event in f.events {
-                    if source.provider == "zcode" && f.hook && event.kind == "Stop" {
-                        event.kind = "PostInvocation".into();
-                    }
-                    if f.hook {
-                        cursor.activity.apply_hook(&source.provider, event);
-                    } else {
-                        cursor.activity.apply(event);
-                    }
+            }
+            for mut event in f.events {
+                if source.provider == "zcode" && f.hook && event.kind == "Stop" {
+                    event.kind = "PostInvocation".into();
+                }
+                if f.hook {
+                    cursor.activity.apply_hook(&source.provider, event);
+                } else {
+                    cursor.activity.apply(event);
                 }
             }
             // Hook files have no process candidate above; their header also records the workspace.
@@ -1024,17 +1028,16 @@ impl Reader {
                 cursor.anchor = f.anchor;
             }
             cursor.continuation = f.continuation;
-            if cursor.activity.classification.is_empty() && cursor.activity.session == prior.0 {
-                cursor.activity.classification = prior.1;
+            if f.reset && cursor.activity.session == prior.0 {
+                cursor.activity.classification.inherit_after_reset(prior.1);
             }
             let exact_process = if let Some(process) = evidence.get(&f.key) {
                 cursor.activity.pid = process.pid;
                 cursor.activity.process_start = process.start;
-                if cursor.activity.classification != session_events::INTERNAL
-                    && let Some(classification) = process.classification
-                {
-                    cursor.activity.classification = classification.into();
-                }
+                cursor.activity.classification.observe(
+                    ControlProcess::verified(process.pid, process.start),
+                    process.classification.unwrap_or_default(),
+                );
                 process.exact
             } else {
                 f.hook && cursor.activity.pid > 0 && cursor.activity.process_start > 0
@@ -1720,11 +1723,22 @@ impl Reader {
         for (path, hook, stamp) in paths {
             let name = path.to_string_lossy().into_owned();
             // Known non-interactive transcripts use no read slot until they change.
-            if self
-                .cursors
-                .get(&name)
-                .is_some_and(|c| c.non_interactive && c.modified == *stamp)
-            {
+            if self.cursors.get(&name).is_some_and(|c| {
+                if !c.non_interactive || c.modified != *stamp {
+                    return false;
+                }
+                if !hook && matches!(source.provider.as_str(), "antigravity" | "deepseek-harness") {
+                    return self
+                        .databases
+                        .get(path)
+                        .is_some_and(|(known, _)| *known == database_fingerprint(path));
+                }
+                fs::metadata(path).is_ok_and(|meta| {
+                    meta.len() == c.offset
+                        && log_fingerprint(path, &meta)
+                            .is_ok_and(|(id, sig)| id == c.identity && sig == c.signature)
+                })
+            }) {
                 batch.ignored.push(name);
                 continue;
             }
@@ -2057,16 +2071,7 @@ fn recover_qoder_turn(
     Ok((event, length - earlier.limit()))
 }
 
-fn read_file(
-    path: &Path,
-    provider: &str,
-    hook: bool,
-    cursor: Option<&Cursor>,
-) -> std::io::Result<FileBatch> {
-    use std::io::BufReader;
-    const BATCH: u64 = 512 * 1024;
-    let meta = fs::metadata(path)?;
-    let modified = seconds(meta.modified()?);
+fn log_fingerprint(_path: &Path, meta: &fs::Metadata) -> std::io::Result<(String, String)> {
     let signature = format!("{:?}:{:?}", meta.modified()?, meta.created());
     #[cfg(unix)]
     let signature = {
@@ -2079,7 +2084,21 @@ fn read_file(
         format!("{}:{}", meta.dev(), meta.ino())
     };
     #[cfg(not(unix))]
-    let identity = crate::native_agents::file_identity(&File::open(path)?)?;
+    let identity = crate::native_agents::file_identity(&File::open(_path)?)?;
+    Ok((identity, signature))
+}
+
+fn read_file(
+    path: &Path,
+    provider: &str,
+    hook: bool,
+    cursor: Option<&Cursor>,
+) -> std::io::Result<FileBatch> {
+    use std::io::BufReader;
+    const BATCH: u64 = 512 * 1024;
+    let meta = fs::metadata(path)?;
+    let modified = seconds(meta.modified()?);
+    let (identity, signature) = log_fingerprint(path, &meta)?;
     let mut reset = cursor.is_none_or(|c| {
         c.identity != identity
             || c.offset > meta.len()
@@ -4083,6 +4102,120 @@ mod adapter_tests {
             Path::new(&file.key) == local_session_path(&new_session) && file.database
         }));
     }
+    #[test]
+    fn resumed_hooks_release_the_native_session_on_replay_append_and_rotation() {
+        for provider in ["antigravity", "claude", "cursor", "zcode", "codebuddy"] {
+            for reset in [false, true] {
+                let mut reader = Reader::default();
+                let source = Source {
+                    provider: provider.into(),
+                    host_id: Some("ssh".into()),
+                    ..Default::default()
+                };
+                let event = |start, class: &str| {
+                    let mut event = Event {
+                        kind: "PreInvocation".into(),
+                        session: "resumed".into(),
+                        at: start * 1000,
+                        classification: class.into(),
+                        ..Default::default()
+                    };
+                    if matches!(provider, "cursor" | "zcode" | "codebuddy") {
+                        event.classification_process = ControlProcess::verified(42, start);
+                    } else {
+                        event.pid = 42;
+                        event.process_start = start;
+                    }
+                    event
+                };
+                let mut poll = |events, reset| {
+                    let native = FileBatch {
+                        key: "native".into(),
+                        reset: true,
+                        events: vec![Event {
+                            kind: "start".into(),
+                            session: "resumed".into(),
+                            at: 2000,
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    };
+                    let hook = FileBatch {
+                        key: "hook".into(),
+                        hook: true,
+                        reset,
+                        events,
+                        ..Default::default()
+                    };
+                    reader.consume(
+                        &source,
+                        SourceBatch {
+                            files: vec![native, hook],
+                            ..Default::default()
+                        },
+                        3,
+                        3,
+                        "fixture",
+                        Some("installed".into()),
+                    )
+                };
+                assert!(
+                    poll(vec![event(1, "headless"), event(1, "")], true)
+                        .sessions
+                        .is_empty()
+                );
+                assert!(poll(vec![], false).sessions.is_empty());
+                assert!(
+                    !poll(vec![event(2, "")], reset).sessions.is_empty(),
+                    "{provider}, reset={reset}"
+                );
+                assert!(!poll(vec![], false).sessions.is_empty());
+                let legacy = Event {
+                    pid: 0,
+                    process_start: 0,
+                    classification_process: None,
+                    ..event(1, "headless")
+                };
+                assert!(poll(vec![legacy], true).sessions.is_empty());
+                assert!(!poll(vec![event(2, "")], reset).sessions.is_empty());
+                assert!(
+                    !poll(vec![event(1, "headless"), event(2, "")], true)
+                        .sessions
+                        .is_empty()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn excluded_hook_is_reread_when_a_resume_appends_in_the_same_second() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = source(temp.path(), "antigravity");
+        let dir = session_hooks::event_root(&source);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("resumed.jsonl");
+        let mut file = File::create(&path).unwrap();
+        let time = SystemTime::now();
+        let now = seconds(time);
+        let at = now * 1000;
+        writeln!(file, "{}", json!({"kind":"PreInvocation","session":"resumed","pid":42,"processStart":1,"classification":"headless","at":at})).unwrap();
+        file.set_modified(time).unwrap();
+        let mut reader = Reader::default();
+        let mut poll = || {
+            let batch = reader.collect_local(&source, now);
+            reader.consume(&source, batch, now, now, "local", Some("installed".into()))
+        };
+        assert!(poll().sessions.is_empty());
+        writeln!(
+            file,
+            "{}",
+            json!({"kind":"PreInvocation","session":"resumed","pid":42,"processStart":2,"at":at+1})
+        )
+        .unwrap();
+        file.set_modified(time).unwrap();
+        assert_eq!(poll().sessions.len(), 1);
+    }
+
     #[test]
     fn first_hook_directory_is_observed_and_headless_exclusion_survives_unchanged_polls() {
         use std::sync::{

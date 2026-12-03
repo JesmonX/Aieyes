@@ -3,6 +3,7 @@ use crate::{
     file_lock::FileLock,
     models::{Settings, Source},
     session_events,
+    sessions::ControlProcess,
     store::expand,
 };
 use anyhow::{Context, Result, ensure};
@@ -584,9 +585,19 @@ pub fn call(settings: &Settings, method: &str, params: &Value) -> Result<Value> 
 /// The agent process (pid, start) and the argv verdict of the nearest
 /// ancestor that is the provider's own CLI.
 pub(crate) fn ancestry(provider: &str) -> (u32, u64, Option<&'static str>) {
-    // Cursor, ZCode and CodeBuddy commonly run as Node; do not bind an arbitrary
-    // Node ancestor's pid. Their argv is still matched by program name.
-    let bind = !matches!(provider, "cursor" | "zcode" | "codebuddy");
+    let (pid, start, verdict) = hook_ancestor(provider);
+    if unbound_hook(provider) {
+        (0, 0, verdict)
+    } else {
+        (pid, start, verdict)
+    }
+}
+
+fn unbound_hook(provider: &str) -> bool {
+    matches!(provider, "cursor" | "zcode" | "codebuddy")
+}
+
+fn hook_ancestor(provider: &str) -> (u32, u64, Option<&'static str>) {
     let mut system = sysinfo::System::new();
     let mut pid = sysinfo::Pid::from_u32(std::process::id());
     let mut verdict = None;
@@ -607,15 +618,16 @@ pub(crate) fn ancestry(provider: &str) -> (u32, u64, Option<&'static str>) {
             .map(|s| s.to_string_lossy().into_owned())
             .collect();
         // The observer and the shell that launched it name the provider too.
-        if verdict.is_none() && !argv.iter().any(|a| a.contains(MARKER)) {
+        let helper = argv.iter().any(|a| a.contains(MARKER));
+        if verdict.is_none() && !helper {
             verdict = session_events::headless_argv(provider, &argv);
         }
         let name = process.name().to_string_lossy().to_lowercase();
-        if bind
-            && ((provider == "claude" && name.starts_with("claude"))
-                || (provider == "antigravity" && (name == "agy" || name == "agy.exe"))
-                || (matches!(provider, "qoder" | "qoder-cn")
-                    && session_events::is_program(provider, &argv)))
+        if (provider == "claude" && name.starts_with("claude"))
+            || (provider == "antigravity" && (name == "agy" || name == "agy.exe"))
+            || (!helper
+                && (unbound_hook(provider) || matches!(provider, "qoder" | "qoder-cn"))
+                && session_events::is_program(provider, &argv))
         {
             return (pid.as_u32(), process.start_time(), verdict);
         }
@@ -662,8 +674,14 @@ pub fn run_if_requested() -> bool {
                 event.session_source = entrypoint.chars().take(256).collect();
             }
             ensure!(!event.session.is_empty(), "missing session");
-            let verdict;
-            (event.pid, event.process_start, verdict) = ancestry(&provider);
+            let (pid, start, verdict) = hook_ancestor(&provider);
+            if unbound_hook(&provider) {
+                // Attribute argv to its CLI lifetime without making a Node process focusable.
+                event.classification_process = ControlProcess::verified(pid, start);
+            } else {
+                event.pid = pid;
+                event.process_start = start;
+            }
             if std::env::var_os("AIEYES_INTERNAL").is_some_and(|v| !v.is_empty()) {
                 event.session_source = session_events::INTERNAL_SOURCE.into();
                 event.classification = session_events::INTERNAL.into();

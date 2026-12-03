@@ -29,6 +29,8 @@ class _PruneErr(Exception):
 
 def _session_action(provider, path, key):
     if provider == 'hook':
+        if path == () and key == 'classificationProcess': return 'filter'
+        if path == ('classificationProcess',) and key in ('pid', 'start'): return 'keep'
         return 'keep' if path == () and (key in EVENT_KEYS or key == 'workspace') else 'skip'
     if provider == 'codex':
         if path == ():
@@ -469,7 +471,7 @@ def trae_helper():
 
 def hook_names(provider):
     return CODEBUDDY if provider=='codebuddy' else CLAUDE if provider=='claude' else CURSOR if provider=='cursor' else ZCODE if provider=='zcode' else AGY
-EVENT_KEYS = {'kind', 'session', 'sessionSource', 'classification', 'originator', 'modelProvider', 'parentSession', 'parentSessionPath', 'turn', 'record', 'parent', 'call', 'tool', 'at', 'pid', 'processStart', 'fullyIdle', 'failed', 'interrupted', 'notification', 'questionAccepted', 'answeredCalls'}
+EVENT_KEYS = {'kind', 'session', 'sessionSource', 'classification', 'classificationProcess', 'originator', 'modelProvider', 'parentSession', 'parentSessionPath', 'turn', 'record', 'parent', 'call', 'tool', 'at', 'pid', 'processStart', 'fullyIdle', 'failed', 'interrupted', 'notification', 'questionAccepted', 'answeredCalls'}
 
 def text(value):
     return value[:256] if isinstance(value, str) else ''
@@ -735,14 +737,16 @@ def cmdline(pid):
     except OSError: return []
 
 def ancestor(provider):
-    """(pid, start, argv verdict). Node-hosted CLIs are matched by argv only, never pid-bound."""
+    """Nearest CLI ancestor. Node-hosted CLI identity is only used for classification."""
     bind = provider not in ('cursor','zcode','codebuddy')
     pid = os.getppid(); verdict = None
     for _ in range(8):
         p = process_info(pid)
         if not p: break
         argv = cmdline(pid)
-        if verdict is None and not any(MARKER in a for a in argv): verdict = headless_argv(provider, argv)
+        helper = any(MARKER in a for a in argv)
+        if verdict is None and not helper: verdict = headless_argv(provider, argv)
+        if not bind and not helper and cli_args(provider, argv) is not None: return pid, p[2], verdict
         if bind and ((provider == 'claude' and p[0].startswith('claude')) or (provider == 'antigravity' and p[0] == 'agy')): return pid, p[2], verdict
         pid = p[1]
     return 0, 0, verdict
@@ -788,7 +792,12 @@ def observe(provider, kind, home):
             if v.get('is_background_agent') is True:row['classification']='headless'
             session=row['session']
             if not session:return
-        row['pid'], row['processStart'], verdict = ancestor(provider)
+        pid, start, verdict = ancestor(provider)
+        if provider in ('cursor', 'zcode', 'codebuddy'):
+            row.update(pid=0, processStart=0)
+            if pid and start: row['classificationProcess'] = dict(pid=pid, start=start)
+        else:
+            row.update(pid=pid, processStart=start)
         if os.environ.get('AIEYES_INTERNAL'): row.update(sessionSource='aieyes-internal', classification='internal')
         elif verdict and not row.get('classification'): row['classification'] = verdict
         root = pathlib.Path(home) / '.aieyes'
@@ -824,7 +833,12 @@ def codex_async_answers(v):
     return calls
 
 def metadata(v, provider, hook):
-    if hook: return [{k: value for k, value in v.items() if k in EVENT_KEYS}]
+    if hook:
+        row = {k: value for k, value in v.items() if k in EVENT_KEYS}
+        owner = row.pop('classificationProcess', None)
+        if isinstance(owner, dict) and all(type(owner.get(k)) is int and owner[k] > 0 for k in ('pid', 'start')):
+            row['classificationProcess'] = dict(pid=owner['pid'], start=owner['start'])
+        return [row]
     if provider in ('qoder', 'qoder-cn') and v.get('type') == 'user' and (v.get('isCompactSummary') is True or v.get('isCompactionPrefix') is True):
         return []
     if provider in ('pi','omp'):return pi_metadata(v)
@@ -978,10 +992,21 @@ def kimi_parent(path):
     except (OSError,ValueError,TypeError,AttributeError):pass
     return ''
 
+def log_fingerprint(stat):
+    return '%s:%s' % (stat.st_dev, stat.st_ino), '%s:%s' % (stat.st_mtime_ns, stat.st_ctime_ns)
+
+def unchanged_excluded(path, cursor, provider, hook):
+    if not cursor.get('nonInteractive'):
+        return False
+    if not hook and provider == 'antigravity':
+        return cursor.get('signature') == database_fingerprint(path)
+    stat = path.stat()
+    return (cursor.get('offset') == stat.st_size and
+            (cursor.get('identity'), cursor.get('signature')) == log_fingerprint(stat))
+
 def read_file(path, provider, hook, cursor):
     stat=path.stat();size=stat.st_size;modified=int(stat.st_mtime)
-    identity='%s:%s'%(stat.st_dev,stat.st_ino)
-    signature='%s:%s'%(stat.st_mtime_ns,stat.st_ctime_ns)
+    identity, signature = log_fingerprint(stat)
     reset=(cursor.get('identity')!=identity or size<cursor.get('offset',0)
            or size==cursor.get('size') and signature!=cursor.get('signature'))
     offset=cursor.get('offset',0)
@@ -1248,6 +1273,7 @@ def kiro_process_classification(lock):
     if not isinstance(pid, int) or pid <= 0:
         return None
     verdict, tui, keyed = None, False, False
+    owner = None
     for depth in range(6):
         process = process_info(pid)
         if not process:
@@ -1260,18 +1286,21 @@ def kiro_process_classification(lock):
                     return None
             except (ValueError, TypeError):
                 pass
+        if depth == 0 and process[2] > 0:
+            owner = dict(pid=pid, start=process[2])
         argv = cmdline(pid)
         verdict = verdict or headless_argv('kiro', argv)
         tui = tui or any(a.replace('\\', '/').endswith('/tui.js') and 'kiro' in a for a in argv[:4])
         try:
             variables = pathlib.Path('/proc/%d/environ' % pid).read_bytes().split(b'\0')
             if any(v.startswith(b'AIEYES_INTERNAL=') and v != b'AIEYES_INTERNAL=' for v in variables):
-                return 'internal'
+                return (owner, 'internal') if owner else None
             keyed = keyed or any(v.startswith(b'KIRO_API_KEY=') and v != b'KIRO_API_KEY=' for v in variables)
         except OSError:
             pass
         pid = process[1]
-    return verdict or ('interactive' if tui else 'headless' if keyed else None)
+    verdict = verdict or ('interactive' if tui else 'headless' if keyed else None)
+    return (owner, verdict) if owner else None
 
 
 def kiro_pending_approval(path):
@@ -1346,18 +1375,24 @@ def collect_kiro(path, cursors):
                 continue
         session = text(value.get('session_id') or value.get('id') or (file.parent.name if v3 else file.stem))
         cursor = cursors.get(str(file), {})
-        classification = (cursor.get('continuation') or {}).get('classification', 'unknown')
-        if classification not in ('headless', 'internal'):
-            cwd = value.get('cwd') or next(iter(value.get('workspacePaths') or value.get('rootPaths') or []), '')
-            if cwd and pathlib.Path(cwd).resolve() == (pathlib.Path.home() / '.aieyes/kiro-probe').resolve():
-                classification = 'internal'
-            elif not v3:
-                lock = file.with_suffix('.lock')
-                try:
-                    if lock.stat().st_size <= 4096:
-                        classification = kiro_process_classification(json.loads(lock.read_text())) or classification
-                except (OSError, ValueError):
-                    pass
+        prior = (cursor.get('continuation') or {}) if cursor.get('identity') == session else {}
+        classification = prior.get('classification', 'unknown')
+        owner = prior.get('process')
+        cwd = value.get('cwd') or next(iter(value.get('workspacePaths') or value.get('rootPaths') or []), '')
+        if cwd and pathlib.Path(cwd).resolve() == (pathlib.Path.home() / '.aieyes/kiro-probe').resolve():
+            classification = 'internal'
+        elif not v3 and classification != 'internal':
+            lock = file.with_suffix('.lock')
+            try:
+                if lock.stat().st_size <= 4096:
+                    live = kiro_process_classification(json.loads(lock.read_text()))
+                    if live:
+                        process, verdict = live
+                        if verdict or owner != process:
+                            classification = verdict or 'unknown'
+                        owner = process
+            except (OSError, ValueError):
+                pass
         parent = text(value.get('parentSessionId')) if v3 and value.get('createdReason') == 'subagent' else ''
         if v3:
             kind = {'in_progress': 'start', 'provisioning': 'start', 'waiting_on_user': 'PermissionRequest', 'completed': 'complete', 'idle': 'complete', 'failed': 'failed'}.get(value.get('status'), 'unknown')
@@ -1369,7 +1404,7 @@ def collect_kiro(path, cursors):
             kind = 'start' if metadata.get('user_turn_start_request') is not None else 'failed' if 'Err' in (last.get('result') or {}) else {'UserTurnEnd': 'complete', 'ToolUseRejected': 'interrupted', 'DidNotRun': 'interrupted'}.get(last.get('end_reason'), 'unknown')
         event = dict(session=session, turn=session, at=int(stamp * 1000), classification=classification)
         result.append(dict(key=str(file), identity=session, signature='kiro:' + str(stamp), modified=int(stamp), reset=True, database=True,
-                           events=[dict(event, kind='start', parentSession=parent), dict(event, kind=kind)], continuation=dict(classification=classification)))
+                           events=[dict(event, kind='start', parentSession=parent), dict(event, kind=kind)], continuation=dict(classification=classification, process=owner)))
     return result, max(len(recent) - 256, 0)
 
 
@@ -1444,7 +1479,7 @@ def collect_native(source,cursors,database_cache=False,harness_deadline=None):
         for stamp,f,hook in files:
             cursor=cursors.get(str(f),{})
             # Known non-interactive transcripts use no read slot until they change.
-            if cursor.get('nonInteractive') and cursor.get('modified')==int(stamp): result['ignored'].append(str(f))
+            if cursor.get('modified') == int(stamp) and unchanged_excluded(f, cursor, provider, hook): result['ignored'].append(str(f))
             else: selected.append((f,hook))
         result['overflow']=max(len(selected)-256,0)
         for f,hook in selected[:256]:

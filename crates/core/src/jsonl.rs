@@ -381,8 +381,10 @@ fn session_action(provider: &str, path: &[&str], key: &str) -> Action {
                 | "parent" | "call" | "tool" | "at" | "pid" | "processStart" | "fullyIdle"
                 | "failed" | "interrupted" | "notification" | "questionAccepted"
                 | "answeredCalls" | "workspace" => Action::KeepAll,
+                "classificationProcess" => Action::Filter,
                 _ => Action::Skip,
             },
+            ["classificationProcess"] if matches!(key, "pid" | "start") => Action::KeepAll,
             _ => Action::Skip,
         },
         "codex" => match path {

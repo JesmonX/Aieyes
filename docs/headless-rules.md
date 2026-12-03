@@ -65,7 +65,7 @@ Qoder：`get_usage_info` 控制会话带 `--no-session-persistence`，正常不�
 
 ## 局限
 
-DeepSeek、Kimi、Cursor、OpenCode、Antigravity、Trae 的会话文件/DB 没有统一的 headless 字段。监控启动前已退出、或原 argv 已被进程标题覆盖而没有其他证据的历史会话，无法事后恢复启动模式。进程关联含歧义、无权限读取或 SSH 平台不支持 `/proc` 时同样保留 `unknown` 并计入；不会按目录名猜测工作目录。运行期间确认的分类在进程退出和静默轮询后仍保留。
+DeepSeek、Kimi、Cursor、OpenCode、Antigravity、Trae 的会话文件/DB 没有统一的 headless 字段。监控启动前已退出、或原 argv 已被进程标题覆盖而没有其他证据的历史会话，无法事后恢复启动模式。进程关联含歧义、无权限读取或 SSH 平台不支持 `/proc` 时同样保留 `unknown` 并计入；不会按目录名猜测工作目录。同一进程的分类在静默轮询和退出后仍保留。确认由新进程恢复同一会话时，按新进程的证据重新分类，缺少模式信号时按 `unknown` 计入。进程身份由 PID 和启动时间共同确定。
 
 Copilot CLI 例外：`copilot -p` 在 `session-state/<id>/events.jsonl` 写入固定的 `system.message`（“You are running in non-interactive mode…”），本机与 SSH 读取器都据此判为 `headless`。2026-10-31 用 Copilot CLI 1.0.105（BYOK 指向 Qwen 端点，未登录 GitHub）核实：`-p` 会话被排除；在伪终端里驱动的交互 TUI 会话不带这条消息，按 `unknown` 计入，`sessions.list` 中正常显示。`session-store.db` 的 `sessions.host_type` 是仓库托管方（`github` 或空），不是无头信号。
 
