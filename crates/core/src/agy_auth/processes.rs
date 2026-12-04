@@ -1,12 +1,14 @@
 //! Detect and gracefully close Antigravity OAuth processes while preserving API-key / ADC instances.
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
 use serde_json::Value;
+#[cfg(unix)]
+use std::time::{Duration, Instant};
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
     process::{Command, Stdio},
-    time::{Duration, Instant},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -51,6 +53,7 @@ struct Observed {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
 enum ProcessKind {
     Cli,
     RemoteControlDaemon,
@@ -71,6 +74,7 @@ impl ProcessKind {
     }
 }
 
+#[cfg(unix)]
 fn cli_uses_gemini_api_provider(root: &Path) -> bool {
     let settings_path = root.join("settings.json");
     let Ok(text) = std::fs::read_to_string(settings_path) else {
@@ -183,9 +187,9 @@ fn process_launch(pid: u32) -> Option<(Vec<String>, Vec<u8>)> {
 fn process_cwd(pid: u32) -> Option<String> {
     #[cfg(target_os = "linux")]
     {
-        return std::fs::read_link(format!("/proc/{pid}/cwd"))
+        std::fs::read_link(format!("/proc/{pid}/cwd"))
             .ok()
-            .map(|p| p.to_string_lossy().into_owned());
+            .map(|p| p.to_string_lossy().into_owned())
     }
     #[cfg(target_os = "macos")]
     {
@@ -210,6 +214,7 @@ fn process_cwd(pid: u32) -> Option<String> {
     }
 }
 
+#[cfg(any(unix, test))]
 fn classify_executable(
     executable: &str,
     args: &[String],
@@ -295,6 +300,7 @@ fn classify_executable(
 
 /// Only scan host processes when managing the default `~/.gemini/antigravity-cli` home
 /// (so isolated test temp roots never see or touch developer's live `agy` processes!).
+#[cfg(unix)]
 fn should_scan_host_processes(root: &Path) -> bool {
     if std::env::var("AIEYES_AGY_IGNORE_PROCESSES")
         .is_ok_and(|v| matches!(v.as_str(), "1" | "true"))

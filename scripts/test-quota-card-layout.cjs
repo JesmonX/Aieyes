@@ -67,14 +67,22 @@ const {fixture}=require('./workspace-ui-fixture.cjs');
     if(state.dashboard.quotas.find(q=>q.accountId===old.accountId).error)throw Error('Old revision replaced success');
    });
    const key = await page.locator('.quota-card:visible').first().getAttribute('data-quota');
-   await page.locator('.quota-card:visible').first().click({button:'right'});
+   const provider = key.split(':')[0];
+   await page.locator(`[data-quota="${key}"] [data-quota-type="windows"]`).first().click({button:'right'});
    await page.locator('#account-context [role=menuitem]').first().waitFor();
    assert.equal(await page.locator('#account-context [role=menuitem]').count(),3);
    await page.keyboard.press('Escape');
    assert.equal(await page.locator('#account-context').count(),0);
-   await page.locator('.quota-card:visible').first().click({button:'right'});
+   await page.locator(`[data-quota="${key}"] [data-quota-type="windows"]`).first().click({button:'right'});
    await page.locator('#account-context [role=menuitem]').first().click();
-   await page.waitForFunction(key=>state.settings.accounts.find(a=>a.provider+':'+a.id===key)?.quotaEnabled===false,key);
+   await page.waitForFunction(provider=>(state.settings.hiddenQuotaTypes??[]).some(t=>t.provider===provider&&t.id==='windows'),provider);
+   assert.equal(await page.locator(`[data-quota="${key}"] [data-quota-type="windows"]`).count(),0);
+   assert.equal(await page.evaluate(key=>state.settings.accounts.find(a=>a.provider+':'+a.id===key)?.quotaEnabled,key),true);
+   if (await page.locator(`[data-quota="${key}"]`).count()) {
+     await page.locator(`[data-quota="${key}"]`).click({button:'right'});
+     await page.locator('#account-context [role=menuitem]').first().click();
+     await page.waitForFunction(provider=>(state.settings.hiddenQuotaTypes??[]).some(t=>t.provider===provider&&t.id==='credits'),provider);
+   }
    assert.equal(await page.locator(`[data-quota="${key}"]`).count(),0);
    const meter = await page.evaluate(() => {
      const probe = document.createElement('div');probe.style.width='320px';

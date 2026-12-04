@@ -11,9 +11,9 @@ use serde_json::Value;
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
-    time::Duration,
 };
+#[cfg(unix)]
+use std::{process::Command, time::Duration};
 
 const KEYRING_SERVICE: &str = "gemini";
 const KEYRING_ACCOUNT: &str = "antigravity";
@@ -154,9 +154,9 @@ fn secret_tool_available() -> bool {
     std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some_and(|v| !v.is_empty())
         && Command::new("secret-tool")
             .arg("--version")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status()
             .is_ok_and(|s| s.success())
 }
@@ -365,24 +365,25 @@ fn write_linux_secret_service(_credential: &Value) -> Result<()> {
 }
 
 #[cfg(target_os = "windows")]
+#[allow(dead_code)]
+#[repr(C)]
+struct CredentialW {
+    flags: u32,
+    cred_type: u32,
+    target_name: *mut u16,
+    comment: *mut u16,
+    last_written: [u32; 2],
+    credential_blob_size: u32,
+    credential_blob: *mut u8,
+    persist: u32,
+    attribute_count: u32,
+    attributes: *mut std::ffi::c_void,
+    target_alias: *mut u16,
+    user_name: *mut u16,
+}
+
+#[cfg(target_os = "windows")]
 fn read_windows_credential() -> Result<Option<Value>> {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
-    #[repr(C)]
-    struct CredentialW {
-        flags: u32,
-        cred_type: u32,
-        target_name: *mut u16,
-        comment: *mut u16,
-        last_written: [u32; 2],
-        credential_blob_size: u32,
-        credential_blob: *mut u8,
-        persist: u32,
-        attribute_count: u32,
-        attributes: *mut std::ffi::c_void,
-        target_alias: *mut u16,
-        user_name: *mut u16,
-    }
     #[link(name = "advapi32")]
     unsafe extern "system" {
         fn CredReadW(
@@ -393,8 +394,8 @@ fn read_windows_credential() -> Result<Option<Value>> {
         ) -> i32;
         fn CredFree(buffer: *mut std::ffi::c_void);
     }
-    let target: Vec<u16> = OsStr::new(&format!("{KEYRING_SERVICE}:{KEYRING_ACCOUNT}"))
-        .encode_wide()
+    let target: Vec<u16> = format!("{KEYRING_SERVICE}:{KEYRING_ACCOUNT}")
+        .encode_utf16()
         .chain(Some(0))
         .collect();
     let mut ptr: *mut CredentialW = std::ptr::null_mut();
@@ -402,7 +403,7 @@ fn read_windows_credential() -> Result<Option<Value>> {
     if ok == 0 || ptr.is_null() {
         return Ok(None);
     }
-    let result = unsafe {
+    unsafe {
         let cred = &*ptr;
         let slice = if cred.credential_blob.is_null() || cred.credential_blob_size == 0 {
             &[]
@@ -416,8 +417,7 @@ fn read_windows_credential() -> Result<Option<Value>> {
         };
         CredFree(ptr.cast());
         parsed
-    };
-    result
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -427,37 +427,17 @@ fn read_windows_credential() -> Result<Option<Value>> {
 
 #[cfg(target_os = "windows")]
 fn write_windows_credential(credential: &Value) -> Result<()> {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
-    #[repr(C)]
-    struct CredentialW {
-        flags: u32,
-        cred_type: u32,
-        target_name: *mut u16,
-        comment: *mut u16,
-        last_written: [u32; 2],
-        credential_blob_size: u32,
-        credential_blob: *mut u8,
-        persist: u32,
-        attribute_count: u32,
-        attributes: *mut std::ffi::c_void,
-        target_alias: *mut u16,
-        user_name: *mut u16,
-    }
     #[link(name = "advapi32")]
     unsafe extern "system" {
         fn CredWriteW(credential: *const CredentialW, flags: u32) -> i32;
     }
     let encoded = files::encode_keyring_blob(credential)?;
     let mut blob = encoded.into_bytes();
-    let mut target: Vec<u16> = OsStr::new(&format!("{KEYRING_SERVICE}:{KEYRING_ACCOUNT}"))
-        .encode_wide()
+    let mut target: Vec<u16> = format!("{KEYRING_SERVICE}:{KEYRING_ACCOUNT}")
+        .encode_utf16()
         .chain(Some(0))
         .collect();
-    let mut user: Vec<u16> = OsStr::new(KEYRING_ACCOUNT)
-        .encode_wide()
-        .chain(Some(0))
-        .collect();
+    let mut user: Vec<u16> = KEYRING_ACCOUNT.encode_utf16().chain(Some(0)).collect();
     let cred = CredentialW {
         flags: 0,
         cred_type: 1, // CRED_TYPE_GENERIC
@@ -521,7 +501,7 @@ mod tests {
     #[test]
     fn non_default_root_always_uses_isolated_file_mode_and_cleans_legacy_split_brain() {
         let dir = tempfile::tempdir().unwrap();
-        let base = fs::canonicalize(dir.path()).unwrap();
+        let base = dunce::canonicalize(dir.path()).unwrap();
         let agy_root = base.join(".gemini/antigravity-cli");
         fs::create_dir_all(&agy_root).unwrap();
         assert_eq!(storage_mode(&agy_root), StorageMode::File);
@@ -548,7 +528,7 @@ mod tests {
     #[test]
     fn split_brain_files_reject_read_until_resolved() {
         let dir = tempfile::tempdir().unwrap();
-        let base = fs::canonicalize(dir.path()).unwrap();
+        let base = dunce::canonicalize(dir.path()).unwrap();
         let agy_root = base.join(".gemini/antigravity-cli");
         fs::create_dir_all(&agy_root).unwrap();
         files::atomic(

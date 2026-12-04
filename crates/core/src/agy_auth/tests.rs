@@ -2,7 +2,9 @@ use super::{files, local, store};
 use crate::models::*;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
-use std::{fs, path::PathBuf, time::Duration};
+#[cfg(unix)]
+use std::time::Duration;
+use std::{fs, path::PathBuf};
 
 fn make_jwt(sub: &str, email: &str) -> String {
     let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256","typ":"JWT"}"#);
@@ -34,7 +36,7 @@ fn make_cred(sub: &str, email: &str, access: &str, refresh: &str) -> Value {
 
 fn temp_agy_home() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let base = fs::canonicalize(dir.path()).unwrap();
+    let base = dunce::canonicalize(dir.path()).unwrap();
     let agy_root = base.join(".gemini/antigravity-cli");
     fs::create_dir_all(&agy_root).unwrap();
     (dir, base, agy_root)
