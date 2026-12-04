@@ -117,7 +117,10 @@ function fixture(){
    assert.match(await card.locator('[data-metric="summary-host:network"] .metric-detail').textContent(),/错误 \/ 丢包— \/ —/,'Missing network counters are not zero');
    assert.match(await page.evaluate(()=>serverGroupContent('network',[{id:'zero',rxErrors:0,txErrors:0,rxDrops:0,txDrops:0}],serverFixture.host)),/0 \/ 0/,'Known zero counters remain zero');
    await page.evaluate(()=>sample());assert(await card.locator('.server-more').evaluate(el=>el.open));assert(await card.locator('[data-metric="summary-host:cpu"]').evaluate(el=>el.open));
-   await card.locator('.server-more > summary').click();await page.evaluate(()=>sample());assert.equal(await card.locator('.server-more').evaluate(el=>el.open),false);
+   await card.locator('.server-more > summary').click();
+   // The disclosure closes before its toggle handler removes the rendered device rows.
+   await card.locator('[data-server-details] > .metric-section').first().waitFor({state:'detached'});
+   await page.evaluate(()=>sample());assert.equal(await card.locator('.server-more').evaluate(el=>el.open),false);
    await page.evaluate(()=>{state.settings.hosts[0].devices=['gpu:1','network:ib0','cpu:__none__','filesystems:/data'];renderServers();});
    assert.deepEqual(await card.locator('[data-gpu]').evaluateAll(es=>es.map(e=>e.dataset.gpu)),['1']);
    assert.deepEqual(await card.locator('[data-filesystem]').evaluateAll(es=>es.map(e=>e.dataset.filesystem)),['/data']);
