@@ -23,6 +23,7 @@ struct CopilotAuthView: View {
     @State private var sending = false
     @State private var authorizing = false
     @State private var closed = false
+    @State private var copiedFeedback: String?
     private var waiting: Bool { ["waiting", "authorized"].contains(status?.phase ?? "") }
     private var finished: Bool { ["detected", "authorized"].contains(status?.phase ?? "") }
     private func call(_ method: String) async {
@@ -47,13 +48,20 @@ struct CopilotAuthView: View {
                 Text(code).font(.system(.title2, design: .monospaced)).textSelection(.enabled)
                 HStack {
                     if let raw = status?.verificationUri, let url = URL(string: raw), url.scheme == "https" { Link(L("打开授权网页"), destination: url) }
-                    Button(L("复制授权码")) { Pasteboard.copy(code) }
+                    Button(L("复制授权码")) { Pasteboard.copy(code); copiedFeedback = L("已复制") }
+                    if let copiedFeedback { Text(copiedFeedback).font(AppFont.caption).foregroundStyle(.secondary) }
                 }
             }
             if status?.phase == "external" {
+                Text(L("请在终端运行以下命令完成登录后，点击「重新检测」：")).font(AppFont.secondary).foregroundStyle(.secondary)
                 ForEach(status?.commands ?? [], id: \.self) { command in
-                    Text(command).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                    HStack {
+                        Text(command).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                        Spacer()
+                        Button(L("复制命令")) { Pasteboard.copy(command); copiedFeedback = L("已复制") }
+                    }
                 }
+                if let copiedFeedback { Text(copiedFeedback).font(AppFont.caption).foregroundStyle(.secondary) }
             }
             if let error { ErrorNotice(message: error) }
             HStack {

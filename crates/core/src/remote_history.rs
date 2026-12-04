@@ -17,6 +17,7 @@ fn configuration(source: &Source, host: &Host, precise: bool) -> String {
             &source.path,
             &source.account_id,
             &source.codex_home_id,
+            &source.agy_home_id,
             &source.host_id,
             &host.target,
             &host.port,

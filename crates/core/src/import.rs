@@ -30,6 +30,7 @@ pub(crate) fn current_settings(
             && current.path == source.path
             && current.account_id == source.account_id
             && current.codex_home_id == source.codex_home_id
+            && current.agy_home_id == source.agy_home_id
             && current.host_id == source.host_id
             && current.machine_binding == source.machine_binding,
         "来源配置已改变，同步已停止"

@@ -205,11 +205,11 @@ struct AgentMachinesSection: View {
             if !unbound {
                 Menu {
                     if let source = sources.first(where: { source in model.settings.sourceEnabled(source) && model.accountStatuses.contains { $0.sourceId == source.id && ($0.current == true || $0.credential == true) } }) ?? sources.first(where: { model.settings.sourceEnabled($0) }) {
-                        if agent.provider == "codex" {
+                        if ["codex", "antigravity"].contains(agent.provider) {
                             Button(L("登录")) { authIntent = "login"; sourceToManage = source }.help(source.path)
                             Button(L("切换账户")) { authIntent = "switch"; sourceToManage = source }.help(source.path)
                         }
-                        if agent.provider == "antigravity" { Button(L("登录")) { agySource = source }.help(source.path) }
+                        if agent.provider == "antigravity" { Button(L("检查现有登录")) { agySource = source }.help(source.path) }
                     }
                     if !sources.contains(where: { model.settings.sourceEnabled($0) }) { Text(L("登录与切换需要启用 Agent、选择机器并开启目录采集")) }
                     Button(L("机器与采集设置")) { model.openSettings(.init(category: "servers")) }
@@ -398,6 +398,14 @@ struct AccountsSettingsView: View {
         }
     }
     private var archivedAccounts: [AgentAccount] { model.settings.accounts.filter { $0.archived == true && (provider == nil || CoreContract.sameAgent($0.provider, provider!)) } }
+    private var quotaTypes: [QuotaType] {
+        guard let provider else { return [] }
+        let current = model.menuDashboard.quotas + model.dashboard.quotas
+        let known = current.filter { CoreContract.sameAgent($0.provider, provider) }.flatMap(\.quotaTypes)
+        let hidden = (model.settings.hiddenQuotaTypes ?? []).filter { $0.provider == provider }
+        var seen = Set<String>()
+        return (known + hidden).filter { seen.insert($0.id).inserted }
+    }
     var chatgptWorkInstallationNotice: String? {
         guard provider == "codex", model.chatgptWorkInstalled else { return nil }
         return L("本机已安装 ChatGPT Work，会话与用量单独显示，账户和额度与 Codex 共用。")
@@ -426,6 +434,17 @@ struct AccountsSettingsView: View {
                     archivedSection
                     cleanupSection
                 }.id("accounts").background(ScrollMemory(key: "settings.agent." + (provider ?? "all")))
+                let types = quotaTypes
+                if types.count > 1 || types.contains(where: model.settings.hidesQuotaType) {
+                    PersistentSection(key: sectionKey("quota-display"), title: L("额度显示"), initiallyExpanded: false) {
+                        Text(L("应用于此 Agent 的所有账户。隐藏后仍会查询额度。")).font(AppFont.secondary).foregroundStyle(.secondary)
+                        ForEach(types) { type in
+                            Toggle(L(type.label), isOn: Binding(get: { !model.settings.hidesQuotaType(type) }, set: { value in
+                                Task { _ = await model.setQuotaTypeVisible(type, visible: value) }
+                            })).toggleStyle(.switch).disabled(model.settingsSaving)
+                        }
+                    }.id("quota-display")
+                }
                 if let apiProvider = CoreContract.featureProvider(provider ?? "codex", "api") {
                     PersistentSection(key: sectionKey("api"), title: L("API 连接"), initiallyExpanded: false) {
                         if apiProvider == "codex" { CodexAPISettingsSection(model: model) }
@@ -479,6 +498,9 @@ struct AccountsSettingsView: View {
                 }
             }
             if accounts.isEmpty { Text(L("尚未添加账户")).foregroundStyle(.secondary) }
+            if !agent.enabled && CoreContract.subscriptionModes[agent.provider]?.isEmpty != true {
+                Text(L("请先在上方开启此 Agent 后再添加账户。")).font(AppFont.secondary).foregroundStyle(.secondary)
+            }
             if agent.provider == "claude" { claudeKeychainRow }
             if agent.provider == "copilot" { copilotAuthRow(enabled: agent.enabled) }
             if ["qoder", "qoder-cn"].contains(agent.provider), let status = qoderCLI[agent.provider] { QoderCLIRow(model: model, status: status, enabled: agent.enabled, provider: agent.provider) { qoderProvider = agent.provider; qoderInstall = true } }
@@ -648,7 +670,7 @@ struct AccountDevicesView: View {
                         Button(L("恢复自动选择")) { var pref = PanelAccountPreference.decode(panelPreference); pref.providers[account.provider] = .init(); panelPreference = String(data: (try? JSONEncoder().encode(pref)) ?? Data(), encoding: .utf8) ?? "{}" }
                     }
                     }
-                    if account.provider != "codex" {
+                    if !["codex", "antigravity"].contains(account.provider) {
                         Button(account.provider == "deepseek" ? L("更新 API Key") : CoreContract.subscriptionModes[account.provider] != nil ? L("更新额度凭据") : L("连接机器")) {
                             focusedField = nil
                             guard saveEditedText(force: error != nil) else { return }
@@ -664,7 +686,18 @@ struct AccountDevicesView: View {
                             HStack {
                                 VStack(alignment: .leading) { Text(source.name); Text(source.path.isEmpty ? (source.subscription?.mode == "cli" ? L("CLI 额度连接") : L("订阅额度连接")) : source.path).font(AppFont.secondary).foregroundStyle(.secondary) }
                                 Spacer()
-                                if account.provider == "antigravity", source.accountId == account.id { Button(L("登录 / 检查")) { agySource = source }.disabled(!model.settings.sourceEnabled(source)) }
+                                if account.provider == "antigravity" {
+                                    if source.agyHomeId != nil {
+                                        if status?.current == true { Text(L("正在使用")).foregroundStyle(.secondary) }
+                                        else if status?.credential == true { Button(L("切换账户")) { openLogin(source, intent: "switch") }.disabled(!model.settings.sourceEnabled(source)) }
+                                        else { Button(L("登录")) { openLogin(source, intent: "login") }.disabled(!model.settings.sourceEnabled(source)) }
+                                    } else if source.accountId == account.id {
+                                        Button(L("登录 / 检查")) { agySource = source }.disabled(!model.settings.sourceEnabled(source))
+                                        Button(L("切换账户")) { openLogin(source, intent: "switch") }.disabled(!model.settings.sourceEnabled(source))
+                                    } else {
+                                        Button(L("登录")) { openLogin(source, intent: "login") }.disabled(!model.settings.sourceEnabled(source))
+                                    }
+                                }
                                 if account.provider == "codex" {
                                     if status?.current == true { Text(L("正在使用")).foregroundStyle(.secondary) }
                                     else if status?.credential == true { Button(L("切换账户")) { openLogin(source, intent: "switch") }.disabled(!model.settings.sourceEnabled(source)) }
@@ -866,6 +899,7 @@ struct AccountConnectionView: View {
             Text(intent == "switch" ? L("切换账户") : account == nil ? L("添加账户") : provider == "deepseek" ? L("更新 API Key") : CoreContract.subscriptionModes[provider] != nil ? L("更新额度凭据") : L("连接机器")).font(AppFont.title).padding(.horizontal, 20).padding(.top, 20)
             Text(Format.provider(provider)).font(AppFont.section).padding(.horizontal, 20)
             if provider == "codex" { CodexAccountsView(model: model, targetAccountID: account?.id, initialSourceID: initialSourceID, intent: intent, onBusyChanged: { busy = $0 }, onCompleted: { result in dismiss(); onCompleted(result) }) }
+            else if provider == "antigravity" { AntigravityAccountsView(model: model, targetAccountID: account?.id, initialSourceID: initialSourceID, intent: intent, onBusyChanged: { busy = $0 }, onCompleted: { result in dismiss(); onCompleted(result) }) }
             else {
                 Form {
                     if usesSubscription, let modes = CoreContract.subscriptionModes[provider] {
@@ -897,9 +931,13 @@ struct AccountConnectionView: View {
                 }.formStyle(AdaptiveGroupedFormStyle()).background(OverlayScrollStyle()).disabled(busy)
             }
             HStack {
+                if ["codex", "antigravity"].contains(provider), busy {
+                    Text(provider == "antigravity" ? L("授权或账户操作进行中，请先完成当前步骤或点击「取消登录」") : L("操作进行中，请稍候…"))
+                        .font(AppFont.secondary).foregroundStyle(.secondary)
+                }
                 Spacer()
-                // Codex manages its own sign-in steps; the sheet only closes.
-                if provider == "codex" { Button(L("完成")) { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy) }
+                // Codex and Antigravity manage their own sign-in steps; the sheet only closes.
+                if ["codex", "antigravity"].contains(provider) { Button(L("完成")) { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy) }
                 else {
                     Button(L("取消")) { if dirty { confirmDiscard = true } else { dismiss() } }.keyboardShortcut(.cancelAction).disabled(busy)
                     Button(busy ? L("保存中…") : account == nil ? L("添加账户") : provider == "deepseek" ? L("更新 API Key") : CoreContract.subscriptionModes[provider] != nil ? L("保存额度凭据") : L("保存连接")) { Task { await save() } }.buttonStyle(.aieyesPrimary).keyboardShortcut(.defaultAction).disabled(busy)
@@ -909,7 +947,7 @@ struct AccountConnectionView: View {
         .discardDraftConfirmation($confirmDiscard) { dismiss() }
         .updateDraftGuard(L("账户连接"), snapshot: provider + draftSnapshot(selection.sorted()) + apiKey + subscriptionMode + workspaceID + nativeConfigDir + String(useLocalLogin), dirty: !selection.isEmpty || !apiKey.isEmpty || useLocalLogin || !workspaceID.isEmpty || !nativeConfigDir.isEmpty, saving: busy, save: { await save(); return error == nil }, discard: { dismiss() })
         .sheet(item: $agySource) { source in AntigravityLoginView(model: model, source: source) }
-        .onAppear { provider = account?.provider ?? initialProvider ?? (initialSourceID != nil ? "codex" : model.agentConfigurations.first(where: { $0.enabled })?.provider ?? "") }
+        .onAppear { provider = account?.provider ?? initialProvider ?? initialSourceID.flatMap { id in model.settings.sources.first { $0.id == id }?.provider } ?? (initialSourceID != nil ? "codex" : model.agentConfigurations.first(where: { $0.enabled })?.provider ?? "") }
         .onChange(of: provider) { _, _ in
             selection = []; error = nil
             let existing = model.settings.sources.first { $0.provider == provider && $0.accountId == account?.id && $0.subscription != nil }?.subscription

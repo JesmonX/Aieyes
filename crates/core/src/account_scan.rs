@@ -143,7 +143,16 @@ fn spec(provider: &str) -> (&'static str, Vec<&'static str>) {
             "CLAUDE_CONFIG_DIR",
             vec![".credentials.json", ".claude.json", "settings.json"],
         ),
-        "antigravity" => ("", vec!["antigravity-oauth-token", "settings.json"]),
+        "antigravity" => (
+            "",
+            vec![
+                "antigravity-oauth-token",
+                "settings.json",
+                ".aieyes/accounts/*/credential.json",
+                ".aieyes/accounts/*/metadata.json",
+                ".aieyes/state/home.json",
+            ],
+        ),
         "kimi" => (
             "KIMI_CODE_HOME",
             vec![
@@ -2162,6 +2171,45 @@ fn extract_rows(provider: &str, machine: &str, doc: &Document) -> Result<Vec<Can
         }
     }
     if provider == "antigravity" {
+        let normalized = doc.path.replace('\\', "/");
+        if normalized.ends_with("/.aieyes/state/home.json")
+            || (normalized.contains("/.aieyes/accounts/") && normalized.ends_with("/metadata.json"))
+        {
+            return Ok(rows);
+        }
+        if normalized.contains("/.aieyes/accounts/") && normalized.ends_with("/credential.json") {
+            if crate::agy_auth::files::has_usable_credential(&v) {
+                let mut auth = v.clone();
+                if auth["access_token"].as_str().is_none_or(str::is_empty)
+                    && let Some(token) = v["token"]["access_token"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            v["token"]["refresh_token"]
+                                .as_str()
+                                .filter(|s| !s.is_empty())
+                        })
+                {
+                    auth["access_token"] = json!(token);
+                }
+                if auth["email"].as_str().is_none_or(str::is_empty)
+                    && let Some(email) = v["id_token_email"].as_str().filter(|s| !s.is_empty())
+                {
+                    auth["email"] = json!(email);
+                }
+                login(&mut rows, provider, machine, doc, "", &auth);
+                if let Some(row) = rows.last_mut()
+                    && let Some(identity) = crate::agy_auth::files::jwt_identity(&v)
+                {
+                    row.connection.identity_key = Some(identity.key.clone());
+                    row.connection.upstream_identity = Some(identity.key);
+                    if !identity.email.is_empty() {
+                        row.connection.email = public_text(&identity.email);
+                    }
+                }
+            }
+            return Ok(rows);
+        }
         login(&mut rows, provider, machine, doc, "", &v);
     }
     if doc.path.ends_with("auth.json")
@@ -3181,8 +3229,8 @@ impl Engine {
                     r.source_id = source_id;
                 }
             }
-            if provider == "codex" {
-                bind_saved_codex(&mut latest, &machine, &loaded);
+            if matches!(provider.as_str(), "codex" | "antigravity") {
+                bind_saved_managed(&provider, &mut latest, &machine, &loaded);
             }
             if provider == "codebuddy" {
                 // This history directory itself names its owning uid. Unlike a
@@ -3294,7 +3342,7 @@ pub(crate) fn quota_sources(settings: &Settings, account: &Account) -> Vec<Sourc
                     || native_subscription(r).is_some()
                     || upstream_kind(r).is_some())
                 && !shadowed(settings, r)
-                && !(r.provider == "codex"
+                && !(matches!(r.provider.as_str(), "codex" | "antigravity")
                     && r.config_path
                         .replace('\\', "/")
                         .contains("/.aieyes/accounts/"))
@@ -3313,6 +3361,7 @@ pub(crate) fn quota_sources(settings: &Settings, account: &Account) -> Vec<Sourc
             source.path = r.root.clone();
             source.host_id = (r.machine_id != "local").then(|| r.machine_id.clone());
             source.codex_home_id = None;
+            source.agy_home_id = None;
             source.quota_command.clear();
             source.subscription = if crate::qoder_family::is_qoder(&r.provider) {
                 Some(crate::subscriptions::SubscriptionConfig {
@@ -3815,6 +3864,46 @@ fn source_signature(settings: &Settings, provider: &str, machine: &str) -> Value
     json!(settings.sources.iter().filter(|s|s.provider==provider&&s.host_id.as_deref().unwrap_or("local")==machine).map(|s|json!([s.id,s.path,s.enabled,s.machine_binding,s.codex_binary,s.agy_binary,s.subscription])).collect::<Vec<_>>())
 }
 fn enrich_identities(provider: &str, documents: &[Document], candidates: &mut [Candidate]) {
+    if provider == "antigravity" {
+        for candidate in candidates
+            .iter_mut()
+            .filter(|c| c.connection.kind == "login" && c.connection.identity_key.is_none())
+        {
+            let root = candidate.connection.root.replace('\\', "/");
+            let path = candidate.connection.config_path.replace('\\', "/");
+            let Some(profile_id) = path
+                .strip_prefix(&format!("{}/.aieyes/accounts/", root.trim_end_matches('/')))
+                .and_then(|s| s.strip_suffix("/credential.json"))
+                .filter(|id| crate::agy_auth::files::id(id).is_ok())
+            else {
+                continue;
+            };
+            let expected = format!(
+                "{}/.aieyes/accounts/{profile_id}/metadata.json",
+                root.trim_end_matches('/')
+            );
+            let Some(doc) = documents.iter().find(|d| {
+                d.root == candidate.connection.root && d.path.replace('\\', "/") == expected
+            }) else {
+                continue;
+            };
+            let Ok(meta) = parse(doc) else {
+                continue;
+            };
+            if text(&meta["id"]) != profile_id {
+                continue;
+            }
+            let key = text(&meta["identity"]["key"]);
+            if key.starts_with("google:") && key.len() > "google:".len() {
+                candidate.connection.identity_key = Some(key.into());
+                candidate.connection.upstream_identity = Some(key.into());
+                if candidate.connection.email.is_empty() {
+                    candidate.connection.email = public_text(text(&meta["identity"]["email"]));
+                }
+            }
+        }
+        return;
+    }
     if provider != "claude" {
         return;
     }
@@ -4104,8 +4193,13 @@ fn copy_identity(c: &mut Candidate, old: &NativeConnection) {
     }
 }
 
-fn bind_saved_codex(settings: &mut Settings, machine: &str, loaded: &Loaded) {
+fn bind_saved_managed(provider: &str, settings: &mut Settings, machine: &str, loaded: &Loaded) {
     let documents = &loaded.documents;
+    let cred_file = if provider == "antigravity" {
+        "credential.json"
+    } else {
+        "auth.json"
+    };
     // Existing, self-consistent managed profiles can be linked without copying
     // auth, enabling storage, launching a CLI or changing the daily login.
     for marker in documents.iter().filter(|d| {
@@ -4120,21 +4214,31 @@ fn bind_saved_codex(settings: &mut Settings, machine: &str, loaded: &Loaded) {
         if crate::codex_auth::files::id(home).is_err() {
             continue;
         }
-        let Some(source) = settings.sources.iter_mut().find(|s| {
-            s.provider == "codex"
+        let Some(index) = settings.sources.iter().position(|s| {
+            s.provider == provider
                 && s.host_id.as_deref().unwrap_or("local") == machine
                 && source_root_matches(s, &marker.root, machine == "local", &loaded.aliases, false)
         }) else {
             continue;
         };
-        if !source.account_id.is_empty()
-            || !source.quota_command.is_empty()
-            || source.codex_home_id.as_ref().is_some_and(|id| id != home)
+        let existing_home = settings.sources[index].managed_home_id();
+        if !settings.sources[index].account_id.is_empty()
+            || !settings.sources[index].quota_command.is_empty()
+            || existing_home.is_some_and(|id| id != home)
+            || settings
+                .sources
+                .iter()
+                .enumerate()
+                .any(|(i, s)| i != index && s.managed_home_id() == Some(home))
         {
             continue;
         }
-        source.codex_home_id = Some(home.into());
-        let source_id = source.id.clone();
+        if provider == "antigravity" {
+            settings.sources[index].agy_home_id = Some(home.into());
+        } else {
+            settings.sources[index].codex_home_id = Some(home.into());
+        }
+        let source_id = settings.sources[index].id.clone();
         for metadata in documents.iter().filter(|d| {
             d.root == marker.root && d.path.replace('\\', "/").ends_with("/metadata.json")
         }) {
@@ -4153,10 +4257,10 @@ fn bind_saved_codex(settings: &mut Settings, machine: &str, loaded: &Loaded) {
                 continue;
             }
             let Some(connection) = settings.native_connections.iter().find(|r| {
-                r.provider == "codex"
+                r.provider == provider
                     && r.machine_id == machine
                     && r.config_path.replace('\\', "/")
-                        == expected.replace("metadata.json", "auth.json")
+                        == expected.replace("metadata.json", cred_file)
                     && r.identity_key.as_deref() == profile["identity"]["key"].as_str()
             }) else {
                 continue;
@@ -4552,14 +4656,16 @@ fn reference_paths(row: &NativeConnection) -> Vec<String> {
 }
 
 fn saved_profile_reference(row: &NativeConnection, documents: &[Document]) -> Option<String> {
-    if row.provider != "codex" {
-        return None;
-    }
+    let suffix = match row.provider.as_str() {
+        "codex" => "/auth.json",
+        "antigravity" => "/credential.json",
+        _ => return None,
+    };
     let root = row.root.replace('\\', "/");
     let path = row.config_path.replace('\\', "/");
     let profile = path
         .strip_prefix(&format!("{}/.aieyes/accounts/", root.trim_end_matches('/')))?
-        .strip_suffix("/auth.json")?;
+        .strip_suffix(suffix)?;
     crate::codex_auth::files::id(profile).ok()?;
     let marker = documents.iter().find(|d| {
         d.root == row.root
@@ -4582,6 +4688,8 @@ fn source_root_matches(
 ) -> bool {
     let original = if source.provider == "codex" {
         crate::codex_auth::home_path(&source.path)
+    } else if source.provider == "antigravity" {
+        crate::agy_auth::files::home_path(&source.path)
     } else {
         source.path.clone()
     };
@@ -6515,6 +6623,143 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(dir.path().join("runs")).unwrap(),
             "run\n"
+        );
+    }
+
+    #[test]
+    fn saved_agy_vault_is_bound_without_creating_native_quota_sources_and_enriches_from_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(".gemini/antigravity-cli");
+        let root_str = root.to_string_lossy().into_owned();
+        let home_id = "c3ccd1deee9aec11de97ac23f6695674";
+        let prof_a = "46c32c95f1b99a4b0802b973dbd21bd3";
+        let prof_b = "7df92b2ae980c04000449418b70b2889";
+        let key_a = format!("google:{}", hash("sub-a"));
+        let key_b = format!("google:{}", hash("sub-b"));
+
+        let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256","typ":"JWT"}"#);
+        let payload_a = URL_SAFE_NO_PAD.encode(
+            json!({
+                "iss": "https://accounts.google.com",
+                "sub": "sub-a",
+                "email": "alice@example.test",
+                "email_verified": true,
+            })
+            .to_string(),
+        );
+        let cred_a = json!({
+            "auth_method": "consumer",
+            "id_token": format!("{header}.{payload_a}.sig"),
+            "id_token_email": "alice@example.test",
+            "token": {"access_token": "ya29.a", "refresh_token": "1//a"}
+        });
+        // Profile B omits id_token (e.g. post-refresh credential) so enrich_identities uses metadata.json.
+        let cred_b = json!({
+            "auth_method": "consumer",
+            "token": {"refresh_token": "1//b"}
+        });
+        let doc_home = Document {
+            root: root_str.clone(),
+            path: format!("{root_str}/.aieyes/state/home.json"),
+            bytes: serde_json::to_vec(&json!({"homeId": home_id, "version": 1})).unwrap(),
+        };
+        let doc_meta_a = Document {
+            root: root_str.clone(),
+            path: format!("{root_str}/.aieyes/accounts/{prof_a}/metadata.json"),
+            bytes: serde_json::to_vec(&json!({
+                "id": prof_a,
+                "name": "alice@example.test",
+                "identity": {"key": key_a, "email": "alice@example.test", "plan": "Google AI Pro"}
+            }))
+            .unwrap(),
+        };
+        let doc_cred_a = Document {
+            root: root_str.clone(),
+            path: format!("{root_str}/.aieyes/accounts/{prof_a}/credential.json"),
+            bytes: serde_json::to_vec(&cred_a).unwrap(),
+        };
+        let doc_meta_b = Document {
+            root: root_str.clone(),
+            path: format!("{root_str}/.aieyes/accounts/{prof_b}/metadata.json"),
+            bytes: serde_json::to_vec(&json!({
+                "id": prof_b,
+                "name": "bob@example.test",
+                "identity": {"key": key_b, "email": "bob@example.test", "plan": "Google AI Pro"}
+            }))
+            .unwrap(),
+        };
+        let doc_cred_b = Document {
+            root: root_str.clone(),
+            path: format!("{root_str}/.aieyes/accounts/{prof_b}/credential.json"),
+            bytes: serde_json::to_vec(&cred_b).unwrap(),
+        };
+        let docs = vec![doc_home, doc_meta_a, doc_cred_a, doc_meta_b, doc_cred_b];
+
+        let mut candidates = vec![];
+        for doc in &docs {
+            candidates.extend(extract("antigravity", "local", doc).unwrap());
+        }
+        assert_eq!(candidates.len(), 2, "home.json and metadata.json must not emit login rows");
+        enrich_identities("antigravity", &docs, &mut candidates);
+        assert_eq!(candidates[0].connection.identity_key.as_deref(), Some(key_a.as_str()));
+        assert_eq!(candidates[1].connection.identity_key.as_deref(), Some(key_b.as_str()));
+        assert_eq!(candidates[1].connection.email, "bob@example.test");
+        assert_eq!(
+            saved_profile_reference(&candidates[0].connection, &docs).as_deref(),
+            Some(format!("{home_id}:{prof_a}").as_str())
+        );
+
+        let mut settings = Settings {
+            sources: vec![Source {
+                id: "local-agy".into(),
+                name: "Antigravity".into(),
+                provider: "antigravity".into(),
+                path: root_str.clone(),
+                enabled: true,
+                ..Default::default()
+            }],
+            accounts: vec![
+                Account {
+                    id: "acc-a".into(),
+                    name: "alice@example.test".into(),
+                    provider: "antigravity".into(),
+                    identity_key: Some(key_a.clone()),
+                    ..Default::default()
+                },
+                Account {
+                    id: "acc-b".into(),
+                    name: "bob@example.test".into(),
+                    provider: "antigravity".into(),
+                    identity_key: Some(key_b.clone()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let fp = hash(&host_signature(&settings, "local").to_string());
+        for (c, acc_id) in candidates.into_iter().zip(["acc-a", "acc-b"]) {
+            let mut row = c.connection;
+            row.machine_fingerprint = fp.clone();
+            row.source_id = Some("local-agy".into());
+            row.source_path = root_str.clone();
+            row.account_key = Some(format!("antigravity:{acc_id}"));
+            settings.native_connections.push(row);
+        }
+        let loaded = Loaded {
+            roots: vec![root_str],
+            documents: docs,
+            ..Default::default()
+        };
+        bind_saved_managed("antigravity", &mut settings, "local", &loaded);
+
+        assert_eq!(settings.sources[0].agy_home_id.as_deref(), Some(home_id));
+        assert!(settings.accounts[0].uses_source(&settings.sources[0]));
+        assert!(settings.accounts[1].uses_source(&settings.sources[0]));
+        assert!(settings.accounts[0].has_profile(&format!("{home_id}:{prof_a}")));
+        assert!(settings.accounts[1].has_profile(&format!("{home_id}:{prof_b}")));
+        assert!(
+            quota_sources(&settings, &settings.accounts[0]).is_empty(),
+            "vault credential.json files must not become raw native quota sources"
         );
     }
 }

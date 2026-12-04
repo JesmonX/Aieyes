@@ -617,17 +617,23 @@ struct RootView: View, Equatable {
     }
     private var sessionStrip: some View { SessionStrip(model: model, status: model.sessionStripStatus, expanded: $sessionsExpanded, compact: compact, provider: filters.provider) }
     private func filtered(_ account: AgentAccount) -> Bool { filters.provider == "all" || CoreContract.sameAgent(filters.provider, account.provider) }
-    private var displayedQuotaAccounts: [AgentAccount] {
+    private var candidateQuotaAccounts: [AgentAccount] {
         let selections = PanelAccountPreference.selections(panelAccounts, accounts: model.panelCandidates(usageDashboard.quotas), order: usageDashboard.quotaOrder ?? [])
         return model.quotaCardAccounts(usageDashboard.quotas).filter { account in
             filtered(account) && (!compact || selections[account.provider]?.contains(account.key) == true)
+        }
+    }
+    private var displayedQuotaAccounts: [AgentAccount] {
+        candidateQuotaAccounts.filter { account in
+            guard let quota = usageDashboard.quotas.first(where: { $0.id == account.key }) else { return true }
+            return model.settings.visibleQuota(quota) != nil
         }
     }
     /// Every account the current Agent filter would show was hidden as free.
     private var onlyFreeQuotaHidden: Bool {
         !model.quotaCardAccounts(usageDashboard.quotas).contains(where: filtered) && model.quotaAccounts.contains(where: filtered)
     }
-    private var displayedQuotas: [Quota] { usageDashboard.quotas.filter { quota in !compact || displayedQuotaAccounts.contains { $0.key == quota.id } } }
+    private var displayedQuotas: [Quota] { usageDashboard.quotas.compactMap(model.settings.visibleQuota) }
     private var quotaProviders: [String] {
         let order = usageDashboard.quotaOrder ?? []
         return CoreContract.agentProviders.filter { provider in displayedQuotaAccounts.contains { CoreContract.sameAgent($0.provider, provider) } }.sorted { left, right in
@@ -652,7 +658,7 @@ struct RootView: View, Equatable {
         if !filtered(account) { var next = filters; next.provider = "all"; model.updateFilters(next, scope: scope) }
         guard ringStyle == nil else {
             // Ring styles have one tile per quota group; the account's first tile is the target.
-            return usageDashboard.quotas.first { $0.id == key }.flatMap { QuotaRingModel.items($0).first?.id } ?? key
+            return displayedQuotas.first { $0.id == key }.flatMap { QuotaRingModel.items($0).first?.id } ?? key
         }
         UserDefaults.standard.set(true, forKey: "quota.group." + scope + "." + provider)
         return AccountFocusStore.anchor(key)
@@ -663,10 +669,11 @@ struct RootView: View, Equatable {
             accountCount: accounts.count,
             quotas: displayedQuotas.filter { quota in CoreContract.sameAgent(quota.provider, provider) && accounts.contains { $0.key == quota.id } }) {
             ForEach(accounts, id: \.key) { account in
+                let quota = displayedQuotas.first { $0.id == account.key }
                 Group {
-                if let quota = displayedQuotas.first(where: { $0.id == account.key }) { AccountObservedQuota(model: model, quota: quota, compact: compact, defaultExpanded: false) }
+                if let quota { AccountObservedQuota(model: model, quota: quota, compact: compact, defaultExpanded: false) }
                 else { QuotaAwaitingCard(model: model, account: account, provider: provider) }
-                }.modifier(AccountCardActions(model: model, account: account, opensMainWindow: compact))
+                }.modifier(AccountCardActions(model: model, account: account, opensMainWindow: compact, quotaTypes: quota?.quotaTypes ?? []))
                     .modifier(AccountFocusHighlight(store: model.accountFocus, account: compact ? "" : account.key))
                     .modifier(ReadingHighlight(stamp: displayedQuotas.first(where: { $0.id == account.key })?.updatedAt))
                     .id(AccountFocusStore.anchor(account.key))
@@ -712,7 +719,12 @@ struct RootView: View, Equatable {
                     if values.contains(where: { abs((collapsedQuotaHeights[$0.key] ?? 0) - $0.value) > 0.5 }) || values.count != collapsedQuotaHeights.count { collapsedQuotaHeights = values }
                 }
             }
-            if displayedQuotaAccounts.isEmpty && onlyFreeQuotaHidden {
+            if displayedQuotaAccounts.isEmpty, let account = candidateQuotaAccounts.first {
+                Surface {
+                    Text(L("额度类型已全部隐藏")).font(AppFont.section)
+                    Button(L("额度显示")) { model.openSettings(.init(provider: account.provider, section: "quota-display")) }
+                }
+            } else if displayedQuotaAccounts.isEmpty && onlyFreeQuotaHidden {
                 Surface { Text(L("免费账户的额度卡片已隐藏")).font(AppFont.section); Button(L("高级设置")) { model.openSettings(.init(category: "general", section: "advanced")) } }
             } else if displayedQuotaAccounts.isEmpty {
                 let candidates = !model.quotaCardAccounts(usageDashboard.quotas).isEmpty
@@ -1573,6 +1585,7 @@ struct AccountObservedQuota: View {
             creditHistory: model.dashboard.presentationEstimates(account: quota.id, credits: true),
             onAnalysis: { model.openAnalysis(from: compact ? "panel" : "overview", account: quota.id, provider: quota.provider) },
             onRetry: { Task { await model.refreshQuotas(accountID: quota.accountId) } },
+            onHideQuotaType: { type in Task { _ = await model.setQuotaTypeVisible(type, visible: false) } },
             actionOwner: ObjectIdentifier(model)).equatable()
     }
 }
@@ -1592,6 +1605,7 @@ struct QuotaCard: View, Equatable {
     var creditHistory: [QuotaEstimate] = []
     var onAnalysis: (() -> Void)?
     var onRetry: (() -> Void)?
+    var onHideQuotaType: ((QuotaType) -> Void)?
     private var actionOwner: ObjectIdentifier?
     static func == (lhs: Self, rhs: Self) -> Bool {
         // Opt in only where actions capture the same retained model and quota.
@@ -1611,8 +1625,9 @@ struct QuotaCard: View, Equatable {
     @Environment(\.collapsedQuotaHeight) private var collapsedHeight
     private var measuring: QuotaCard { var copy = self; copy.isMeasurement = true; return copy }
     private var expanded: Bool { !isMeasurement && (!collapsible || (storedExpanded ?? defaultExpanded)) }
-    init(quota: Quota, compact: Bool = false, collapsible: Bool = false, defaultExpanded: Bool = false, sourceName: String = "", estimate: QuotaEstimate? = nil, deviceCounts: AccountDeviceCounts? = nil, onSwitch: (() -> Void)? = nil, onEstimate: ((String?) -> Void)? = nil, onCredits: (() -> Void)? = nil, creditEstimate: QuotaEstimate? = nil, quotaHistory: [QuotaEstimate] = [], creditHistory: [QuotaEstimate] = [], onAnalysis: (() -> Void)? = nil, onRetry: (() -> Void)? = nil, actionOwner: ObjectIdentifier? = nil) {
+    init(quota: Quota, compact: Bool = false, collapsible: Bool = false, defaultExpanded: Bool = false, sourceName: String = "", estimate: QuotaEstimate? = nil, deviceCounts: AccountDeviceCounts? = nil, onSwitch: (() -> Void)? = nil, onEstimate: ((String?) -> Void)? = nil, onCredits: (() -> Void)? = nil, creditEstimate: QuotaEstimate? = nil, quotaHistory: [QuotaEstimate] = [], creditHistory: [QuotaEstimate] = [], onAnalysis: (() -> Void)? = nil, onRetry: (() -> Void)? = nil, onHideQuotaType: ((QuotaType) -> Void)? = nil, actionOwner: ObjectIdentifier? = nil) {
         self.actionOwner = actionOwner
+        self.onHideQuotaType = onHideQuotaType
         self.defaultExpanded = defaultExpanded; self.onAnalysis = onAnalysis; self.onRetry = onRetry
         self.deviceCounts = deviceCounts; self.onSwitch = onSwitch
         self.quotaHistory = quotaHistory; self.creditHistory = creditHistory
@@ -1648,13 +1663,13 @@ struct QuotaCard: View, Equatable {
                     Text(wallet.monthlyLimitLabel).font(AppFont.secondary).foregroundStyle(.secondary)
                     HelpNote(title: L("额外用量"), text: L("钱包与订阅额度分别计算"))
                 }
-            }
+            }.modifier(QuotaTypeMenu(type: quota.quotaType("extraUsage", "额外用量余额"), hide: onHideQuotaType))
         }
         if let balances = quota.balances { ForEach(balances) { balance in
             VStack(alignment: .leading, spacing: 8) {
                 HStack { Text(L("可用余额")).font(AppFont.secondary).foregroundStyle(.secondary); Spacer(); Text(balance.currency + " " + balance.total).font(AppFont.section).monospacedDigit().numericTransition(value: balance.total) }
                 if expanded { HStack { Text(L("赠送 ") + balance.granted); Spacer(); Text(L("充值 ") + balance.toppedUp) }.font(AppFont.secondary).foregroundStyle(.secondary) }
-            }
+            }.modifier(QuotaTypeMenu(type: quota.quotaType("balance", "可用余额"), hide: onHideQuotaType))
         } }
         if quota.isAvailable == false { Text(L("余额不足")).font(AppFont.secondary).foregroundStyle(Palette.warn) }
         if ["qoder", "qoder-cn"].contains(quota.provider), displayedMeters.count > 1 {
@@ -1686,6 +1701,7 @@ struct QuotaCard: View, Equatable {
             if let fraction = meter.fraction { ResourceBar(percent: 100 - fraction * 100, tint: Palette.quotaBar(fraction * 100, healthy: barTint)) }
             if expanded, let reset = meter.resetsAt, reset > 0 { Text(L("重置 ") + Format.date(reset)).font(AppFont.caption).foregroundStyle(.secondary) }
         }.accessibilityElement(children: .combine).accessibilityLabel(title + "，" + quota.meterSummary(meter))
+            .modifier(QuotaTypeMenu(type: quota.quotaType(meter), hide: onHideQuotaType))
     }
     private var agyGroups: [String] {
         quota.windows.reduce(into: [String]()) { result, w in
@@ -1697,7 +1713,10 @@ struct QuotaCard: View, Equatable {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(agyGroups, id: \.self) { group in
                 VStack(alignment: .leading, spacing: 7) {
-                    Text(group).font(.system(size: DesignTokens.fontSecondary, weight: DesignTokens.weightMedium)).fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 5) {
+                        AntigravityGroupIcon(group: group, size: 13)
+                        Text(group).font(.system(size: DesignTokens.fontSecondary, weight: DesignTokens.weightMedium)).fixedSize(horizontal: false, vertical: true)
+                    }
                     HStack(alignment: .top, spacing: 14) {
                         ForEach(quota.windows.filter { $0.groupLabel == group }.sorted { ($0.windowMinutes ?? 0) < ($1.windowMinutes ?? 0) }) { window in
                             VStack(alignment: .leading, spacing: 5) {
@@ -1711,7 +1730,7 @@ struct QuotaCard: View, Equatable {
                         let groupId = quota.windows.first { $0.groupLabel == group }?.groupId ?? group
                         EstimateEntry(records: quotaHistory.filter { $0.groupId == groupId }, quota: quota, group: groupId) { onEstimate(groupId) }
                     }
-                }
+                }.modifier(QuotaTypeMenu(type: quota.windows.first { $0.groupLabel == group }.map(quota.quotaType), hide: onHideQuotaType))
             }
         }
     }
@@ -1721,7 +1740,10 @@ struct QuotaCard: View, Equatable {
         if let plan = quota.plan { text += L("，订阅 ") + Format.subscription(plan) }
         if !expanded, let meter = quota.visibleMeters.first { text += "，" + L(meter.label) + " " + quota.meterSummary(meter) }
         if let age = quota.snapshotAge { text += "，" + staleLabel(age) }
-        if !expanded && quota.provider == "codex" { text += "，" + Format.creditBalance(quota.credits, estimate: bestCredit) + (quota.bankReset.map { "，" + L("Bank Reset · {0} 次可用", $0.availableCount) } ?? "") }
+        if !expanded && quota.provider == "codex" {
+            if quota.presentationHiddenTypes?.contains("credits") != true { text += "，" + Format.creditBalance(quota.credits, estimate: bestCredit) }
+            if let bank = quota.bankReset { text += "，" + L("Bank Reset · {0} 次可用", bank.availableCount) }
+        }
         text += expanded ? L("，折叠额度") : L("，展开额度")
         return text
     }
@@ -1791,7 +1813,10 @@ struct QuotaCard: View, Equatable {
             if !expanded {
                 if quota.provider == "codex" {
                     FlowLayout(spacing: 12) {
-                        CreditBalanceLabel(balance: quota.credits, estimate: bestCredit, compact: true).fixedSize(horizontal: true, vertical: false)
+                        if quota.presentationHiddenTypes?.contains("credits") != true {
+                            CreditBalanceLabel(balance: quota.credits, estimate: bestCredit, compact: true).fixedSize(horizontal: true, vertical: false)
+                                .modifier(QuotaTypeMenu(type: quota.quotaTypes.first { $0.id == "credits" }, hide: onHideQuotaType))
+                        }
                         // No Bank Reset object from the provider: say nothing rather than "— available".
                         if let bank = quota.bankReset { Text(L("Bank Reset · {0} 次可用" , bank.availableCount)).font(AppFont.secondary).foregroundStyle(.secondary).monospacedDigit() }
                     }
@@ -1809,6 +1834,7 @@ struct QuotaCard: View, Equatable {
                             ResourceBar(percent: 100 - window.usedPercent, tint: Palette.quotaBar(window.usedPercent, healthy: barTint))
                             QuotaResetLabel(window: window)
                         }.frame(maxWidth: .infinity, alignment: .leading)
+                            .modifier(QuotaTypeMenu(type: quota.quotaType(window), hide: onHideQuotaType))
                     }
                 }
                 }
@@ -1826,18 +1852,19 @@ struct QuotaCard: View, Equatable {
                     }.font(AppFont.secondary)
                     ResourceBar(percent: 100 - window.usedPercent, tint: Palette.quotaBar(window.usedPercent, healthy: barTint))
                     QuotaResetLabel(window: window).frame(maxWidth: .infinity, alignment: .leading)
-                }
+                }.modifier(QuotaTypeMenu(type: quota.quotaType(window), hide: onHideQuotaType))
             }
             }
             }
             VStack(alignment: .leading, spacing: 6) {
-            if let onEstimate, !quota.groupsWindows, quota.windows.contains(where: { $0.windowMinutes == CoreContract.fiveHourMinutes || $0.windowMinutes == CoreContract.weekMinutes }) || estimate != nil {
+            if let onEstimate, !quota.groupsWindows, quota.presentationHiddenTypes?.contains("windows") != true, quota.windows.contains(where: { $0.windowMinutes == CoreContract.fiveHourMinutes || $0.windowMinutes == CoreContract.weekMinutes }) || estimate != nil {
                 EstimateEntry(records: quotaHistory.isEmpty ? [estimate].compactMap { $0 } : quotaHistory, quota: quota) { onEstimate(nil) }
             }
             if expanded && !sourceName.isEmpty { Text(sourceName).font(AppFont.secondary).foregroundStyle(.secondary).lineLimit(1) }
-            if quota.provider == "codex" {
+            if quota.provider == "codex", quota.presentationHiddenTypes?.contains("credits") != true {
                 CreditBalanceLabel(balance: quota.credits, estimate: bestCredit).fixedSize(horizontal: false, vertical: true)
                     .help(quota.creditsUpdatedAt.map { L("更新于 ") + Format.date($0) } ?? L("尚未取得 credits 信息"))
+                    .modifier(QuotaTypeMenu(type: quota.quotaTypes.first { $0.id == "credits" }, hide: onHideQuotaType))
                 if let onCredits { EstimateEntry(records: creditHistory.isEmpty ? [creditEstimate].compactMap { $0 } : creditHistory, credits: true, action: onCredits) }
             }
             }
@@ -2449,11 +2476,22 @@ private struct SessionStrip: View {
 }
 
 
+struct QuotaTypeMenu: ViewModifier {
+    var type: QuotaType?
+    var hide: ((QuotaType) -> Void)?
+    func body(content: Content) -> some View {
+        content.contextMenu {
+            if let type, let hide { Button(L("不再显示")) { hide(type) } }
+        }
+    }
+}
+
 struct AccountCardActions: ViewModifier {
     @SurfaceModel var model: AppModel
     let account: AgentAccount
     /// Panel cards also offer the jump to the same account in the main window.
     var opensMainWindow = false
+    var quotaTypes: [QuotaType] = []
     @State private var deleting = false
     @State private var failure: String?
     func body(content: Content) -> some View {
@@ -2462,20 +2500,29 @@ struct AccountCardActions: ViewModifier {
                 Button(L("在主窗口中查看")) { model.showAccount(account.key) }
                 Divider()
             }
-            Button(L("不再显示")) { update(archive: false) }
-            Button(L("归档账户")) { update(archive: true) }
+            if quotaTypes.count == 1, let type = quotaTypes.first {
+                Button(L("不再显示")) { hide(type) }
+            } else if quotaTypes.count > 1 {
+                Menu(L("不再显示")) {
+                    ForEach(quotaTypes) { type in Button(L(type.label)) { hide(type) } }
+                }
+            }
+            Button(L("归档账户")) { archive() }
             Button(L("删除账户"), role: .destructive) { deleting = true }
         }.sheet(isPresented: $deleting) { DeleteArchivedAccountView(model: model, account: account) }
         .alert(L("保存失败"), isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button(L("关闭")) { failure = nil }
         } message: { Text(failure ?? "") }
     }
-    private func update(archive: Bool) {
+    private func hide(_ type: QuotaType) {
+        Task { if !(await model.setQuotaTypeVisible(type, visible: false)) { failure = model.message ?? L("保存失败") } }
+    }
+    private func archive() {
         Task { do {
             let base = model.settings
             var next = base
             guard let i = next.accounts.firstIndex(where: { $0.key == account.key }) else { return }
-            if archive { next.accounts[i].archived = true } else { next.accounts[i].quotaEnabled = false }
+            next.accounts[i].archived = true
             try await model.persistConfiguration(next, base: base)
         } catch { failure = error.localizedDescription } }
     }

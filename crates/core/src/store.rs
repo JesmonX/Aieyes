@@ -695,6 +695,17 @@ impl Store {
                             "受管理 Codex 来源的 home 与路径不能通过普通配置覆盖，请使用账户管理"
                         );
                     }
+                    if old.agy_home_id.is_some() {
+                        anyhow::ensure!(
+                            old.agy_home_id == source.agy_home_id
+                                && old.path == source.path
+                                && (old.host_id == source.host_id
+                                    || (verified_auth_change
+                                        && old.machine_binding == MachineBinding::Unbound))
+                                && old.provider == source.provider,
+                            "受管理 Antigravity 来源的 home 与路径不能通过普通配置覆盖，请使用账户管理"
+                        );
+                    }
                     if old.provider != source.provider {
                         tx.execute("DELETE FROM event_sources WHERE source_id=?1", [&source.id])?;
                         tx.execute("DELETE FROM events WHERE NOT EXISTS(SELECT 1 FROM event_sources es WHERE es.event_id=events.id)", [])?;
@@ -1732,7 +1743,13 @@ impl Store {
             ..Default::default()
         };
         self.fill_dashboard_status(&mut dashboard, &filter, &settings, false)?;
-        Ok(dashboard.quotas)
+        Ok(dashboard
+            .quotas
+            .iter()
+            .filter_map(|q| {
+                crate::quota_ring::visible_ring_quota(&settings, q).map(std::borrow::Cow::into_owned)
+            })
+            .collect())
     }
     fn fill_dashboard_status(
         &self,
@@ -1887,7 +1904,7 @@ impl Store {
                         row.get::<_, String>(0)
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
-                if source.codex_home_id.is_some() {
+                if source.managed_home_id().is_some() {
                     account_ids.clear();
                 }
                 if !account_ids.contains(&source.account_id) {
@@ -1898,7 +1915,7 @@ impl Store {
                     .map(|value| {
                         crate::codex_history::sync_status(value, settings.precise_counting)
                     });
-                d.sources.push(json!({"id":source.id,"name":source.name,"provider":source.provider,"enabled":settings.source_enabled(source),"accountId":source.account_id,"accountIds":account_ids,"codexHomeId":source.codex_home_id,"hostId":source.host_id,"status":status,"autoValuation":source.auto_valuation,"autoValuationStatus":self.automatic_status(&source.id)?}));
+                d.sources.push(json!({"id":source.id,"name":source.name,"provider":source.provider,"enabled":settings.source_enabled(source),"accountId":source.account_id,"accountIds":account_ids,"codexHomeId":source.codex_home_id,"agyHomeId":source.agy_home_id,"hostId":source.host_id,"status":status,"autoValuation":source.auto_valuation,"autoValuationStatus":self.automatic_status(&source.id)?}));
             }
         }
         d.price_updated_at =
@@ -1929,7 +1946,7 @@ impl Store {
             &settings
                 .sources
                 .iter()
-                .filter(|s| s.codex_home_id.is_some())
+                .filter(|s| s.managed_home_id().is_some())
                 .map(|s| &s.id)
                 .collect::<Vec<_>>(),
         )?;
@@ -2351,5 +2368,57 @@ mod discovery_tests {
         for literal in ["~other/folder", "$HOME/folder", "relative folder", ""] {
             assert_eq!(expand(literal), PathBuf::from(literal));
         }
+    }
+
+    #[test]
+    fn managed_agy_source_guard_and_dashboard_payload_match_codex() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let initial = Settings {
+            sources: vec![Source {
+                id: "agy-src".into(),
+                name: "Antigravity".into(),
+                provider: "antigravity".into(),
+                path: "/tmp/agy".into(),
+                agy_home_id: Some("agyhome1".into()),
+                enabled: true,
+                ..Default::default()
+            }],
+            accounts: vec![Account {
+                id: "acc1".into(),
+                name: "alice@example.test".into(),
+                provider: "antigravity".into(),
+                quota_profile_id: Some("agyhome1:prof1".into()),
+                connections: vec![AccountConnection {
+                    source_id: "agy-src".into(),
+                    profile_id: Some("agyhome1:prof1".into()),
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        store.save_auth_settings(&initial).unwrap();
+
+        // Ordinary settings save cannot overwrite a managed Antigravity source's home/path.
+        let mut tampered = store.settings().unwrap();
+        tampered.sources[0].path = "/tmp/other-agy".into();
+        let err = store.save_settings(&tampered).unwrap_err().to_string();
+        assert_eq!(
+            err,
+            "受管理 Antigravity 来源的 home 与路径不能通过普通配置覆盖，请使用账户管理"
+        );
+
+        // Dashboard sources payload clears per-account tags and exposes agyHomeId.
+        store
+            .db
+            .execute(
+                "INSERT INTO usage_source_accounts VALUES('agy-src','antigravity','legacy-acc',5)",
+                [],
+            )
+            .unwrap();
+        let dash = store.dashboard(&Filter::default()).unwrap();
+        assert_eq!(dash.sources.len(), 1);
+        assert_eq!(dash.sources[0]["agyHomeId"], "agyhome1");
+        assert_eq!(dash.sources[0]["accountIds"], json!([""]));
     }
 }

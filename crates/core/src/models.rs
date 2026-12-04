@@ -194,6 +194,8 @@ pub struct Source {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_valuation: Option<crate::automatic::AutoValuationConfig>,
     pub codex_home_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agy_home_id: Option<String>,
     pub id: String,
     pub name: String,
     pub provider: String,
@@ -214,6 +216,7 @@ impl Default for Source {
         Self {
             subscription: None,
             codex_home_id: None,
+            agy_home_id: None,
             auto_valuation: None,
             id: String::new(),
             name: String::new(),
@@ -291,6 +294,15 @@ pub struct AccountDeviceSettings {
     pub pre_command_reset_required: bool,
 }
 
+impl Source {
+    /// Identifier of a managed multi-account home (`codex_home_id` or `agy_home_id`).
+    pub fn managed_home_id(&self) -> Option<&str> {
+        self.codex_home_id
+            .as_deref()
+            .or(self.agy_home_id.as_deref())
+    }
+}
+
 impl Account {
     pub fn profile_refs(&self) -> Vec<&str> {
         let mut refs = Vec::new();
@@ -311,7 +323,7 @@ impl Account {
     pub fn uses_source(&self, source: &Source) -> bool {
         self.provider == source.provider
             && (source.account_id == self.id
-                || source.codex_home_id.as_ref().is_some_and(|home| {
+                || source.managed_home_id().is_some_and(|home| {
                     self.profile_refs()
                         .iter()
                         .any(|r| r.starts_with(&format!("{home}:")))
@@ -443,6 +455,7 @@ pub struct Settings {
     pub history_show_deleted_accounts: bool,
     /// Hide quota cards whose provider reports a free plan (`QuotaSnapshot::free_plan`).
     pub hide_free_quota_cards: bool,
+    pub hidden_quota_types: Vec<QuotaType>,
     #[serde(alias = "codexPreciseCounting")]
     pub precise_counting: bool,
     #[serde(skip)]
@@ -482,6 +495,7 @@ impl Default for Settings {
             deleted_accounts: vec![],
             history_show_deleted_accounts: false,
             hide_free_quota_cards: false,
+            hidden_quota_types: vec![],
             precise_counting: true,
             counting_generation: 0,
             agents: vec![],
@@ -507,6 +521,14 @@ impl Default for Settings {
             proxy_test_urls: crate::network::default_test_urls(),
         }
     }
+}
+
+/// Display preference shared by all accounts under the same Agent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuotaType {
+    pub provider: String,
+    pub id: String,
+    pub label: String,
 }
 
 /// Draws the first account's quota ring around the menu bar or tray icon.

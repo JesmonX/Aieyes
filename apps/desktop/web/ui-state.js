@@ -121,7 +121,7 @@ window.AieyesUI = {
     const ready = capability === 'history' || capability === 'sessions' ? directories.length > 0
       : capability === 'quota' ? accounts.some((a) => a.quotaEnabled !== false) || sources.some((s) => s.quotaCommand?.trim())
       : capability === 'api' ? (provider === 'codex' && (settings?.codexApis ?? []).length > 0) || (settings?.nativeConnections ?? []).some((r) => same(r.provider) && r.kind === 'api')
-      : sources.some((s) => contract.wakeupProviders.includes(s.provider) && (s.accountId || s.codexHomeId));
+      : sources.some((s) => contract.wakeupProviders.includes(s.provider) && (s.accountId || s.codexHomeId || s.agyHomeId));
     return ready ? 'ready' : 'setup';
   },
   agentConfigurations(rows) {
@@ -289,7 +289,7 @@ window.AieyesUI = {
     if (!account) return [];
     const profiles = [account.quotaProfileId, ...(account.connections ?? []).map((c) => c.profileId)].filter(Boolean);
     return this.usageSources(settings).filter((s) => s.provider === account.provider && (
-    s.accountId === account.id || s.codexHomeId && profiles.some((r) => r.startsWith(s.codexHomeId + ':'))));
+    s.accountId === account.id || (s.codexHomeId || s.agyHomeId) && profiles.some((r) => r.startsWith((s.codexHomeId || s.agyHomeId) + ':'))));
   },
   automaticEstimateState(record, settings, dashboard) {
     if (!['rolling', 'automatic'].includes(record.samplingMode) || record.samplingMode === 'automatic' && record.status === 'completed') return null;

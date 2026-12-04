@@ -15,14 +15,21 @@ import SwiftUI
             let initial: [AccountTarget] = try await reader.call("accounts.targets", params: params)
             guard revision == generation, !Task.isCancelled else { return }
             rows = initial
-            let sources = Set(rows.filter { target in target.provider == "codex" && target.available != false && model.settings.sources.contains(where: { source in source.id == target.sourceId && model.settings.sourceEnabled(source) }) }.map(\.sourceId))
-            checking = sources
+            let switchable = Set(["codex", "antigravity"])
+            var sourceProviders: [String: String] = [:]
+            for target in rows where switchable.contains(target.provider) && target.available != false && target.nativeConnectionId == nil && model.settings.sources.contains(where: { source in source.id == target.sourceId && model.settings.sourceEnabled(source) }) {
+                sourceProviders[target.sourceId] = target.provider
+            }
+            checking = Set(sourceProviders.keys)
             await withTaskGroup(of: (String, String?).self) { group in
-                for source in sources {
+                for (source, provider) in sourceProviders {
                     group.addTask {
                         let client = EngineClient()
                         do {
-                            let result: AccountTargetRefresh = try await client.call("codexAuth.reconcile", params: ["sourceId": source, "accountId": accountKey?.replacingOccurrences(of: "codex:", with: "") ?? ""])
+                            let method = provider == "antigravity" ? "agyAuth.reconcile" : "codexAuth.reconcile"
+                            let prefix = provider + ":"
+                            let accountId = accountKey?.hasPrefix(prefix) == true ? String(accountKey!.dropFirst(prefix.count)) : ""
+                            let result: AccountTargetRefresh = try await client.call(method, params: ["sourceId": source, "accountId": accountId])
                             return (source, result.issues.isEmpty ? nil : result.issues.map(\.message).joined(separator: "；"))
                         } catch { return (source, error.localizedDescription) }
                     }
@@ -69,7 +76,7 @@ struct AccountTargetsView: View {
                     ForEach(targets.errors, id: \.self) { Text($0).foregroundStyle(Palette.warn).textSelection(.enabled) }
                     if targets.rows.isEmpty {
                         Text(L("暂无可登录或切换的机器。请启用 Agent、选择机器并开启目录采集。")).foregroundStyle(.secondary)
-                        Button(L("打开机器与采集设置")) { model.openSettings(.init(provider: "codex", section: "machines")); onClose(false) }
+                        Button(L("打开机器与采集设置")) { model.openSettings(.init(provider: account?.provider ?? accountKey.split(separator: ":").first.map(String.init) ?? "codex", section: "machines")); onClose(false) }
                     }
                     ForEach(targets.rows) { target in
                         HStack {
@@ -109,6 +116,7 @@ struct AccountTargetsView: View {
 
 extension AppModel {
     func canSwitchAccount(_ key: String) -> Bool {
-        settings.accounts.contains { $0.key == key && $0.provider == "codex" && $0.archived != true } && !accountMachineIDs("codex").isEmpty
+        guard let account = settings.accounts.first(where: { $0.key == key && ["codex", "antigravity"].contains($0.provider) && $0.archived != true }) else { return false }
+        return !accountMachineIDs(account.provider).isEmpty
     }
 }

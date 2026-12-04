@@ -165,7 +165,7 @@ struct WakeStatus: Decodable { var installed: Bool, enabled: Bool, timezone: Str
 struct WakeSuggestion: Decodable, Equatable {
     var suggested: String?, typicalStart: String?, resetAt: String?, timezone: String?
     var days: Int?, insufficient: Bool?, reason: String?
-    static func text(_ value: WakeSuggestion?, loading: Bool, shared: Bool) -> String {
+    static func text(_ value: WakeSuggestion?, loading: Bool, shared: Bool = false, sharedProvider: String? = nil) -> String {
         if loading { return L("正在根据最近 30 天用量计算推荐时间…") }
         guard let value else { return "" }
         if value.insufficient == true {
@@ -177,7 +177,10 @@ struct WakeSuggestion: Decodable, Equatable {
             default: return L("暂无推荐")
             }
         }
-        return L("你通常 {0} 开始使用，建议 {1} 唤醒，5h 窗口约 {2} 重置（{3} 时区，{4} 个活跃日，按所选来源整体统计{5}）", value.typicalStart ?? "—", value.suggested ?? "—", value.resetAt ?? "—", value.timezone ?? "—", value.days ?? 0, shared ? L("；共享 Codex 来源不按账户档案拆分") : "")
+        let note = sharedProvider == "antigravity"
+            ? L("；共享 Antigravity 来源不按账户档案拆分")
+            : (shared || sharedProvider != nil) ? L("；共享 Codex 来源不按账户档案拆分") : ""
+        return L("你通常 {0} 开始使用，建议 {1} 唤醒，5h 窗口约 {2} 重置（{3} 时区，{4} 个活跃日，按所选来源整体统计{5}）", value.typicalStart ?? "—", value.suggested ?? "—", value.resetAt ?? "—", value.timezone ?? "—", value.days ?? 0, note)
     }
     /// Draft-only change: never duplicates a time; replaces only an untouched default 08:00.
     static func apply(_ time: String, to times: [String], edited: Bool) -> [String] {

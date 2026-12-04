@@ -332,7 +332,7 @@ pub(crate) fn source_config(
             })
             .transpose()?;
         let mut value = json!({"source":s,"host":host});
-        if let Some(home) = &s.codex_home_id {
+        if let Some(home) = s.managed_home_id() {
             value["profiles"] = json!(
                 account
                     .unwrap()
@@ -353,7 +353,7 @@ fn shared_sources(settings: &Settings, ids: &[String]) -> Vec<String> {
             settings
                 .sources
                 .iter()
-                .any(|s| &s.id == *id && s.provider == "codex" && s.codex_home_id.is_some())
+                .any(|s| &s.id == *id && s.managed_home_id().is_some())
         })
         .cloned()
         .collect()

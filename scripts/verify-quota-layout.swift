@@ -101,6 +101,19 @@ private struct MasonryFixture: View {
         precondition(identity.displayName.contains("public-id") && !identity.displayName.contains("hash"))
         let groupedCodex = try JSONDecoder().decode(Quota.self, from: Data(#"{"provider":"codex","sourceId":"fixture","updatedAt":1,"origin":"live","accountId":"test","name":"test","windows":[{"name":"5h","groupName":"codex","windowMinutes":300,"usedPercent":0},{"name":"7d","groupName":"codex","windowMinutes":10080,"usedPercent":0}]}"#.utf8))
         precondition(!groupedCodex.groupsWindows)
+        var agy = groupedCodex
+        agy.provider = "antigravity"
+        agy.windows = [
+            QuotaWindow(name: "Gemini Models · 5h", usedPercent: 10, windowMinutes: 300, resetsAt: nil, groupId: "Gemini Models", groupName: "Gemini Models"),
+            QuotaWindow(name: "Claude and GPT models · 7d", usedPercent: 60, windowMinutes: 10080, resetsAt: nil, groupId: "claude-gpt", groupName: "Claude and GPT models")
+        ]
+        var display = Settings()
+        display.hiddenQuotaTypes = [agy.quotaType(agy.windows[0])]
+        precondition(display.visibleQuota(agy)?.windows == [agy.windows[1]])
+        precondition(MenuRingSnapshot.make(settings: display, quotas: [agy])?.kind.top?.remaining == 40)
+        display.hiddenQuotaTypes = agy.quotaTypes
+        precondition(display.visibleQuota(agy) == nil)
+        precondition(display.visibleQuota(groupedCodex)?.windows == groupedCodex.windows)
         var qoder = groupedCodex
         qoder.provider = "qoder-cn"; qoder.identity = identity
         precondition(qoder.cardIdentity == nil)

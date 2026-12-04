@@ -21,14 +21,17 @@ impl Engine {
                     && (include_unavailable || settings.source_enabled(s))
             }) {
                 let available = settings.source_enabled(source);
+                let probe_key = if source.provider == "antigravity" {
+                    crate::agy_auth::cli_probe_key(source, &settings, Some(account))
+                } else {
+                    codex_auth::cli_probe_key(source, &settings, Some(account))
+                };
                 let cached: Option<String> = self
                     .store
                     .db
-                    .query_row(
-                        "SELECT value FROM kv WHERE key=?1",
-                        [codex_auth::cli_probe_key(source, &settings, Some(account))],
-                        |r| r.get(0),
-                    )
+                    .query_row("SELECT value FROM kv WHERE key=?1", [probe_key], |r| {
+                        r.get(0)
+                    })
                     .optional()?;
                 let probe = cached
                     .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
@@ -55,7 +58,7 @@ impl Engine {
                     refs.into_iter().map(Some).collect()
                 };
                 for profile in profiles {
-                    let bound = if source.codex_home_id.is_some() {
+                    let bound = if source.managed_home_id().is_some() {
                         profile.is_some()
                     } else {
                         source.account_id == account.id
@@ -115,7 +118,7 @@ impl Engine {
                         "profileId":profile,"current":status.map(|r| &r["current"]),"credential":credential,"checkedAt":status.map(|r| &r["checkedAt"]),
                         "bound":bound,"cliAvailable":probe.as_ref().map(|p|&p["cliAvailable"]),"canDraft":draft_reason.is_none(),"draftReason":draft_reason,"available":available,
                         "canWake":available && bound && credential != Some(false) && reason.is_none() && crate::providers::supports_wakeup(&account.provider),
-                        "canSwitch":available && account.provider == "codex" && profile.is_some() && credential == Some(true) && reason.is_none() && status.is_some_and(|r| r["current"] != true),"reason":reason}));
+                        "canSwitch":available && matches!(account.provider.as_str(), "codex" | "antigravity") && profile.is_some() && credential == Some(true) && reason.is_none() && status.is_some_and(|r| r["current"] != true),"reason":reason}));
                 }
             }
         }

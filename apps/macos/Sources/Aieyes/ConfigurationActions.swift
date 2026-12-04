@@ -62,7 +62,7 @@ extension AppModel {
     func accountStatusConfiguration(_ value: Settings) -> Data {
         let object = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(value))) as? [String: Any] ?? [:]
         func pick(_ rows: Any?, _ keys: [String]) -> [[String: Any]] { (rows as? [[String: Any]] ?? []).map { row in row.filter { keys.contains($0.key) } } }
-        let sources = pick(object["sources"], ["id","provider","accountId","path","hostId","enabled","machineBinding","codexHomeId","codexBinary","agyBinary","quotaPreCommand","subscription","proxy"])
+        let sources = pick(object["sources"], ["id","provider","accountId","path","hostId","enabled","machineBinding","codexHomeId","agyHomeId","codexBinary","agyBinary","quotaPreCommand","subscription","proxy"])
         let next: [String: Any] = ["accounts":pick(object["accounts"], ["id","provider","identityKey","quotaProfileId","connections","deviceSettings"]), "sources":sources, "hosts":pick(object["hosts"], ["id","target","port","username","identityFile","authMode","passwordRef","shell","preCommand","enabled"]), "agents":object["agents"] ?? [], "localDeviceEnabled":value.localDeviceEnabled ?? true, "nativeConnections":pick(object["nativeConnections"], ["id","provider","machineId","sourceId","sourcePath","root","configPath","selector","kind","accountKey","identityKey","status","hasCredential"]), "proxy": sources.contains { ($0["provider"] as? String) != "codex" } ? (object["proxy"] ?? [:]) : [:]]
         return (try? JSONSerialization.data(withJSONObject: next, options: .sortedKeys)) ?? Data()
     }
@@ -106,6 +106,12 @@ extension AppModel {
     /// Refresh the switched home without waiting for unrelated SSH checks. Repeated requests
     /// coalesce, and a switch invalidates observations that started before it.
     func refreshCodexAccountStatuses(sourceID: String, using reader: EngineClient) async -> Bool {
+        await refreshManagedAccountStatuses(provider: "codex", sourceID: sourceID, using: reader)
+    }
+    func refreshAgyAccountStatuses(sourceID: String, using reader: EngineClient) async -> Bool {
+        await refreshManagedAccountStatuses(provider: "antigravity", sourceID: sourceID, using: reader)
+    }
+    private func refreshManagedAccountStatuses(provider: String, sourceID: String, using reader: EngineClient) async -> Bool {
         accountStatusRevision += 1
         accountSourceStatusRequests[sourceID] = accountStatusRevision
         if let pending = accountSourceStatusTasks[sourceID] { return await pending.value }
@@ -114,9 +120,9 @@ extension AppModel {
             while !Task.isCancelled {
                 let requested = accountSourceStatusRequests[sourceID]
                 var rows: [AccountDeviceStatus] = [], succeeded = true
-                guard settings.sources.contains(where: { $0.id == sourceID && $0.provider == "codex" && settings.sourceEnabled($0) }) else { return false }
+                guard settings.sources.contains(where: { $0.id == sourceID && $0.provider == provider && settings.sourceEnabled($0) }) else { return false }
                 do {
-                    rows = try await reader.call("accounts.status.refreshBatch", params: ["sourceIds":[sourceID], "accountKeys":settings.accounts.filter { $0.provider == "codex" }.map(\.key)])
+                    rows = try await reader.call("accounts.status.refreshBatch", params: ["sourceIds":[sourceID], "accountKeys":settings.accounts.filter { $0.provider == provider }.map(\.key)])
                     succeeded = rows.allSatisfy { $0.error == nil }
                 } catch { succeeded = false }
                 if requested != accountSourceStatusRequests[sourceID] { continue }
@@ -208,6 +214,14 @@ extension AppModel {
         settingsMessage = L("已保存 · ") + Format.time(Date().timeIntervalSince1970)
         synchronizeAccountDeployments()
         Task { await loadAccountStatuses() }
+    }
+    func setQuotaTypeVisible(_ type: QuotaType, visible: Bool) async -> Bool {
+        let base = settings
+        var next = base
+        var hidden = (base.hiddenQuotaTypes ?? []).filter { $0.provider != type.provider || $0.id != type.id }
+        if !visible { hidden.append(type) }
+        next.hiddenQuotaTypes = hidden
+        return await save(next, base: base, refreshDashboard: false)
     }
     func saveHostConfiguration(_ host: Host, password: String, base: Settings) async throws {
         var next = base

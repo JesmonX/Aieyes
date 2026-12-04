@@ -19,6 +19,7 @@ struct BuddyAuthView: View {
     @State private var authorizing = false
     @State private var closed = false
     @State private var region = "cn"
+    @State private var copiedUrl = false
     private var waiting: Bool { ["waiting", "authorized"].contains(status?.phase ?? "") }
     private func call(_ method: String) async {
         guard !sending else { return }
@@ -42,7 +43,13 @@ struct BuddyAuthView: View {
                 Text(L("国际版")).tag("global")
             }.disabled(sending || waiting)
             if let message = status?.message { Text(L(message)).textSelection(.enabled) }
-            if let raw = status?.authUrl, let url = URL(string: raw), url.scheme == "https" { Link(L("打开授权网页"), destination: url) }
+            if let raw = status?.authUrl, let url = URL(string: raw), url.scheme == "https" {
+                HStack {
+                    Link(L("打开授权网页"), destination: url)
+                    Button(L("复制授权网址")) { Pasteboard.copy(raw); copiedUrl = true }
+                    if copiedUrl { Text(L("已复制")).font(AppFont.caption).foregroundStyle(.secondary) }
+                }
+            }
             if waiting { ProgressView().controlSize(.small) }
             if let error { ErrorNotice(message: error) }
             HStack {

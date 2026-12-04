@@ -22,6 +22,7 @@
 
   // ---- Shared rules (quota_ring.rs) ----
   function groupsWindows(q) {
+    if (q.presentationGroupsWindows != null) return q.presentationGroupsWindows;
     if (q.provider === 'codex') return false;
     if (q.provider === 'antigravity') return true;
     const counts = new Map();
@@ -29,6 +30,46 @@
     return [...counts.values()].some((n) => n > 1);
   }
   const groupLabel = (w) => w.groupName || String(w.name ?? '').split(' · ').slice(0, -1).join(' · ');
+  const agyTypeIds = new Map([['gemini models', 'gemini'], ['claude and gpt models', 'claude-gpt'], ['gemini 4 argon', 'gemini-4-argon']]);
+  function windowType(q, w, grouped = groupsWindows(q)) {
+    const label = groupLabel(w);
+    const group = w.groupId || label;
+    if (group && (grouped || group.startsWith('limits:') || group.startsWith('seven_day_'))) {
+      const key = group.toLowerCase();
+      return { id: 'window:' + (q.provider === 'antigravity' ? agyTypeIds.get(key) ?? key : key), label: label.replace(/ · 7d$/, '') || group };
+    }
+    return { id: 'windows', label: "订阅额度" };
+  }
+  const meterType = (m) => ({ id: 'meter:' + m.id, label: m.label });
+  function quotaTypes(q) {
+    const grouped = groupsWindows(q);
+    const types = [...(q.windows ?? []).map(w => windowType(q, w, grouped)), ...visibleMeters(q).map(meterType)];
+    if (q.balances?.length) types.push({ id: 'balance', label: "可用余额" });
+    if (q.extraUsage) types.push({ id: 'extraUsage', label: "额外用量余额" });
+    if (q.credits?.hasCredits || q.credits?.unlimited || q.credits?.balance != null) types.push({ id: 'credits', label: 'Credits' });
+    return [...new Map(types.map(type => [type.id, type])).values()];
+  }
+  function visibleQuota(q, hidden) {
+    if (!q || !hidden?.length) return q;
+    const provider = globalThis.AieyesUI.agentProvider(q.provider);
+    const ids = new Set(hidden.filter(type => type.provider === provider).map(type => type.id));
+    if (!ids.size) return q;
+    const grouped = groupsWindows(q);
+    return {
+      ...q,
+      windows: (q.windows ?? []).filter(w => !ids.has(windowType(q, w, grouped).id)),
+      meters: q.meters?.filter(m => !ids.has(meterType(m).id)),
+      balances: ids.has('balance') ? [] : q.balances,
+      isAvailable: ids.has('balance') ? null : q.isAvailable,
+      extraUsage: ids.has('extraUsage') ? null : q.extraUsage,
+      credits: ids.has('credits') ? null : q.credits,
+      presentationGroupsWindows: grouped,
+      hiddenQuotaTypes: ids
+    };
+  }
+  function isFullyHidden(raw, shown) {
+    return raw !== shown && quotaTypes(raw).length > 0 && quotaTypes(shown).length === 0;
+  }
   // Every group gets its own tile; ungrouped quotas are one set.
   function windowSets(q) {
     const windows = q.windows ?? [];
@@ -140,6 +181,22 @@
   const level = (remaining) => remaining < 10 ? 'danger' : remaining <= 30 ? 'warn' : 'ok';
   const percent = (value) => Math.round(value) + '%';
 
+  function displayAccountName(q) {
+    if (q?.provider === 'antigravity') {
+      const trimmed = String(q.name ?? '').trim();
+      const generic = !trimmed || ['antigravity', 'antigravity account'].includes(trimmed.toLowerCase()) || trimmed === 'Antigravity 账户';
+      const email = String(q.identity?.email ?? '').trim();
+      if (generic && email) return email;
+    }
+    return q?.name ?? '';
+  }
+  function agyGroupKind(group) {
+    const key = String(group ?? '').trim().toLowerCase();
+    if (key === 'gemini' || key === 'gemini models') return 'gemini';
+    if (key === 'claude-gpt' || key === 'claude and gpt models' || key === 'claudes & gpts') return 'claude-gpt';
+    if (key === 'gemini-4-argon' || key === 'gemini 4 argon') return 'gemini-4-argon';
+    return '';
+  }
   // ---- Tile models ----
   function models(q) {
     const key = q.provider + ':' + q.accountId,grouped = groupsWindows(q);
@@ -148,14 +205,16 @@
       if (credits.length) return credits.map((meter, index) => {
         let value = ring({...q, windows: [], meters: [meter]});
         if (value.kind === 'empty' && q.error) value = {kind:'error'};
-        return {id:key + '#meter:' + meter.id, index, key, q, meter, group:'', name:t(meter.label), ring:value, hidden:[]};
+        return {id:key + '#meter:' + meter.id, index, key, q, meter, typeId: meterType(meter).id, group:'', name:t(meter.label), ring:value, hidden:[]};
       });
     }
+    const accountName = displayAccountName(q);
     return windowSets(q).map((set, index) => {
       let value = ring(q, set.windows);
       if (value.kind === 'empty' && q.error) value = { kind: 'error' };
       const picked = value.kind === 'duo' ? [value.top.window, value.bottom.window] : value.top?.window ? [value.top.window] : [];
-      return { id: key + '#' + index, index, key, q, group: grouped ? set.label : '', name: grouped && set.label ? set.label : q.name, ring: value, hidden: set.windows.filter((w) => !picked.includes(w)) };
+      const typeId = grouped && set.windows.length ? windowType(q, set.windows[0]).id : '';
+      return { id: key + '#' + (typeId || index), index, key, q, typeId, group: grouped ? set.label : '', name: accountName, ring: value, hidden: set.windows.filter((w) => !picked.includes(w)) };
     });
   }
   function slot(value, group = '') {
@@ -208,7 +267,7 @@
       const rows = visibleMeters(m.q).map(meter => meterLabel(meter) + ' ' + creditRatio(meter));
       if (rows.length) return m.q.name + ': ' + rows.join('; ');
     }
-    const { comma, semi } = separators(),value = m.ring,name = m.group ? m.q.name + ' · ' + m.group : m.q.name;
+    const { comma, semi } = separators(),value = m.ring,accountName = displayAccountName(m.q),name = m.group ? accountName + ' · ' + m.group : accountName;
     const half = (a) => [[slot(a, m.group), t("剩余 {0}", percent(a.remaining))].filter(Boolean).join(' '), resetFull(a, now)].filter(Boolean).join(comma);
     const parts = value.kind === 'duo' ? [half(value.top), half(value.bottom)] : value.kind === 'single' ? [half(value.top)] : value.kind === 'coin' ? [t("可用余额") + ' ' + value.amount, ...(value.split ? [t("赠送 {0}",value.split.granted),t("充值 {0}",value.split.paid)] : [])] : [];
     for (const extra of extras(m, 'dial')) parts.push(extra.text);
@@ -269,7 +328,7 @@
     if (meters.length) {
       const ratios = meters.slice(0, 2).map(meter => {
         const ratio = creditRatio(meter);
-        return `<span class="dial-credit-ratio" data-remaining="${esc(creditNumber(creditRemaining(meter)))}" title="${esc(meterLabel(meter) + ' ' + ratio)}"><span class="dial-credit-measure" data-value="${esc(ratio)}" aria-hidden="true"></span><span class="dial-credit-value">${esc(ratio)}</span></span>`;
+        return `<span class="dial-credit-ratio" data-quota-type="${esc(meterType(meter).id)}" data-remaining="${esc(creditNumber(creditRemaining(meter)))}" title="${esc(meterLabel(meter) + ' ' + ratio)}"><span class="dial-credit-measure" data-value="${esc(ratio)}" aria-hidden="true"></span><span class="dial-credit-value">${esc(ratio)}</span></span>`;
       }).join('');
       return `<span class="dial-credit">${ratios}</span>${m.meter?.resetsAt > 0 ? `<span class="ring-value ring-sub">${timeHTML({resetsAt:m.meter.resetsAt}, now)}</span>` : ''}`;
     }
@@ -304,7 +363,7 @@
       const meters = visibleMeters(m.q);
       if (meters.length) return meters.map(meter => {
         const name = meterLabel(meter), ratio = creditRatio(meter);
-        return `<span class="tile-time qoder-credit-ratio"><span>${esc(name)}</span> <strong>${esc(ratio)}</strong></span>`;
+        return `<span class="tile-time qoder-credit-ratio" data-quota-type="${esc(meterType(meter).id)}"><span>${esc(name)}</span> <strong>${esc(ratio)}</strong></span>`;
       }).join('');
     }
     const value = m.ring,line = (a) => {const tone = level(a.remaining);return `<span class="tile-time" data-level="${tone}">${tone === 'danger' ? GLYPH.warn : ''}${timeHTML(a, now)}</span>`;};
@@ -323,12 +382,32 @@
   function shortName(name) {
     return ({'gemini':'Geminis','gemini models':'Geminis','claude-gpt':'C&Gs','claude and gpt models':'C&Gs','claudes & gpts':'C&Gs','gemini-4-argon':'Argon','gemini 4 argon':'Argon'})[String(name).toLowerCase()] || name;
   }
+  function groupIconHTML(group) {
+    const kind = agyGroupKind(group);
+    if (kind === 'gemini' || kind === 'gemini-4-argon') return `<span class="agy-group-icons" data-agy-group-kind="${kind}" aria-hidden="true"><span class="gemini-mark"></span></span>`;
+    if (kind === 'claude-gpt') return `<span class="agy-group-icons" data-agy-group-kind="claude-gpt" aria-hidden="true">${mark('claude')}${mark('codex')}</span>`;
+    return '';
+  }
+  function groupBadgeHTML(group) {
+    if (!group) return '';
+    const kind = agyGroupKind(group);
+    if (kind === 'claude-gpt') return `<span class="agy-group-badge" data-agy-group="claude-gpt" title="${esc(group)}" aria-label="${esc(group)}">${mark('claude')}${mark('codex')}</span>`;
+    if (kind === 'gemini') return `<span class="agy-group-badge" data-agy-group="gemini" title="${esc(group)}" aria-label="${esc(group)}"><span class="gemini-mark" aria-hidden="true"></span><span class="agy-group-label">Gemini</span></span>`;
+    if (kind === 'gemini-4-argon') return `<span class="agy-group-badge" data-agy-group="gemini-4-argon" title="${esc(group)}" aria-label="${esc(group)}"><span class="gemini-mark" aria-hidden="true"></span><span class="agy-group-label agy-group-label-keep">Argon</span></span>`;
+    return `<span class="agy-group-badge agy-group-text-only" data-agy-group="other" title="${esc(group)}" aria-label="${esc(group)}"><span>${esc(shortName(group))}</span></span>`;
+  }
+  function legendHTML() {
+    const hint = t("上半圈 5h，下半圈 7d；悬停表盘查看剩余百分比，点击展开详情");
+    const topArc = '<svg class="ring-legend-arc" viewBox="0 0 12 7" width="12" height="7" aria-hidden="true"><path d="M1 6A5 5 0 0 1 11 6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+    const bottomArc = '<svg class="ring-legend-arc" viewBox="0 0 12 7" width="12" height="7" aria-hidden="true"><path d="M1 1A5 5 0 0 0 11 1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+    return `<span class="quota-ring-legend" title="${esc(hint)}" aria-label="${esc(t("上半圈 5h，下半圈 7d"))}">${topArc}<span>5h</span>${bottomArc}<span>7d</span></span>`;
+  }
   function tileHTML(m, tileStyle, now) {
     const text = label(m, now),list = extras(m, tileStyle).slice(0, 2);
-    const attributes = `type="button" class="quota-tile" data-style="${tileStyle}" data-provider="${esc(m.q.provider)}" data-quota-account="${esc(m.key)}" data-quota-tile="${esc(m.id)}" aria-expanded="${open === m.id}" aria-label="${esc(text)}" title="${esc(text)}"`;
-    if (tileStyle === 'dial') return `<button ${attributes}>${ringHTML(m, 'dial', dialCenter(m, now))}<span class="tile-name">${mark(m.q.provider)}<span>${esc(shortName(m.name))}</span></span>${isQoderCredits(m.q) && visibleMeters(m.q).length ? `<span class="dial-credit-buckets">${visibleMeters(m.q).map(meter => `<span title="${esc(meterLabel(meter) + ' ' + creditRatio(meter))}">${esc(meterLabel(meter))}${visibleMeters(m.q).length > 2 ? ' ' + esc(creditRatio(meter)) : ''}</span>`).join(' · ')}</span>` : ''}${list.length ? `<span class="tile-extras">${extrasHTML(list)}</span>` : ''}</button>`;
+    const attributes = `type="button" class="quota-tile" data-style="${tileStyle}" data-provider="${esc(m.q.provider)}" data-quota-account="${esc(m.key)}" data-quota-tile="${esc(m.id)}" data-quota-type="${esc(m.typeId)}" aria-expanded="${open === m.id}" aria-label="${esc(text)}" title="${esc(text)}"`;
+    if (tileStyle === 'dial') return `<button ${attributes}>${ringHTML(m, 'dial', dialCenter(m, now))}<span class="tile-name">${mark(m.q.provider)}<span>${esc(m.name)}</span></span>${m.group ? `<span class="tile-group">${groupBadgeHTML(m.group)}</span>` : ''}${isQoderCredits(m.q) && visibleMeters(m.q).length ? `<span class="dial-credit-buckets">${visibleMeters(m.q).map(meter => `<span data-quota-type="${esc(meterType(meter).id)}" title="${esc(meterLabel(meter) + ' ' + creditRatio(meter))}">${esc(meterLabel(meter))}${visibleMeters(m.q).length > 2 ? ' ' + esc(creditRatio(meter)) : ''}</span>`).join(' · ')}</span>` : ''}${list.length ? `<span class="tile-extras">${extrasHTML(list)}</span>` : ''}</button>`;
     const plan = !m.group && !m.meter && m.q.plan ? globalThis.AieyesUI?.subscription(m.q.plan) ?? m.q.plan : '';
-    return `<button ${attributes}><span class="tile-head">${mark(m.q.provider)}<span class="tile-head-name">${esc(shortName(m.name))}</span>${plan ? `<span class="tile-plan">${esc(plan)}</span>` : ''}</span><span class="tile-body">${ringHTML(m, 'tile', tileCenter(m))}<span class="tile-times">${tileTimes(m, now)}</span><span class="tile-extras">${extrasHTML(list)}</span></span></button>`;
+    return `<button ${attributes}><span class="tile-head">${mark(m.q.provider)}<span class="tile-head-name">${esc(m.name)}</span>${m.group ? groupBadgeHTML(m.group) : plan ? `<span class="tile-plan">${esc(plan)}</span>` : ''}</span><span class="tile-body">${ringHTML(m, 'tile', tileCenter(m))}<span class="tile-times">${tileTimes(m, now)}</span><span class="tile-extras">${extrasHTML(list)}</span></span></button>`;
   }
   function placeholderHTML(account, tileStyle) {
     const { size, width } = geometry(tileStyle),key = account.provider + ':' + account.id,status = hooks.placeholder?.() ?? t("尚未读取额度");
@@ -429,8 +508,9 @@
     configure(next) {hooks = { ...hooks, ...next };},
     style, setStyle, keys: KEYS, styles: STYLES,
     active() {return Boolean(grid());},
-    switchHTML, gridHTML, replace, refreshTimes,
+    switchHTML, gridHTML, replace, refreshTimes, legendHTML, displayAccountName, agyGroupKind, groupIconHTML, groupBadgeHTML,
     // Exposed for tests: the same rules as quota_ring.rs.
     visibleMeters, isCreditMeter, meterLabel, qoderCreditSum, ringSVG, shortName, pick, ring, models, compactMinutes, resetText, level, groupsWindows,
+    windowType, meterType, quotaTypes, visibleQuota, isFullyHidden,
   };
 })();

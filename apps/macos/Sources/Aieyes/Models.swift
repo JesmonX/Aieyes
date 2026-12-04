@@ -94,7 +94,7 @@ struct SettingsDestination {
     var machineID: String?
     var normalizedCategory: String {
         switch category {
-        case "sources", "accounts", "codexAuth": return "integrations"
+        case "sources", "accounts", "codexAuth", "agyAuth": return "integrations"
         case "hosts": return "servers"
         case "connection": return "general"
         default: return category
@@ -300,6 +300,11 @@ struct QuotaWindow: Codable, Equatable, Identifiable {
     var groupLabel: String { groupName.flatMap { $0.isEmpty ? nil : $0 } ?? name.components(separatedBy: " · ").dropLast().joined(separator: " · ") }
     enum CodingKeys: String, CodingKey { case name, usedPercent, windowMinutes, resetsAt, groupId, groupName; case stableId = "id" }
 }
+struct QuotaType: Codable, Equatable, Identifiable {
+    var provider: String
+    var id: String
+    var label: String
+}
 struct ResetCredit: Codable, Equatable, Identifiable {
     var id: String, status: String, expiresAt: Double?, title: String?
 }
@@ -382,6 +387,8 @@ struct QuotaMeter: Codable, Equatable, Identifiable {
     }
 }
 struct Quota: Codable, Equatable, Identifiable {
+    var presentationHiddenTypes: Set<String>? = nil
+    var presentationGroupsWindows: Bool? = nil
     var observationRevision: UInt64? = nil
     var identity: AccountIdentity? = nil
     var metadataError: String? = nil
@@ -425,11 +432,35 @@ struct Quota: Codable, Equatable, Identifiable {
     var isStale: Bool { (staleSince ?? 0) > 0 }
     /// Any provider whose windows share a group name is shown grouped, like Antigravity models.
     var groupsWindows: Bool {
+        if let presentationGroupsWindows { return presentationGroupsWindows }
         if provider == "codex" { return false }
         if provider == "antigravity" { return true }
         var counts: [String: Int] = [:]
         for window in windows where !(window.groupName ?? "").isEmpty { counts[window.groupLabel, default: 0] += 1 }
         return counts.values.contains { $0 > 1 }
+    }
+    func quotaType(_ id: String, _ label: String) -> QuotaType {
+        QuotaType(provider: CoreContract.agentProvider(provider), id: id, label: label)
+    }
+    func quotaType(_ window: QuotaWindow) -> QuotaType {
+        let group = window.estimateGroup
+        if !group.isEmpty && (groupsWindows || group.hasPrefix("limits:") || group.hasPrefix("seven_day_")) {
+            let label = window.groupLabel
+            let key = group.lowercased()
+            let aliases = ["gemini models": "gemini", "claude and gpt models": "claude-gpt", "gemini 4 argon": "gemini-4-argon"]
+            let id = provider == "antigravity" ? aliases[key] ?? key : key
+            return quotaType("window:" + id, label.hasSuffix(" · 7d") ? String(label.dropLast(5)) : label.isEmpty ? group : label)
+        }
+        return quotaType("windows", "订阅额度")
+    }
+    func quotaType(_ meter: QuotaMeter) -> QuotaType { quotaType("meter:" + meter.id, meter.label) }
+    var quotaTypes: [QuotaType] {
+        var types = windows.map(quotaType) + visibleMeters.map(quotaType)
+        if balances?.isEmpty == false { types.append(quotaType("balance", "可用余额")) }
+        if extraUsage != nil { types.append(quotaType("extraUsage", "额外用量余额")) }
+        if let credits, credits.hasCredits || credits.unlimited || credits.balance != nil { types.append(quotaType("credits", "Credits")) }
+        var seen = Set<String>()
+        return types.filter { seen.insert($0.id).inserted }
     }
     var hasQuotaContent: Bool {
         !windows.isEmpty || !visibleMeters.isEmpty || !(balances ?? []).isEmpty || extraUsage != nil || credits != nil
@@ -553,7 +584,7 @@ struct AgentAccount: Codable, Equatable, Identifiable {
     var connections: [AccountConnection]?
     var identityKey: String?
     var profileRefs: [String] { Array(Set(([quotaProfileId].compactMap { $0 }) + (connections ?? []).compactMap(\.profileId))).sorted() }
-    func uses(_ source: AgentSource) -> Bool { provider == source.provider && (source.accountId == id || source.codexHomeId.map { home in profileRefs.contains { $0.hasPrefix(home + ":") } } == true) }
+    func uses(_ source: AgentSource) -> Bool { provider == source.provider && (source.accountId == id || source.managedHomeId.map { home in profileRefs.contains { $0.hasPrefix(home + ":") } } == true) }
     var quotaProfileId: String?
     var id = UUID().uuidString, name = "", provider = "codex", quotaEnabled = true
     var quotaSourceId: String?
@@ -670,6 +701,8 @@ struct AgentSource: Codable, Equatable, Identifiable {
     var autoValuation: AutomaticValuationConfig?
     var subscription: SubscriptionConfig?
     var codexHomeId: String?
+    var agyHomeId: String?
+    var managedHomeId: String? { codexHomeId ?? agyHomeId }
     var id = UUID().uuidString, name = "", provider = "codex", accountId = ""
     var path = "", hostId: String?, enabled = true, quotaCommand = "", quotaPreCommand = "", codexBinary = CoreContract.binaries["codex"]!, agyBinary: String? = CoreContract.binaries["antigravity"], proxy: ProxySettings?
 }
@@ -797,6 +830,24 @@ struct Settings: Codable, Equatable {
     var preciseCounting: Bool?
     /// Settings → Advanced. Hidden free accounts are still queried.
     var hideFreeQuotaCards: Bool?
+    var hiddenQuotaTypes: [QuotaType]?
+    func hidesQuotaType(_ type: QuotaType) -> Bool {
+        hiddenQuotaTypes?.contains { $0.provider == type.provider && $0.id == type.id } == true
+    }
+    func visibleQuota(_ quota: Quota) -> Quota? {
+        let provider = CoreContract.agentProvider(quota.provider)
+        let hidden = Set((hiddenQuotaTypes ?? []).filter { $0.provider == provider }.map(\.id))
+        guard !hidden.isEmpty else { return quota }
+        var shown = quota
+        shown.presentationHiddenTypes = hidden
+        shown.presentationGroupsWindows = quota.groupsWindows
+        shown.windows.removeAll { hidden.contains(quota.quotaType($0).id) }
+        shown.meters?.removeAll { hidden.contains(quota.quotaType($0).id) }
+        if hidden.contains("balance") { shown.balances = []; shown.isAvailable = nil }
+        if hidden.contains("extraUsage") { shown.extraUsage = nil }
+        if hidden.contains("credits") { shown.credits = nil }
+        return shown.quotaTypes.isEmpty && !quota.quotaTypes.isEmpty ? nil : shown
+    }
     /// An account's quota card is hidden only after its provider reported a free plan.
     func hidesFreeQuota(_ account: AgentAccount, quotas: [Quota]) -> Bool {
         hideFreeQuotaCards == true && quotas.contains { $0.freePlan == true && $0.provider == account.provider && $0.accountId == account.id }
@@ -1270,7 +1321,7 @@ struct AccountCleanupRecord: Decodable, Identifiable { var accountKey: String, n
 // BEGIN GENERATED CORE CONTRACT
 // Generated by scripts/sync-core-contracts.py; edit docs/core-contracts.json.
 enum CoreContract {
-    static let contractHash = "1660bbb9c0741d786bb03a6287866b6d2bbd09db3a6ebc8dc529cbde7817c780"
+    static let contractHash = "ee9efd8b15159559d5a67dde176dc58c2b54173bdefdd4c35d95b606e90bcccc"
     static let providers = ["codex", "claude", "antigravity", "deepseek", "zcode", "qoder", "qoder-cn", "grok", "cursor", "opencode", "kimi", "deepseek-harness", "codebuddy", "pi", "omp", "chatgpt-work", "workbuddy", "copilot", "cline", "kilo", "roo", "kiro", "trae", "trae-cn", "custom"]
     static let wakeupProviders = ["codex", "claude", "antigravity"]
     static let agentProviders = ["codex", "claude", "antigravity", "deepseek", "zcode", "qoder", "qoder-cn", "grok", "cursor", "opencode", "kimi", "codebuddy", "pi", "omp", "workbuddy", "copilot", "cline", "kilo", "roo", "kiro", "trae", "trae-cn", "custom"]
@@ -1313,13 +1364,30 @@ enum CoreContract {
         "agentApi.save": "main",
         "agents.manage": "configuration",
         "agents.set": "configuration",
+        "agyAuth.adopt": "accounts",
         "agyAuth.cancel": "accounts",
         "agyAuth.confirmWorkspace": "accounts",
+        "agyAuth.enable": "accounts",
         "agyAuth.inspect": "accounts",
+        "agyAuth.login.cancel": "accounts",
+        "agyAuth.login.confirmWorkspace": "accounts",
+        "agyAuth.login.openUrl": "accounts",
+        "agyAuth.login.start": "accounts",
+        "agyAuth.login.status": "accounts",
+        "agyAuth.login.submitCode": "accounts",
+        "agyAuth.login.verify": "accounts",
         "agyAuth.openUrl": "accounts",
+        "agyAuth.profiles.bind": "accounts",
+        "agyAuth.profiles.inspect": "accounts",
+        "agyAuth.profiles.list": "accounts",
+        "agyAuth.profiles.remove": "accounts",
+        "agyAuth.quota": "quotas",
+        "agyAuth.reconcile": "accounts",
         "agyAuth.start": "accounts",
         "agyAuth.status": "accounts",
         "agyAuth.submitCode": "accounts",
+        "agyAuth.switch.commit": "accounts",
+        "agyAuth.switch.prepare": "accounts",
         "agyAuth.verify": "accounts",
         "app.launch": "main",
         "autoEstimates.configure": "configuration",
@@ -1454,7 +1522,7 @@ enum CoreContract {
         "sessions.interaction.respond": "network",
         "sessions.interaction.handoff": "network",
     ]
-    static let updateBehaviors: [String: String] = ["accounts.autoScan": "cancel", "accounts.cleanup.list": "observe", "accounts.connect": "finish", "accounts.create": "finish", "accounts.delete": "finish", "accounts.deletion.preview": "finish", "accounts.deployments.sync": "finish", "accounts.native.remove": "finish", "accounts.status.get": "observe", "accounts.status.refresh": "cancel", "accounts.status.refreshBatch": "cancel", "accounts.targets": "observe", "agentApi.inspect": "observe", "agentApi.save": "finish", "agents.manage": "finish", "agents.set": "finish", "agyAuth.cancel": "complete", "agyAuth.confirmWorkspace": "complete", "agyAuth.inspect": "finish", "agyAuth.openUrl": "complete", "agyAuth.start": "finish", "agyAuth.status": "complete", "agyAuth.submitCode": "complete", "agyAuth.verify": "complete", "app.launch": "finish", "autoEstimates.configure": "finish", "autoEstimates.rebuild": "cancel", "autoEstimates.tick": "cancel", "estimates.history": "cancel", "buddyAuth.cancel": "complete", "buddyAuth.logout": "finish", "buddyAuth.start": "finish", "buddyAuth.status": "complete", "claudeAuth.keychain": "finish", "claudeAuth.status": "cancel", "codexApi.list": "observe", "codexApi.probe": "cancel", "codexApi.remove": "finish", "codexApi.save": "finish", "codexApi.status": "observe", "codexAuth.adopt": "finish", "codexAuth.enable": "finish", "codexAuth.inspect": "finish", "codexAuth.list": "observe", "codexAuth.login.cancel": "complete", "codexAuth.login.start": "finish", "codexAuth.login.status": "complete", "codexAuth.model.list": "cancel", "codexAuth.openUrl": "complete", "codexAuth.profiles.bind": "finish", "codexAuth.profiles.list": "observe", "codexAuth.profiles.remove": "finish", "codexAuth.quota": "cancel", "codexAuth.reconcile": "cancel", "codexAuth.status": "cancel", "codexAuth.switch.commit": "complete", "codexAuth.switch.prepare": "finish", "copilotAuth.cancel": "complete", "copilotAuth.start": "finish", "copilotAuth.status": "complete", "credentials.save": "finish", "creditEstimates.get": "cancel", "creditEstimates.list": "observe", "creditEstimates.repair": "finish", "creditEstimates.restart": "finish", "creditEstimates.start": "finish", "creditEstimates.stop": "finish", "dashboard": "cancel", "dashboard.cancel": "observe", "dashboard.status": "cancel", "dashboard.summary": "cancel", "hello": "observe", "hostAlerts.take": "complete", "hosts.credentials.delete": "finish", "hosts.credentials.save": "finish", "hosts.discover": "cancel", "hosts.history": "observe", "hosts.monitor.configure": "observe", "hosts.monitor.refresh": "cancel", "hosts.sample": "cancel", "hosts.sshConfig.read": "cancel", "methods.manifest": "observe", "network.status": "finish", "network.test": "cancel", "operations.prepareUpdate": "observe", "operations.resume": "observe", "operations.status": "observe", "pets.asset": "observe", "pets.current": "observe", "pets.import": "cancel", "pets.list": "observe", "pets.select": "finish", "prices.list": "observe", "prices.recalculate": "finish", "prices.reference": "finish", "prices.save": "finish", "prices.sync": "cancel", "qoderCli.status": "observe", "quotaEstimates.get": "cancel", "quotaEstimates.list": "observe", "quotaEstimates.repair": "finish", "quotaEstimates.restart": "finish", "quotaEstimates.start": "finish", "quotaEstimates.stop": "finish", "quotaResetNotifications.take": "complete", "quotas.order.set": "finish", "quotas.refresh": "cancel", "quotas.schedule": "cancel", "runtime.revisions": "observe", "sessions.focusTarget": "finish", "sessions.hooks.remove": "finish", "sessions.hooks.repair": "finish", "sessions.hooks.status": "observe", "sessions.list": "cancel", "settings.get": "observe", "settings.patch": "finish", "settings.save": "finish", "sources.configure": "finish", "sources.defaultPath": "complete", "sources.rebind": "finish", "sources.remove": "finish", "sources.rescan": "cancel", "sources.scan": "cancel", "subscriptions.connect": "finish", "subscriptions.openLogin": "finish", "wakeups.delete": "finish", "wakeups.deploy": "finish", "wakeups.disable": "finish", "wakeups.enable": "finish", "wakeups.history": "cancel", "wakeups.list": "observe", "wakeups.probe": "cancel", "wakeups.remove": "finish", "wakeups.run": "finish", "wakeups.save": "finish", "wakeups.status": "cancel", "wakeups.suggest": "cancel", "webhooks.dispatch": "cancel", "webhooks.test": "cancel", "channels.start": "observe", "channels.status": "observe", "channels.configure": "finish", "channels.pair": "finish", "channels.unpair": "finish", "channels.sessions": "observe", "channels.commands": "observe", "channels.retry": "finish", "channels.cancel": "finish", "channels.automation.take": "finish", "channels.automation.finish": "finish", "channels.dispatch": "finish", "sessions.interaction.status": "observe", "sessions.interaction.configure": "finish", "sessions.interaction.inspect": "cancel", "sessions.interaction.respond": "finish", "sessions.interaction.handoff": "finish"]
+    static let updateBehaviors: [String: String] = ["accounts.autoScan": "cancel", "accounts.cleanup.list": "observe", "accounts.connect": "finish", "accounts.create": "finish", "accounts.delete": "finish", "accounts.deletion.preview": "finish", "accounts.deployments.sync": "finish", "accounts.native.remove": "finish", "accounts.status.get": "observe", "accounts.status.refresh": "cancel", "accounts.status.refreshBatch": "cancel", "accounts.targets": "observe", "agentApi.inspect": "observe", "agentApi.save": "finish", "agents.manage": "finish", "agents.set": "finish", "agyAuth.adopt": "finish", "agyAuth.cancel": "complete", "agyAuth.confirmWorkspace": "complete", "agyAuth.enable": "finish", "agyAuth.inspect": "finish", "agyAuth.login.cancel": "complete", "agyAuth.login.confirmWorkspace": "complete", "agyAuth.login.openUrl": "complete", "agyAuth.login.start": "finish", "agyAuth.login.status": "complete", "agyAuth.login.submitCode": "complete", "agyAuth.login.verify": "complete", "agyAuth.openUrl": "complete", "agyAuth.profiles.bind": "finish", "agyAuth.profiles.inspect": "finish", "agyAuth.profiles.list": "observe", "agyAuth.profiles.remove": "finish", "agyAuth.quota": "cancel", "agyAuth.reconcile": "cancel", "agyAuth.start": "finish", "agyAuth.status": "complete", "agyAuth.submitCode": "complete", "agyAuth.switch.commit": "complete", "agyAuth.switch.prepare": "finish", "agyAuth.verify": "complete", "app.launch": "finish", "autoEstimates.configure": "finish", "autoEstimates.rebuild": "cancel", "autoEstimates.tick": "cancel", "estimates.history": "cancel", "buddyAuth.cancel": "complete", "buddyAuth.logout": "finish", "buddyAuth.start": "finish", "buddyAuth.status": "complete", "claudeAuth.keychain": "finish", "claudeAuth.status": "cancel", "codexApi.list": "observe", "codexApi.probe": "cancel", "codexApi.remove": "finish", "codexApi.save": "finish", "codexApi.status": "observe", "codexAuth.adopt": "finish", "codexAuth.enable": "finish", "codexAuth.inspect": "finish", "codexAuth.list": "observe", "codexAuth.login.cancel": "complete", "codexAuth.login.start": "finish", "codexAuth.login.status": "complete", "codexAuth.model.list": "cancel", "codexAuth.openUrl": "complete", "codexAuth.profiles.bind": "finish", "codexAuth.profiles.list": "observe", "codexAuth.profiles.remove": "finish", "codexAuth.quota": "cancel", "codexAuth.reconcile": "cancel", "codexAuth.status": "cancel", "codexAuth.switch.commit": "complete", "codexAuth.switch.prepare": "finish", "copilotAuth.cancel": "complete", "copilotAuth.start": "finish", "copilotAuth.status": "complete", "credentials.save": "finish", "creditEstimates.get": "cancel", "creditEstimates.list": "observe", "creditEstimates.repair": "finish", "creditEstimates.restart": "finish", "creditEstimates.start": "finish", "creditEstimates.stop": "finish", "dashboard": "cancel", "dashboard.cancel": "observe", "dashboard.status": "cancel", "dashboard.summary": "cancel", "hello": "observe", "hostAlerts.take": "complete", "hosts.credentials.delete": "finish", "hosts.credentials.save": "finish", "hosts.discover": "cancel", "hosts.history": "observe", "hosts.monitor.configure": "observe", "hosts.monitor.refresh": "cancel", "hosts.sample": "cancel", "hosts.sshConfig.read": "cancel", "methods.manifest": "observe", "network.status": "finish", "network.test": "cancel", "operations.prepareUpdate": "observe", "operations.resume": "observe", "operations.status": "observe", "pets.asset": "observe", "pets.current": "observe", "pets.import": "cancel", "pets.list": "observe", "pets.select": "finish", "prices.list": "observe", "prices.recalculate": "finish", "prices.reference": "finish", "prices.save": "finish", "prices.sync": "cancel", "qoderCli.status": "observe", "quotaEstimates.get": "cancel", "quotaEstimates.list": "observe", "quotaEstimates.repair": "finish", "quotaEstimates.restart": "finish", "quotaEstimates.start": "finish", "quotaEstimates.stop": "finish", "quotaResetNotifications.take": "complete", "quotas.order.set": "finish", "quotas.refresh": "cancel", "quotas.schedule": "cancel", "runtime.revisions": "observe", "sessions.focusTarget": "finish", "sessions.hooks.remove": "finish", "sessions.hooks.repair": "finish", "sessions.hooks.status": "observe", "sessions.list": "cancel", "settings.get": "observe", "settings.patch": "finish", "settings.save": "finish", "sources.configure": "finish", "sources.defaultPath": "complete", "sources.rebind": "finish", "sources.remove": "finish", "sources.rescan": "cancel", "sources.scan": "cancel", "subscriptions.connect": "finish", "subscriptions.openLogin": "finish", "wakeups.delete": "finish", "wakeups.deploy": "finish", "wakeups.disable": "finish", "wakeups.enable": "finish", "wakeups.history": "cancel", "wakeups.list": "observe", "wakeups.probe": "cancel", "wakeups.remove": "finish", "wakeups.run": "finish", "wakeups.save": "finish", "wakeups.status": "cancel", "wakeups.suggest": "cancel", "webhooks.dispatch": "cancel", "webhooks.test": "cancel", "channels.start": "observe", "channels.status": "observe", "channels.configure": "finish", "channels.pair": "finish", "channels.unpair": "finish", "channels.sessions": "observe", "channels.commands": "observe", "channels.retry": "finish", "channels.cancel": "finish", "channels.automation.take": "finish", "channels.automation.finish": "finish", "channels.dispatch": "finish", "sessions.interaction.status": "observe", "sessions.interaction.configure": "finish", "sessions.interaction.inspect": "cancel", "sessions.interaction.respond": "finish", "sessions.interaction.handoff": "finish"]
     static let configurationMethods = Set(methodLanes.filter { $0.value == "configuration" }.keys)
 }
 // END GENERATED CORE CONTRACT

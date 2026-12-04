@@ -238,15 +238,18 @@ impl Engine {
                     .is_none_or(|key| format!("{}:{}", a.provider, a.id) == key)
         }) {
             if !account.profile_refs().is_empty() {
-                let snapshot =
+                let snapshot = if account.provider == "antigravity" {
+                    agy_auth::read_quota_at(account, &settings, params["sourceId"].as_str())
+                } else {
                     codex_auth::read_quota_at(account, &settings, params["sourceId"].as_str())
-                        .unwrap_or_else(|e| QuotaSnapshot {
-                            account_id: account.id.clone(),
-                            provider: account.provider.clone(),
-                            name: account.name.clone(),
-                            error: Some(e.to_string()),
-                            ..Default::default()
-                        });
+                }
+                .unwrap_or_else(|e| QuotaSnapshot {
+                    account_id: account.id.clone(),
+                    provider: account.provider.clone(),
+                    name: account.name.clone(),
+                    error: Some(e.to_string()),
+                    ..Default::default()
+                });
                 result.push(snapshot);
                 continue;
             }

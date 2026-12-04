@@ -97,7 +97,7 @@ struct WakeEditor: View {
     @State private var busy = false
     @State private var error: String?
     private let engine = EngineClient()
-    private var sources: [AgentSource] { model.settings.sources.filter { !$0.unbound && (!$0.accountId.isEmpty || $0.codexHomeId != nil) && CoreContract.wakeupProviders.contains($0.provider) } }
+    private var sources: [AgentSource] { model.settings.sources.filter { !$0.unbound && (!$0.accountId.isEmpty || $0.managedHomeId != nil) && CoreContract.wakeupProviders.contains($0.provider) } }
     private var efforts: [String] { capabilities?.models.first { $0.id == task.model }?.efforts ?? capabilities?.efforts ?? ["low","medium","high","xhigh","max","ultra"] }
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
@@ -130,7 +130,7 @@ struct WakeEditor: View {
                     if let target = targets.rows.first(where: { $0.accountKey == selectedAccount && $0.sourceId == task.sourceId && $0.profileId == task.codexProfileId }), let reason = target.draftReason ?? target.reason {
                         Text(L(reason)).font(AppFont.secondary).foregroundStyle(Palette.warn)
                     }
-                    if let selected = model.settings.sources.first(where: { $0.id == task.sourceId && $0.provider == "codex" }) {
+                    if let selected = model.settings.sources.first(where: { $0.id == task.sourceId && ["codex", "antigravity"].contains($0.provider) }) {
                         Button(L("完成账户关联 / 登录")) { associationSource = selected }
                     }
                     if !targets.checking.isEmpty { ProgressView(L("正在检查机器登录…")).controlSize(.small) }
@@ -164,7 +164,14 @@ struct WakeEditor: View {
             }.frame(maxHeight: 490)
             if let error { ErrorNotice(message: error) }
             AccountFlowNotice(model: model)
-            HStack { if busy { ProgressView().controlSize(.small) }; Spacer(); Button(L("取消")) { if initialDraft != draftSnapshot(task) { confirmDiscard = true } else { dismiss() } }.keyboardShortcut(.cancelAction); Button(L("保存草稿")) { submit() }.buttonStyle(.aieyesPrimary).disabled(task.sourceId.isEmpty || task.model.isEmpty) }
+            HStack {
+                if busy { ProgressView().controlSize(.small) }
+                else if task.sourceId.isEmpty { Text(L("请先选择运行位置")).font(AppFont.caption).foregroundStyle(.secondary) }
+                else if task.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Text(L("请先点击「读取可用模型」或填写模型 ID")).font(AppFont.caption).foregroundStyle(.secondary) }
+                Spacer()
+                Button(L("取消")) { if initialDraft != draftSnapshot(task) { confirmDiscard = true } else { dismiss() } }.keyboardShortcut(.cancelAction)
+                Button(L("保存草稿")) { submit() }.buttonStyle(.aieyesPrimary).disabled(task.sourceId.isEmpty || task.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
         }.padding(DesignTokens.dialogPadding).frame(width: DesignTokens.dialogWakeupWidth).font(AppFont.body).disabled(busy).onAppear {
             if task.sourceId.isEmpty { task.sourceId = sources.first?.id ?? "" }
             selectedProvider = model.settings.sources.first { $0.id == task.sourceId }.map { CoreContract.agentProvider($0.provider) } ?? ""
@@ -190,7 +197,10 @@ struct WakeEditor: View {
     @ViewBuilder private var suggestionRow: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             if suggestionLoading { ProgressView().controlSize(.small) }
-            Text(WakeSuggestion.text(suggestion, loading: suggestionLoading, shared: model.settings.sources.first { $0.id == task.sourceId }?.codexHomeId != nil))
+            Text(WakeSuggestion.text(suggestion, loading: suggestionLoading, sharedProvider: {
+                let s = model.settings.sources.first { $0.id == task.sourceId }
+                return s?.managedHomeId != nil ? s?.provider : nil
+            }()))
                 .font(AppFont.secondary).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if let time = suggestion?.suggested { Button(L("采用")) { task.times = WakeSuggestion.apply(time, to: task.times, edited: timesEdited || !task.id.isEmpty); timesEdited = true } }

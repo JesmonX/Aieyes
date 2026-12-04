@@ -228,7 +228,7 @@ pub(crate) fn date_bounds(store: &Store, f: &Filter, summary: bool) -> Result<Da
                 &settings
                     .sources
                     .iter()
-                    .filter(|s| s.codex_home_id.is_some())
+                    .filter(|s| s.managed_home_id().is_some())
                     .map(|s| &s.id)
                     .collect::<Vec<_>>(),
             )?;
@@ -284,7 +284,7 @@ pub(crate) fn read(store: &Store, f: &Filter, summary: bool) -> Result<(Dashboar
     let mut shared: Vec<_> = settings
         .sources
         .iter()
-        .filter(|s| s.codex_home_id.is_some())
+        .filter(|s| s.managed_home_id().is_some())
         .map(|s| s.id.clone())
         .collect();
     shared.sort();

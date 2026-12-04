@@ -103,8 +103,8 @@ pub(crate) fn auth_check(m: &Manifest, cwd: &Path) -> Result<()> {
             "目标 Claude CLI 未使用订阅登录"
         );
     }
-    if crate::providers::antigravity(&m.provider) {
-        // agy has no documented custom authentication-root switch.
+    if crate::providers::antigravity(&m.provider) && m.codex_profile_id.is_none() {
+        // Unmanaged agy wakeups run against the user's default login store.
         ensure!(
             Path::new(&m.config_path) == store::home().join(".gemini/antigravity-cli"),
             "agy 唤醒当前仅支持目标用户的默认登录目录"
@@ -112,16 +112,29 @@ pub(crate) fn auth_check(m: &Manifest, cwd: &Path) -> Result<()> {
         let bytes = invoke(
             m,
             &[
-                "--print".into(),
-                "/usage".into(),
-                "--output-format".into(),
-                "json".into(),
-                "--print-timeout".into(),
-                "20s".into(),
+                "--log-file".into(),
+                if cfg!(windows) { "NUL" } else { "/dev/null" }.into(),
+                "usage".into(),
+                "--json".into(),
             ],
             cwd,
             25,
-        )?;
+        )
+        .or_else(|_| {
+            invoke(
+                m,
+                &[
+                    "--print".into(),
+                    "/usage".into(),
+                    "--output-format".into(),
+                    "json".into(),
+                    "--print-timeout".into(),
+                    "20s".into(),
+                ],
+                cwd,
+                25,
+            )
+        })?;
         ensure!(
             String::from_utf8_lossy(&bytes)
                 .lines()
@@ -235,18 +248,56 @@ pub fn run(root: &Path, manual: Option<&str>) -> Result<()> {
                             if let Some(reference) = &m.codex_profile_id {
                                 let (_, profile) =
                                     reference.split_once(':').context("账户档案引用无效")?;
-                                let loc = crate::codex_auth::local::Location {
-                                    path: m.config_path.clone(),
-                                    binary: m.binary.clone(),
-                                    proxy: m.proxy.clone(),
-                                    pre_command: m.pre_command.clone(),
-                                    shell: m.shell.clone(),
-                                };
-                                stage = "codex-turn";
-                                // Managed-profile wakeups use an explicitly ephemeral thread.
-                                identity.complete = true;
-                                crate::codex_auth::local::wakeup(&loc, profile, &m, &cwd)?;
-                                Ok(b"{\"type\":\"turn.completed\"}".to_vec())
+                                if crate::providers::antigravity(&m.provider) {
+                                    let root = PathBuf::from(&m.config_path);
+                                    let cred = {
+                                        let _lock = crate::agy_auth::files::lock_patient(
+                                            &root,
+                                            crate::agy_auth::files::WAKE_LOCK_WAIT,
+                                        )?;
+                                        crate::agy_auth::files::read_profile_credential(&root, profile)?
+                                    };
+                                    let wake_home =
+                                        crate::agy_auth::files::runtime_path(&root, profile, "wake")?;
+                                    crate::agy_auth::store::seed_isolated_home(&wake_home, &cred)?;
+                                    stage = "model-request";
+                                    let mut cmd = command(&m, &m.args, &cwd);
+                                    cmd.env("HOME", &wake_home)
+                                        .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "true")
+                                        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+                                        .env("AIEYES_INTERNAL", "1");
+                                    let bytes =
+                                        process::run(cmd, vec![], Duration::from_secs(120))?;
+                                    if let Ok(Some(updated)) =
+                                        crate::agy_auth::store::read_isolated_home(&wake_home)
+                                        && crate::agy_auth::files::same_owner(&cred, &updated)
+                                        && crate::agy_auth::files::credential_revision(&updated)
+                                            != crate::agy_auth::files::credential_revision(&cred)
+                                        && let Ok(_lock) = crate::agy_auth::files::lock_patient(
+                                            &root,
+                                            crate::agy_auth::files::WAKE_LOCK_WAIT,
+                                        )
+                                    {
+                                        let _ = crate::agy_auth::files::update_profile_credential(
+                                            &root, profile, &updated,
+                                        );
+                                    }
+                                    identity.complete = true;
+                                    Ok(bytes)
+                                } else {
+                                    let loc = crate::codex_auth::local::Location {
+                                        path: m.config_path.clone(),
+                                        binary: m.binary.clone(),
+                                        proxy: m.proxy.clone(),
+                                        pre_command: m.pre_command.clone(),
+                                        shell: m.shell.clone(),
+                                    };
+                                    stage = "codex-turn";
+                                    // Managed-profile wakeups use an explicitly ephemeral thread.
+                                    identity.complete = true;
+                                    crate::codex_auth::local::wakeup(&loc, profile, &m, &cwd)?;
+                                    Ok(b"{\"type\":\"turn.completed\"}".to_vec())
+                                }
                             } else {
                                 ensure!(
                                     !Path::new(&m.config_path)

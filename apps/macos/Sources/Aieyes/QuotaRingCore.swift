@@ -71,7 +71,13 @@ struct QuotaRingItem: Identifiable, Equatable {
         meter.map { QuotaRingArc(remaining: kind.top?.remaining ?? 0, resetsAt: $0.resetsAt.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }, windowMinutes: nil, unused: false, name: $0.label) }
     }
     var id: String { quota.id + (meter.map { "#meter:" + $0.id } ?? group.map { "#" + $0 } ?? "") }
+    var displayAccountName: String { meter.map { L($0.label) } ?? quotaDisplayAccountName(quota) }
     var title: String { meter.map { L($0.label) } ?? group ?? quota.name }
+    var quotaTypes: [QuotaType] {
+        if let meter { return [quota.quotaType(meter)] }
+        if let group, let window = quota.windows.first(where: { $0.groupLabel == group }) { return [quota.quotaType(window)] }
+        return quota.quotaTypes
+    }
 }
 
 /// Same rules as the core's `quota_ring.rs` and the Web UI's `quota-rings.js`.
@@ -188,7 +194,8 @@ enum QuotaRingModel {
             }
             if !rows.isEmpty { return ([item.quota.name] + rows).joined(separator: " · ") }
         }
-        var parts = [item.group.map { item.quota.name + " · " + $0 } ?? item.quota.name]
+        let accountName = quotaDisplayAccountName(item.quota)
+        var parts = [item.group.map { accountName + " · " + $0 } ?? accountName]
         func window(_ arc: QuotaRingArc) -> String {
             arc.label + " " + L("剩余 ") + Format.percent(arc.remaining) + "，" + (arc.unused && arc.label.count == 2 ? L("窗口尚未开始") : Format.resetCountdown(arc.resetsAt, now: now))
         }
@@ -212,7 +219,8 @@ struct MenuRingSnapshot: Equatable {
     var provider: String, kind: QuotaRingKind, label: String
     static func make(settings: Settings, quotas: [Quota], now: Date = Date()) -> MenuRingSnapshot? {
         let preference = settings.menuQuotaRing ?? MenuQuotaRing()
-        guard preference.enabled, let quota = quotas.first(where: { !(settings.hideFreeQuotaCards == true && $0.freePlan == true) }),
+        guard preference.enabled,
+              let quota = quotas.lazy.filter({ !(settings.hideFreeQuotaCards == true && $0.freePlan == true) }).compactMap(settings.visibleQuota).first,
               let item = QuotaRingModel.items(quota, accessory: true).first, item.kind != .empty else { return nil }
         return MenuRingSnapshot(provider: quota.provider, kind: item.kind, label: QuotaRingModel.label(item.kind, values: preference.values, now: now))
     }
@@ -356,6 +364,33 @@ struct MenuRingIcon<Icon: View>: View {
             icon.frame(width: 22, height: 22)
         }
     }
+}
+
+enum AntigravityModelGroupKind: Equatable {
+    case gemini
+    case claudeGpt
+    case gemini4Argon
+}
+
+func agyGroupKind(_ name: String?) -> AntigravityModelGroupKind? {
+    guard let name else { return nil }
+    switch name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "gemini", "gemini models": return .gemini
+    case "claude-gpt", "claude and gpt models", "claudes & gpts": return .claudeGpt
+    case "gemini-4-argon", "gemini 4 argon": return .gemini4Argon
+    default: return nil
+    }
+}
+
+func quotaDisplayAccountName(_ quota: Quota) -> String {
+    if quota.provider == "antigravity" {
+        let trimmed = quota.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let generic = trimmed.isEmpty || ["antigravity", "antigravity account"].contains(trimmed.lowercased()) || trimmed == "Antigravity 账户"
+        if generic, let email = quota.identity?.email.trimmingCharacters(in: .whitespacesAndNewlines), !email.isEmpty {
+            return email
+        }
+    }
+    return quota.name
 }
 
 func compactQuotaGroup(_ name: String) -> String {

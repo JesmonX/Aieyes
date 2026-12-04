@@ -230,6 +230,10 @@ pub(crate) fn external_quota(
 pub fn validate_settings(s: &Settings) -> Result<()> {
     let mut homes = std::collections::HashSet::new();
     for source in &s.sources {
+        ensure!(
+            !(source.codex_home_id.is_some() && source.agy_home_id.is_some()),
+            "来源不能同时绑定多个托管 home"
+        );
         if let Some(home) = &source.codex_home_id {
             files::id(home)?;
             ensure!(
@@ -239,6 +243,19 @@ pub fn validate_settings(s: &Settings) -> Result<()> {
                 "共享 Codex 来源不关联历史账户或自定义额度命令"
             );
             ensure!(homes.insert(home), "一个 Codex home 只能关联一个共享来源");
+        }
+        if let Some(home) = &source.agy_home_id {
+            files::id(home)?;
+            ensure!(
+                source.provider == "antigravity"
+                    && source.account_id.is_empty()
+                    && source.quota_command.is_empty(),
+                "共享 Antigravity 来源不关联历史账户或自定义额度命令"
+            );
+            ensure!(
+                homes.insert(home),
+                "一个 Antigravity home 只能关联一个共享来源"
+            );
         }
     }
     let mut bindings = std::collections::HashSet::new();
@@ -256,13 +273,16 @@ pub fn validate_settings(s: &Settings) -> Result<()> {
             if let Some(reference) = &connection.profile_id {
                 let (home, _) = reference.split_once(':').context("账户档案引用无效")?;
                 ensure!(
-                    source.codex_home_id.as_deref() == Some(home),
+                    source.managed_home_id() == Some(home),
                     "账户连接的来源与档案 home 不匹配，请重新读取登录并关联"
                 );
             }
         }
         for reference in account.profile_refs() {
-            ensure!(account.provider == "codex", "账户档案仅用于 Codex");
+            ensure!(
+                matches!(account.provider.as_str(), "codex" | "antigravity"),
+                "账户档案仅用于 Codex 与 Antigravity"
+            );
             ensure!(
                 bindings.insert(reference),
                 "一个账户档案只能关联一个额度账户"
@@ -272,7 +292,7 @@ pub fn validate_settings(s: &Settings) -> Result<()> {
             ensure!(
                 s.sources
                     .iter()
-                    .any(|v| v.codex_home_id.as_deref() == Some(home)),
+                    .any(|v| v.provider == account.provider && v.managed_home_id() == Some(home)),
                 "账户档案所属 home 已删除，请先解除关联"
             );
         }
@@ -478,10 +498,11 @@ impl Engine {
             if a.quota_profile_id.is_none() {
                 a.quota_profile_id = Some(reference);
             }
+            let created = target.is_none();
             let account = a.id.clone();
             self.store
                 .patch_settings(&base, &serde_json::to_value(settings)?, true)?;
-            return Ok(json!({"accountId":account}));
+            return Ok(json!({"accountId":account,"created":created}));
         }
         if method == "profiles.remove" {
             let reference = format!(
@@ -550,10 +571,7 @@ impl Engine {
             {
                 result["statusWarning"] = json!("账户已切换，估值边界未完整保存，将等待新基线");
             }
-            if self
-                .finish_automatic_codex_switch(&source, &result)
-                .is_err()
-            {
+            if self.finish_automatic_switch(&source, &result).is_err() {
                 result["statusWarning"] =
                     json!("账户已切换，旧账户末段证据不足；已保留有效样本，新账户将重新建立基线");
             }
@@ -593,6 +611,7 @@ impl Engine {
             match binding {
                 Ok(bound) => {
                     result["accountId"] = bound["accountId"].clone();
+                    result["created"] = bound["created"].clone();
                     if let Some(account) = self
                         .store
                         .settings()?

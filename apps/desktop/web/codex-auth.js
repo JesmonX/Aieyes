@@ -5,7 +5,20 @@
   const storage = (mode) => ({ file: AieyesI18n.t("文件"), keyring: AieyesI18n.t("系统凭据库"), auto: AieyesI18n.t("自动") })[mode] ?? mode;
   let intent = 'login',needsRefresh = false,targetAccountId = '',sourceId = '',info = null,busy = false,error = '',notice = '',prepared = null,operation = null,timer;
   let switchReview = null,switchError = '',switchedReview = null,prepareOnOpen = false;
-  let flow = 0, onComplete = null, completion = null, loginReview = null, returnFocus = '', pendingConnection = null;
+  let flow = 0, onComplete = null, completion = null, loginReview = null, returnFocus = '', pendingConnection = null, pendingAdoptNotice = null;
+  function adoptNotice(result) {
+    if (result?.accountArchived) return AieyesI18n.t("已读取当前登录账户，该账户已归档，可在账户页恢复。");
+    if (result?.created === false) return AieyesI18n.t("已同步当前登录账户的状态。");
+    return AieyesI18n.t("已读取当前登录账户并添加到账户列表。");
+  }
+  async function completeAdopt(message, revision = flow) {
+    pendingAdoptNotice = { message, revision };
+    await settingsChanged();await refresh();
+    const updated = await window.AieyesAgentSettings.refreshCodexSource(sourceId);
+    if (revision !== flow) return;
+    if (!updated) {error = AieyesI18n.t("当前登录账户已读取，设备状态刷新失败，请重试读取。");return;}
+    notice = message;pendingAdoptNotice = null;
+  }
   function finish(kind, revision = flow) {
     if (revision !== flow || error) return;
     const source = selected(),machine = source?.hostId ? state.settings.hosts.find(h => h.id === source.hostId)?.name || source.hostId : AieyesI18n.t("本机");
@@ -48,7 +61,7 @@
     const profile = info?.profiles.find((p) => p.id === profileId);
     if (!profile) return;
     const review = { revision: flow, sourceId, accountId: targetAccountId, profileId, name: profile.name, currentName: info.selected?.kind === 'api' ? info.selected.name || AieyesI18n.t("当前 API") : info.profiles.find((p) => p.current)?.name || AieyesI18n.t("当前登录"), sourceName: selected()?.name || '', path: selected()?.path || '' };
-    switchReview = review;switchedReview = null;pendingConnection = null;prepared = null;switchError = '';paint();
+    switchReview = review;switchedReview = null;pendingConnection = null;pendingAdoptNotice = null;prepared = null;switchError = '';paint();
     try {
       const result = await call('switch.prepare', { profileId });
       if (switchReview === review && sourceId === review.sourceId) prepared = result;
@@ -58,6 +71,7 @@
     switchedReview = review;
     try {
       if (review.settingsPending) {await settingsChanged();review.settingsPending = false;}
+      else void loadDashboard();
       await refresh();
       const current = info?.profiles.find((p) => p.id === review.profileId)?.current === true;
       const updated = await window.AieyesAgentSettings.refreshCodexSource(review.sourceId);
@@ -141,13 +155,14 @@
     if (!sourceId || !sources.some((s) => s.id === sourceId)) {sourceId = sources[0]?.id ?? '';info = null;}
     const source = selected(),account = targetAccount();
     return `<div class="card"><h2>${intent === 'switch' ? AieyesI18n.t("切换账户") : AieyesI18n.t("Codex 登录")}</h2><p class="muted">${AieyesI18n.t("{0}切换会改变机器当前使用的账户。", intent === 'switch' ? AieyesI18n.t("选择目标账户后，检查并确认切换。") : account ? AieyesI18n.t("在所选机器登录「{0}」，请使用同一个账户。", e(account.name)) : AieyesI18n.t("登录成功后自动添加账户，默认以邮箱命名；已有账户会自动识别。"))}</p>${sources.length ? `<label>${AieyesI18n.t("运行位置")}<select id="auth-source" ${busy || operation ? 'disabled' : ''}>${sources.map((s) => `<option value="${e(s.id)}" ${s.id === sourceId ? 'selected' : ''}>${e(s.hostId ? state.settings.hosts.find((h) => h.id === s.hostId)?.name ?? s.hostId : AieyesI18n.t("本机"))} · ${e(s.path)}</option>`).join('')}</select></label>` : `<p>${AieyesI18n.t("没有可用的 Codex 目录。请启用 Agent、选择机器并恢复采集。")}</p><button type="button" data-auth-settings>${AieyesI18n.t("打开机器设置")}</button>`}${error ? `<div class="error" role="alert">${e(AieyesI18n.message(error))} <button data-auth="refresh" ${busy ? 'disabled' : ''}>${AieyesI18n.t("重试读取")}</button></div>` : ''}${notice ? `<p role="status">${e(AieyesI18n.message(notice))}</p>` : ''}${busy ? `<p role="status">${AieyesI18n.t("正在处理…")}</p>` : ''}
+    ${operation ? `<div class="card" role="status"><h3>${AieyesI18n.t("等待授权")}</h3>${operation.userCode ? `<p>${AieyesI18n.t("设备码：")}<strong>${e(operation.userCode)}</strong> <button data-auth="copyCode">${AieyesI18n.t("复制设备码")}</button></p>` : ''}${operation.authUrl ? `<button data-auth="open">${AieyesI18n.t("打开登录页面")}</button><button data-auth="copyUrl">${AieyesI18n.t("复制登录链接")}</button>` : `<p>${AieyesI18n.t("正在准备登录…")}</p>`}<button data-auth="cancelLogin">${AieyesI18n.t("取消登录")}</button><p class="tiny muted">${AieyesI18n.t("请在浏览器完成授权。登录最多等待 10 分钟。")}</p></div>` : ''}
     <fieldset ${busy || !source || operation ? 'disabled' : ''} style="border:0;padding:0"><div class="actions">${source && intent === 'login' ? `<button data-auth="adopt">${AieyesI18n.t("读取当前登录账户")}</button><button data-auth="login">${account ? AieyesI18n.t("登录此账户") : AieyesI18n.t("登录新账户")}</button>` : ''}</div>
+    ${source && intent === 'login' ? `<p class="tiny muted">${AieyesI18n.t("「读取当前登录账户」会直接导入所选机器当前已登录的账号；「登录新账户」会发起新的浏览器或设备码授权。")}</p>` : ''}
     ${info ? `<p class="tiny muted">${AieyesI18n.t("{0} · 认证存储 {1} · 检测到 {2} 个相关进程", e(info.version || AieyesI18n.t("CLI 版本未知")), e(storage(info.storageMode)), info.processes?.length ?? 0)}</p>` : ''}
     ${info?.cliAvailable === false ? `<div class="error cli-diagnostic" role="status"><p>${e(info.cliError || AieyesI18n.t("Codex CLI 暂不可用"))}</p><p class="tiny muted">${AieyesI18n.t("检查的程序：{0}。", e(info.resolvedBinary || 'codex'))}</p><button type="button" data-auth-settings>${AieyesI18n.t("机器与 CLI 设置")}</button></div>` : ''}
     ${info?.selected?.kind === 'api' ? `<p class="muted">${AieyesI18n.t("当前使用 {0}。{1}", e(info.selected.name || 'API'), info.storedIdentity ? AieyesI18n.t("本机账户凭据仍已保存，可切换回账户。") : '')}</p>` : ''}
     ${visibleProfiles().map((p) => `<div class="list-row"><div class="row-body"><strong>${e(p.name)}</strong>${p.current ? AieyesI18n.t(" · 当前日常账户") : ''}<small>${e(p.identity.email)} · ${e(p.identity.plan)}</small></div>${intent !== 'login' || state.settings.accounts.some((a) => window.AieyesAgentSettings.profiles(a).includes(source.codexHomeId + ':' + p.id)) ? '' : `<button data-profile="${e(p.id)}" data-auth="bind">${AieyesI18n.t("添加此账户")}</button>`}${intent === 'login' ? `<button data-profile="${e(p.id)}" data-auth="reauth">${AieyesI18n.t("重新登录")}</button>` : ''}${p.current ? '' : intent === 'switch' || !!targetAccountId ? `<button data-profile="${e(p.id)}" data-auth="switch">${AieyesI18n.t("切换账户")}</button>` : `<button class="danger" data-profile="${e(p.id)}" data-auth="remove">${AieyesI18n.t("移除")}</button>`}</div>`).join('')}
-    </fieldset>${switchDialog()}
-    ${operation ? `<div class="card" role="status"><h3>${AieyesI18n.t("等待授权")}</h3>${operation.userCode ? `<p>${AieyesI18n.t("设备码：")}<strong>${e(operation.userCode)}</strong> <button data-auth="copyCode">${AieyesI18n.t("复制设备码")}</button></p>` : ''}${operation.authUrl ? `<button data-auth="open">${AieyesI18n.t("打开登录页面")}</button><button data-auth="copyUrl">${AieyesI18n.t("复制登录链接")}</button>` : `<p>${AieyesI18n.t("正在准备登录…")}</p>`}<button data-auth="cancelLogin">${AieyesI18n.t("取消登录")}</button><p class="tiny muted">${AieyesI18n.t("请在浏览器完成授权。登录最多等待 10 分钟。")}</p></div>` : ''}</div>`;
+    </fieldset>${switchDialog()}</div>`;
   }
   async function ensureManaged() {if (!selected()?.codexHomeId) {await call('enable');await settingsChanged();}}
   function login(profileId) {
@@ -190,15 +205,15 @@
     }
     root.querySelector('[data-auth-settings]')?.addEventListener('click', () => openSettings({ provider: 'codex', section: 'machines' }));
     const selector = root.querySelector('#auth-source');
-    if (selector) selector.onchange = () => {pendingConnection = null;sourceId = selector.value;info = null;prepared = null;switchReview = null;switchedReview = null;run(refresh);};
+    if (selector) selector.onchange = () => {pendingConnection = null;pendingAdoptNotice = null;sourceId = selector.value;info = null;prepared = null;switchReview = null;switchedReview = null;run(refresh);};
     root.querySelectorAll('[data-auth]').forEach((button) => button.onclick = () => {
       const action = button.dataset.auth,profileId = button.dataset.profile;
       if (action === 'login' || action === 'reauth') return login(profileId);
       if (action === 'bind') return run(async () => {await call('profiles.bind', { profileId, accountId: targetAccountId });await completeConnection('bind');});
       if (action === 'remove') return confirmDestructive(AieyesI18n.t("移除账户档案"), `<p>${AieyesI18n.t("删除此位置保存的登录凭据，历史记录保留。")}</p>`, async () => {await call('profiles.remove', { profileId });await settingsChanged();await refresh();paint();}, AieyesI18n.t("确认移除"));
       run(async () => {
-        if (action === 'refresh') {if (switchedReview) await refreshAfterSwitch(switchedReview);else if (pendingConnection) await completeConnection(pendingConnection.kind, pendingConnection.message, pendingConnection.revision);else await refresh();}
-        if (action === 'adopt') {await ensureManaged();await call('adopt', { accountId: targetAccountId });await completeConnection('bind');}
+        if (action === 'refresh') {if (switchedReview) await refreshAfterSwitch(switchedReview);else if (pendingConnection) await completeConnection(pendingConnection.kind, pendingConnection.message, pendingConnection.revision);else if (pendingAdoptNotice) await completeAdopt(pendingAdoptNotice.message, pendingAdoptNotice.revision);else await refresh();}
+        if (action === 'adopt') {await ensureManaged();const result = await call('adopt', { accountId: targetAccountId });await completeAdopt(adoptNotice(result), flow);}
         if (action === 'switch') await prepareSwitch(profileId);
         if (action === 'retrySwitch' && switchReview) await prepareSwitch(switchReview.profileId);
         if (action === 'cancelSwitch') {prepared = null;switchReview = null;switchError = '';}
@@ -210,5 +225,5 @@
     });
     if (!operation) {try {const saved = JSON.parse(localStorage.getItem('aieyes.codexLogin') || 'null');if (saved && savedSources().some((s) => s.id === saved.sourceId)) {sourceId = saved.sourceId;targetAccountId = saved.accountId || '';operation = { operationId: saved.operationId };poll();}} catch {localStorage.removeItem('aieyes.codexLogin');}}
   }
-  window.AieyesCodexAuth = { get busy() {return busy || Boolean(operation) || Boolean(switchReview) || Boolean(loginReview);}, html, bind, leave() {flow++;completion = null;pendingConnection = null;onComplete = null;clearTimeout(timer);}, open(accountId = '', selectedSource = '', action = 'login', completed = null) {if (!operation && !busy && !loginReview) {flow++;completion = null;pendingConnection = null;onComplete = completed;returnFocus = [...(document.activeElement?.attributes ?? [])].filter(a => ['data-account-login', 'data-device-manage', 'data-account-connect', 'data-account-add', 'data-source', 'data-intent'].includes(a.name)).map(a => `[${a.name}="${CSS.escape(a.value)}"]`).join('');if (document.querySelector('#message')?.dataset.source === 'account-flow' && document.querySelector('#message')?.dataset.kind === 'info') notify('');intent = action;needsRefresh = true;targetAccountId = accountId;if (selectedSource) sourceId = selectedSource;info = null;prepared = null;switchReview = null;switchedReview = null;prepareOnOpen = action === 'switch' && !!accountId;error = '';notice = '';return true;}return false;} };
+  window.AieyesCodexAuth = { get busy() {return busy || Boolean(operation) || Boolean(switchReview) || Boolean(loginReview);}, html, bind, leave() {flow++;completion = null;pendingConnection = null;pendingAdoptNotice = null;onComplete = null;clearTimeout(timer);}, open(accountId = '', selectedSource = '', action = 'login', completed = null) {if (!operation && !busy && !loginReview) {flow++;completion = null;pendingConnection = null;pendingAdoptNotice = null;onComplete = completed;returnFocus = [...(document.activeElement?.attributes ?? [])].filter(a => ['data-account-login', 'data-device-manage', 'data-account-connect', 'data-account-add', 'data-source', 'data-intent'].includes(a.name)).map(a => `[${a.name}="${CSS.escape(a.value)}"]`).join('');if (document.querySelector('#message')?.dataset.source === 'account-flow' && document.querySelector('#message')?.dataset.kind === 'info') notify('');intent = action;needsRefresh = true;targetAccountId = accountId;if (selectedSource) sourceId = selectedSource;info = null;prepared = null;switchReview = null;switchedReview = null;prepareOnOpen = action === 'switch' && !!accountId;error = '';notice = '';return true;}return false;} };
 })();

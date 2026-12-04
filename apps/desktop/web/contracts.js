@@ -255,6 +255,16 @@
       "refreshKey": null,
       "updateBehavior": "finish"
     },
+    "agyAuth.adopt": {
+      "lane": "accounts",
+      "invalidates": [
+        "settings",
+        "data"
+      ],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "finish"
+    },
     "agyAuth.cancel": {
       "lane": "accounts",
       "invalidates": [],
@@ -269,6 +279,16 @@
       "refreshKey": null,
       "updateBehavior": "complete"
     },
+    "agyAuth.enable": {
+      "lane": "accounts",
+      "invalidates": [
+        "settings",
+        "data"
+      ],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "finish"
+    },
     "agyAuth.inspect": {
       "lane": "accounts",
       "invalidates": [],
@@ -276,12 +296,115 @@
       "refreshKey": null,
       "updateBehavior": "finish"
     },
+    "agyAuth.login.cancel": {
+      "lane": "accounts",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "complete"
+    },
+    "agyAuth.login.confirmWorkspace": {
+      "lane": "accounts",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "complete"
+    },
+    "agyAuth.login.openUrl": {
+      "lane": "accounts",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "complete"
+    },
+    "agyAuth.login.start": {
+      "lane": "accounts",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "finish"
+    },
+    "agyAuth.login.status": {
+      "lane": "accounts",
+      "invalidates": [
+        "settings",
+        "data"
+      ],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "complete"
+    },
+    "agyAuth.login.submitCode": {
+      "lane": "accounts",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "complete"
+    },
+    "agyAuth.login.verify": {
+      "lane": "accounts",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "complete"
+    },
     "agyAuth.openUrl": {
       "lane": "accounts",
       "invalidates": [],
       "invalidateOnFailure": false,
       "refreshKey": null,
       "updateBehavior": "complete"
+    },
+    "agyAuth.profiles.bind": {
+      "lane": "accounts",
+      "invalidates": [
+        "settings",
+        "data"
+      ],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "finish"
+    },
+    "agyAuth.profiles.inspect": {
+      "lane": "accounts",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "finish"
+    },
+    "agyAuth.profiles.list": {
+      "lane": "accounts",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "observe"
+    },
+    "agyAuth.profiles.remove": {
+      "lane": "accounts",
+      "invalidates": [
+        "settings",
+        "data"
+      ],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "finish"
+    },
+    "agyAuth.quota": {
+      "lane": "quotas",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "cancel"
+    },
+    "agyAuth.reconcile": {
+      "lane": "accounts",
+      "invalidates": [
+        "settings",
+        "data"
+      ],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "cancel"
     },
     "agyAuth.start": {
       "lane": "accounts",
@@ -303,6 +426,23 @@
       "invalidateOnFailure": false,
       "refreshKey": null,
       "updateBehavior": "complete"
+    },
+    "agyAuth.switch.commit": {
+      "lane": "accounts",
+      "invalidates": [
+        "settings",
+        "data"
+      ],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "complete"
+    },
+    "agyAuth.switch.prepare": {
+      "lane": "accounts",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "finish"
     },
     "agyAuth.verify": {
       "lane": "accounts",
@@ -1778,7 +1918,7 @@
       "monochrome": false
     }
   },
-  "contractHash": "1660bbb9c0741d786bb03a6287866b6d2bbd09db3a6ebc8dc529cbde7817c780",
+  "contractHash": "ee9efd8b15159559d5a67dde176dc58c2b54173bdefdd4c35d95b606e90bcccc",
   "petFrameDurations": [
     [
       280,

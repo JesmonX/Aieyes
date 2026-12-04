@@ -62,9 +62,37 @@ fn cache_key(account: &Account, source: &Source) -> String {
 pub(crate) fn status_revision(store: &Store, source: &Source) -> Result<Value> {
     Ok(get(store, &format!("account-status-revision:{}", source.id))?.unwrap_or(Value::Null))
 }
+pub(crate) fn record_agy_active_identity(
+    store: &Store,
+    source_id: &str,
+    identity: Option<&str>,
+    stamp: i64,
+) -> Result<()> {
+    put(
+        store,
+        &format!("agy-active-identity:{source_id}"),
+        &json!({
+            "identityKey": identity.unwrap_or(""),
+            "stamp": stamp.max(1),
+        }),
+    )
+}
+pub(crate) fn observed_agy_identity(
+    store: &Store,
+    source_id: &str,
+) -> Result<Option<(String, i64)>> {
+    let Some(value) = get(store, &format!("agy-active-identity:{source_id}"))? else {
+        return Ok(None);
+    };
+    let Some(identity) = value["identityKey"].as_str() else {
+        return Ok(None);
+    };
+    let stamp = value["stamp"].as_i64().unwrap_or(0);
+    Ok((stamp > 0).then(|| (identity.to_owned(), stamp)))
+}
 pub(crate) fn codex_switched(store: &Store, source: &Source, operation: &Value) -> Result<()> {
-    if source.provider == "codex"
-        && source.codex_home_id.is_some()
+    if source.managed_home_id().is_some()
+        && matches!(source.provider.as_str(), "codex" | "antigravity")
         && status_revision(store, source)? != *operation
     {
         store.pause_shared_source_estimates(&source.id)?;
@@ -104,6 +132,7 @@ fn fingerprint(settings: &Settings, account: &Account, source: &Source) -> u64 {
         source.host_id,
         source.machine_binding,
         source.codex_home_id,
+        source.agy_home_id,
         source.codex_binary,
         source.agy_binary,
         source.subscription,
@@ -259,6 +288,7 @@ pub(crate) fn record_agy_status(
     let current_account = pair.unwrap().0;
     let next =
         if let Ok(identity) = serde_json::from_value::<AccountIdentity>(row["identity"].clone()) {
+            let _ = record_agy_active_identity(store, &source.id, Some(&identity.key), now());
             bind_agy_identity(store, &latest, current_account, &identity)?
         } else {
             latest
@@ -713,6 +743,23 @@ impl Engine {
                 .find(|a| key(a) == account_key)
                 .unwrap();
             if account.provider == "antigravity" {
+                if let Some(observed_current) = row.as_object_mut().and_then(|m| m.remove("_observedCurrentIdentity")) {
+                    let _ = record_agy_active_identity(
+                        &self.store,
+                        &source.id,
+                        observed_current.as_str(),
+                        now(),
+                    );
+                } else if let Ok(identity) =
+                    serde_json::from_value::<AccountIdentity>(row["identity"].clone())
+                {
+                    let _ = record_agy_active_identity(
+                        &self.store,
+                        &source.id,
+                        Some(&identity.key),
+                        now(),
+                    );
+                }
                 retain_agy_subscription(&mut row, get(&self.store, &cache_key(&account, source))?);
             }
             row["attemptedAt"] = json!(now());
@@ -772,6 +819,78 @@ impl Engine {
         account: &Account,
         source: &Source,
     ) -> Result<Value> {
+        if source.provider == "antigravity" && source.agy_home_id.is_some() {
+            let observation = self.status_observation_key(settings, account, source)?;
+            let cached = self
+                .status_observations
+                .as_ref()
+                .and_then(|cache| cache.borrow().get(&observation).cloned());
+            let info = if let Some(value) = cached {
+                value
+            } else {
+                #[cfg(test)]
+                if let Some(reads) = &self.status_observation_reads {
+                    reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                let value = crate::agy_auth::backend(
+                    source,
+                    settings,
+                    "status",
+                    &json!({"accountId": account.id}),
+                )
+                .unwrap_or_else(|e| json!({"_statusError": format!("{e:#}")}));
+                if let Some(cache) = &self.status_observations {
+                    cache.borrow_mut().insert(observation, value.clone());
+                }
+                value
+            };
+            if let Some(error) = info["_statusError"].as_str() {
+                anyhow::bail!("{error}");
+            }
+            let profiles = info["profiles"].as_array().cloned().unwrap_or_default();
+            let matching = profiles
+                .iter()
+                .filter(|p| {
+                    account
+                        .identity_key
+                        .as_deref()
+                        .is_some_and(|k| p["identityKey"] == k)
+                        || source.agy_home_id.as_ref().is_some_and(|h| {
+                            p["id"]
+                                .as_str()
+                                .is_some_and(|id| account.has_profile(&format!("{h}:{id}")))
+                        })
+                })
+                .collect::<Vec<_>>();
+            let identity = account.identity_key.clone().or_else(|| {
+                matching
+                    .first()
+                    .and_then(|p| p["identityKey"].as_str().map(str::to_owned))
+            });
+            let current = identity.as_deref().map(|id| info["currentIdentity"] == id);
+            let credential = identity.as_deref().map(|id| {
+                (info["currentIdentity"] == id && info["currentCredential"] == true)
+                    || matching.iter().any(|p| p["credential"] == true)
+            });
+            let profile_credentials: serde_json::Map<String, Value> = matching
+                .iter()
+                .filter_map(|p| Some((p["id"].as_str()?.to_owned(), p["credential"].clone())))
+                .collect();
+            return Ok(json!({
+                "current": current,
+                "credential": credential,
+                "profileCredentials": profile_credentials,
+                "checkedAt": now(),
+                "_observedCurrentIdentity": info["currentIdentity"],
+                "note": if let Some(err) = info["activeError"].as_str() {
+                    err
+                } else if identity.is_none() {
+                    "尚未验证账户身份，请读取当前登录或授权"
+                } else {
+                    ""
+                }
+            }));
+        }
         if source.provider == "antigravity" && source.account_id == account.id {
             return crate::agy_auth::inspect(source, settings);
         }

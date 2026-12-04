@@ -92,6 +92,73 @@ fn group_label(window: &QuotaWindow) -> String {
     parts[..parts.len().saturating_sub(1)].join(" · ")
 }
 
+fn window_type(window: &QuotaWindow, grouped: bool, provider: &str) -> String {
+    let group = if window.group_id.is_empty() {
+        group_label(window)
+    } else {
+        window.group_id.clone()
+    };
+    if !group.is_empty()
+        && (grouped || group.starts_with("limits:") || group.starts_with("seven_day_"))
+    {
+        let key = group.to_lowercase();
+        let id = if provider == "antigravity" {
+            crate::antigravity::group_kind(&key).unwrap_or(&key)
+        } else {
+            &key
+        };
+        format!("window:{id}")
+    } else {
+        "windows".into()
+    }
+}
+
+pub(crate) fn visible_ring_quota<'a>(
+    settings: &Settings,
+    quota: &'a QuotaSnapshot,
+) -> Option<std::borrow::Cow<'a, QuotaSnapshot>> {
+    use std::borrow::Cow;
+
+    let agent = crate::pets::agent_provider(&quota.provider);
+    let hidden: std::collections::HashSet<_> = settings
+        .hidden_quota_types
+        .iter()
+        .filter(|entry| entry.provider == agent)
+        .map(|entry| entry.id.as_str())
+        .collect();
+    if hidden.is_empty() {
+        return Some(Cow::Borrowed(quota));
+    }
+    let has_types = |q: &QuotaSnapshot| {
+        !q.windows.is_empty()
+            || visible_meters(q).next().is_some()
+            || !q.balances.is_empty()
+            || q.extra_usage.is_some()
+            || q.credits
+                .as_ref()
+                .is_some_and(|c| c.has_credits || c.unlimited || c.balance.is_some())
+    };
+    let mut shown = quota.clone();
+    let grouped = groups_windows(quota);
+    shown
+        .windows
+        .retain(|window| !hidden.contains(window_type(window, grouped, &quota.provider).as_str()));
+    shown
+        .meters
+        .retain(|meter| !hidden.contains(format!("meter:{}", meter.id).as_str()));
+    if hidden.contains("balance") {
+        shown.balances.clear();
+        shown.is_available = None;
+    }
+    if hidden.contains("extraUsage") {
+        shown.extra_usage = None;
+    }
+    if hidden.contains("credits") {
+        shown.credits = None;
+    }
+    (!has_types(quota) || has_types(&shown)).then_some(Cow::Owned(shown))
+}
+
 /// The windows of the first group, or all windows when the quota is not grouped.
 fn ring_windows(quota: &QuotaSnapshot) -> Vec<&QuotaWindow> {
     if !groups_windows(quota) {
@@ -352,8 +419,9 @@ pub fn menu_ring(settings: &Settings, quotas: &[QuotaSnapshot], now: i64) -> Opt
     }
     let quota = quotas
         .iter()
-        .find(|q| !(settings.hide_free_quota_cards && q.free_plan))?;
-    let ring = ring(quota);
+        .filter(|q| !(settings.hide_free_quota_cards && q.free_plan))
+        .find_map(|q| visible_ring_quota(settings, q))?;
+    let ring = ring(&quota);
     if ring == Ring::Empty {
         return None;
     }
@@ -432,6 +500,23 @@ mod tests {
             ..Default::default()
         };
         assert!(matches!(ring(&quota), Ring::Duo { top, .. } if top.remaining == 72.0));
+        let mut settings = Settings::default();
+        settings.hidden_quota_types.push(crate::models::QuotaType {
+            provider: "antigravity".into(),
+            id: "window:claude".into(),
+            label: "Claude".into(),
+        });
+        assert!(matches!(
+            menu_ring(&settings, std::slice::from_ref(&quota), 0).map(|menu| menu.ring),
+            Some(Ring::Single { top }) if top.remaining == 35.0
+        ));
+        settings.hidden_quota_types.push(crate::models::QuotaType {
+            provider: "antigravity".into(),
+            id: "window:gemini".into(),
+            label: "Gemini".into(),
+        });
+        assert!(menu_ring(&settings, std::slice::from_ref(&quota), 0).is_none());
+        assert_eq!(quota.windows.len(), 3);
     }
 
     #[test]

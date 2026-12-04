@@ -1548,7 +1548,7 @@ struct AccountFlowResult {
         switch settings.menuMetric {
         case "tokens": return Format.compact(menuDashboard.summary.total)
         case "quota":
-            guard let quota = menuDashboard.quotas.first(where: { !(settings.hideFreeQuotaCards == true && $0.freePlan == true) }),
+            guard let quota = menuDashboard.quotas.lazy.filter({ !(self.settings.hideFreeQuotaCards == true && $0.freePlan == true) }).compactMap(settings.visibleQuota).first,
                   let item = QuotaRingModel.items(quota, accessory: true).first else { return "" }
             return QuotaRingModel.label(item.kind, values: ["topRemaining"])
         case "cpu": return hosts.first?.sample?.cpu?.first(where: { $0.id == "cpu" })?.utilization.map { String(format: "%.0f%%", $0) } ?? ""

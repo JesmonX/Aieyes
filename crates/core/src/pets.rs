@@ -317,8 +317,25 @@ fn project_orbit_quota(quota: &QuotaSnapshot, now: i64) -> Option<PetOrbitQuota>
             });
         }
     }
+    let trimmed_name = quota.name.trim();
+    let generic_agy = trimmed_name.is_empty()
+        || trimmed_name.eq_ignore_ascii_case("antigravity")
+        || trimmed_name.eq_ignore_ascii_case("antigravity account")
+        || trimmed_name == "Antigravity 账户";
+    let account_name = if quota.provider == "antigravity"
+        && generic_agy
+        && let Some(email) = quota
+            .identity
+            .as_ref()
+            .map(|id| id.email.trim())
+            .filter(|e| !e.is_empty())
+    {
+        email.to_owned()
+    } else {
+        quota.name.clone()
+    };
     (ring != Ring::Empty).then(|| PetOrbitQuota {
-        account_name: quota.name.clone(),
+        account_name,
         provider: quota.provider.clone(),
         summary: if credits.is_empty() {
             format_quota_summary(&ring, now)
@@ -465,6 +482,38 @@ fn source_quota_account(
             }
         }
     }
+    if source.provider == "antigravity" {
+        if source.host_id.is_none() {
+            let path = if source.path.trim().is_empty() {
+                crate::contracts::provider("antigravity")
+                    .unwrap()
+                    .default_path
+            } else {
+                &source.path
+            };
+            let root = crate::store::expand(&crate::agy_auth::files::home_path(path));
+            if let Ok(canon) = dunce::canonicalize(&root) {
+                let rev = crate::accounts::status_revision(store, source).ok();
+                match crate::agy_auth::local::active_identity_cached(&canon, rev.as_ref()) {
+                    crate::agy_auth::local::ActiveIdentityState::Matched(identity) => {
+                        return key_for_identity(&identity);
+                    }
+                    crate::agy_auth::local::ActiveIdentityState::NonConsumer
+                    | crate::agy_auth::local::ActiveIdentityState::SignedOut => {
+                        return None;
+                    }
+                    crate::agy_auth::local::ActiveIdentityState::Unresolved => {}
+                }
+            }
+        }
+        if let Ok(Some((identity, stamp))) = crate::accounts::observed_agy_identity(store, &source.id)
+            && observed.clone().all(|row| row.checked_at <= stamp)
+        {
+            return (!identity.is_empty())
+                .then(|| key_for_identity(&identity))
+                .flatten();
+        }
+    }
     if observed.peek().is_some() {
         // Multiple observed logins for this source are ambiguous without a route selector.
         let account = observed.next()?.account_key.as_ref()?;
@@ -472,7 +521,7 @@ fn source_quota_account(
             .all(|row| row.account_key.as_ref() == Some(account))
             .then(|| account.clone());
     }
-    if source.codex_home_id.is_some() {
+    if source.managed_home_id().is_some() {
         return None;
     }
     settings
@@ -744,6 +793,164 @@ mod tests {
         let orbit = project_orbit(&snapshot, &quotas, 30);
         assert_eq!(orbit[0].phase, Phase::NeedsInput);
         assert_eq!(orbit[0].quota.as_ref().unwrap().account_name, "b");
+    }
+
+    #[test]
+    fn antigravity_orbit_quota_follows_active_account_switch() {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let store = crate::store::Store::open(&root).unwrap();
+        let agy_home = root.join(".gemini/antigravity-cli");
+        std::fs::create_dir_all(&agy_home).unwrap();
+        let make_jwt = |sub: &str, email: &str| {
+            let hdr = URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256"}"#);
+            let payload = URL_SAFE_NO_PAD.encode(
+                serde_json::json!({
+                    "iss": "https://accounts.google.com",
+                    "sub": sub,
+                    "email": email,
+                    "email_verified": true
+                })
+                .to_string(),
+            );
+            format!("{hdr}.{payload}.sig")
+        };
+        let make_cred = |sub: &str, email: &str, rt: &str| {
+            serde_json::json!({
+                "auth_method": "consumer",
+                "id_token": make_jwt(sub, email),
+                "token": {
+                    "access_token": format!("ya29.{sub}"),
+                    "refresh_token": rt,
+                    "expiry": "2099-01-01T00:00:00Z"
+                }
+            })
+        };
+        let cred_a = make_cred("sub-a", "alice@example.test", "1//rt-a");
+        let cred_b = make_cred("sub-b", "bob@example.test", "1//rt-b");
+        let id_a = crate::agy_auth::files::jwt_identity(&cred_a).unwrap().key;
+        let id_b = crate::agy_auth::files::jwt_identity(&cred_b).unwrap().key;
+
+        let settings = Settings {
+            sources: vec![Source {
+                id: "agy-local".into(),
+                provider: "antigravity".into(),
+                path: agy_home.to_string_lossy().into(),
+                agy_home_id: Some("agy-home-1".into()),
+                ..Default::default()
+            }],
+            accounts: vec![
+                crate::models::Account {
+                    id: "a".into(),
+                    name: "alice@example.test".into(),
+                    provider: "antigravity".into(),
+                    identity_key: Some(id_a.clone()),
+                    ..Default::default()
+                },
+                crate::models::Account {
+                    id: "b".into(),
+                    name: "bob@example.test".into(),
+                    provider: "antigravity".into(),
+                    identity_key: Some(id_b.clone()),
+                    ..Default::default()
+                },
+            ],
+            // Stale observed native connection still points to account A.
+            native_connections: vec![crate::account_scan::NativeConnection {
+                id: "native-agy".into(),
+                provider: "antigravity".into(),
+                machine_id: "local".into(),
+                source_id: Some("agy-local".into()),
+                kind: "login".into(),
+                status: "observed".into(),
+                account_key: Some("antigravity:a".into()),
+                checked_at: 10,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut snapshot = Snapshot {
+            sessions: vec![LiveSession {
+                id: "agy-live".into(),
+                source_id: "agy-local".into(),
+                provider: "antigravity".into(),
+                machine_id: "local".into(),
+                phase: Phase::Working,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        // Active credential is A -> orbit follows A.
+        crate::agy_auth::store::write_active(&agy_home, &cred_a).unwrap();
+        assign_quota_accounts(&mut snapshot, &settings, &store);
+        assert_eq!(
+            snapshot.sessions[0].quota_account_key.as_deref(),
+            Some("antigravity:a")
+        );
+        // Switch active credential to B -> orbit immediately follows B despite stale native_connection!
+        crate::agy_auth::store::write_active(&agy_home, &cred_b).unwrap();
+        assign_quota_accounts(&mut snapshot, &settings, &store);
+        assert_eq!(
+            snapshot.sessions[0].quota_account_key.as_deref(),
+            Some("antigravity:b")
+        );
+        // Non-consumer auth (API key) -> no subscription quota shown.
+        let api_cred = serde_json::json!({"auth_method": "api-key", "token": {}});
+        std::fs::write(
+            crate::agy_auth::store::primary_token_file(&agy_home),
+            api_cred.to_string(),
+        )
+        .unwrap();
+        assign_quota_accounts(&mut snapshot, &settings, &store);
+        assert!(snapshot.sessions[0].quota_account_key.is_none());
+
+        // Remote SSH source follows observed_agy_identity recorded on switch.
+        let remote_settings = Settings {
+            hosts: vec![crate::models::Host {
+                id: "srv".into(),
+                enabled: true,
+                ..Default::default()
+            }],
+            sources: vec![Source {
+                id: "agy-remote".into(),
+                provider: "antigravity".into(),
+                host_id: Some("srv".into()),
+                path: "/home/dev/.gemini/antigravity-cli".into(),
+                agy_home_id: Some("agy-home-remote".into()),
+                ..Default::default()
+            }],
+            accounts: settings.accounts.clone(),
+            native_connections: vec![crate::account_scan::NativeConnection {
+                id: "native-remote".into(),
+                provider: "antigravity".into(),
+                machine_id: "srv".into(),
+                source_id: Some("agy-remote".into()),
+                kind: "login".into(),
+                status: "observed".into(),
+                account_key: Some("antigravity:a".into()),
+                checked_at: 10,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut remote_snapshot = Snapshot {
+            sessions: vec![LiveSession {
+                id: "agy-remote-live".into(),
+                source_id: "agy-remote".into(),
+                provider: "antigravity".into(),
+                machine_id: "srv".into(),
+                phase: Phase::Working,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        crate::accounts::record_agy_active_identity(&store, "agy-remote", Some(&id_b), 20).unwrap();
+        assign_quota_accounts(&mut remote_snapshot, &remote_settings, &store);
+        assert_eq!(
+            remote_snapshot.sessions[0].quota_account_key.as_deref(),
+            Some("antigravity:b")
+        );
     }
     #[test]
     fn animation_identity_ignores_sessions_and_uses_effective_timing() {

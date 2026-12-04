@@ -10,6 +10,12 @@ extension CodexInspection {
     /// Codex's cli_auth_credentials_store value; other configured values are shown as written.
     var storageLabel: String { switch storageMode { case "file": L("文件"); case "keyring": L("系统凭据库"); case "auto": L("自动"); default: storageMode } }
 }
+struct CodexAdoptResult: Decodable {
+    var profile: CodexProfile?
+    var created: Bool?
+    var accountArchived: Bool?
+    var quotaEnabled: Bool?
+}
 struct CodexOperation: Decodable, Identifiable {
     var operationId: String, status: String, authUrl: String?, userCode: String?, error: String?, message: String?, processes: [CodexProcess]?
     var accountArchived: Bool?, quotaEnabled: Bool?
@@ -27,6 +33,7 @@ struct CodexAccountsView: View {
     var onBusyChanged: (Bool) -> Void = { _ in }
     var onCompleted: (AccountFlowResult) -> Void = { _ in }
     @State private var pendingConnection: (kind: String, message: String)?
+    @State private var pendingAdoptNotice: String?
     @State private var completed = false
     @State private var visible = false
     private func finish(_ kind: String, message: String) {
@@ -42,7 +49,25 @@ struct CodexAccountsView: View {
         guard await model.refreshCodexAccountStatuses(sourceID: sourceID, using: engine) else {
             error = L("账户已保存，设备状态刷新失败，请重试读取。"); return
         }
-        pendingConnection = nil; notice = message; finish(kind, message: message)
+        pendingConnection = nil; notice = message; Task { await model.reload() }; finish(kind, message: message)
+    }
+    private func completeAdopt(message: String) async throws {
+        pendingAdoptNotice = message
+        try await settingsChanged(); try await refresh()
+        guard await model.refreshCodexAccountStatuses(sourceID: sourceID, using: engine) else {
+            error = L("已读取当前登录，设备状态刷新失败，请重试读取。"); return
+        }
+        pendingAdoptNotice = nil; notice = message; Task { await model.reload() }
+    }
+    private func adoptNotice(for result: CodexAdoptResult) -> String {
+        let name = result.profile?.identity.email.isEmpty == false ? result.profile!.identity.email : (result.profile?.name ?? L("当前登录账户"))
+        if result.accountArchived == true {
+            return L("已读取当前登录账户「{0}」，该账户已归档，可在账户页恢复。", name)
+        }
+        if result.created == true {
+            return L("已读取当前登录账户「{0}」，已加入账户列表。", name)
+        }
+        return L("已读取当前登录账户「{0}」，登录状态已同步。", name)
     }
     @State private var restoredAccountID = ""
     @State private var sourceID = ""
@@ -85,20 +110,31 @@ struct CodexAccountsView: View {
                 Picker(L("运行位置"), selection: $sourceID) { Text(L("请选择来源")).tag(""); ForEach(sources) { Text(model.machineName($0.hostId ?? "local") + " · " + $0.displayLocation).tag($0.id).help($0.path) } }.disabled(busy || operation != nil)
                 if sources.isEmpty { Text(L("暂无可用运行位置。请启用 Codex、选择机器并开启目录采集。")).foregroundStyle(.secondary); Button(L("机器与采集设置")) { model.openSettings(.init(provider: "codex", section: "machines")); dismiss() } }
                 if let source { Text(source.path).font(AppFont.secondary).textSelection(.enabled) }
-                if let error { HStack { ErrorNotice(message: error); Button(L("重试读取")) { perform { if let id = switchedProfileID { await refreshAfterSwitch(profileID: id) } else if let pendingConnection { try await completeConnection(pendingConnection.kind, message: pendingConnection.message) } else { try await refresh() } } }.disabled(busy) } }
+                if let error { HStack { ErrorNotice(message: error); Button(L("重试读取")) { perform { if let id = switchedProfileID { await refreshAfterSwitch(profileID: id) } else if let pendingAdoptNotice { try await completeAdopt(message: pendingAdoptNotice) } else if let pendingConnection { try await completeConnection(pendingConnection.kind, message: pendingConnection.message) } else { try await refresh() } } }.disabled(busy) } }
                 if let notice { Text(L(notice)).foregroundStyle(Palette.ok) }
                 if busy { ProgressView().controlSize(.small) }
-                if intent == "login" { HStack {
-                    Button(L("读取当前登录账户")) { perform { try await ensureManaged(); let _: Acknowledgement = try await call("adopt", ["accountId":accountID]); try await completeConnection("bind", message: L("账户已添加")) } }
-                    Button(account == nil ? L("登录新账户") : L("登录此账户")) { reauthID = nil; loginSheet = true }
-
-                }.disabled(busy || source == nil || operation != nil) }
+                if intent == "login" {
+                    HStack {
+                        Button(L("读取当前登录账户")) { perform { try await ensureManaged(); let result: CodexAdoptResult = try await call("adopt", ["accountId":accountID]); try await completeAdopt(message: adoptNotice(for: result)) } }
+                        Button(account == nil ? L("登录新账户") : L("登录此账户")) { error = nil; reauthID = nil; loginSheet = true }
+                    }.disabled(busy || source == nil || operation != nil)
+                    Text(L("「读取当前登录账户」会导入当前已登录的 Codex 账号；「登录新账户」会授权新账号并加入列表。")).font(AppFont.secondary).foregroundStyle(.secondary)
+                }
                 if let info { Text(L("{0} · 认证存储 {1} · {2} 个相关进程" , info.version ?? L("CLI 版本未知"), info.storageLabel, info.processes.count)).font(AppFont.secondary).foregroundStyle(.secondary) }
                 if let info, info.cliAvailable == false {
                     Text(info.cliError ?? L("Codex CLI 暂不可用")).foregroundStyle(Palette.warn).textSelection(.enabled)
                     if let binary = info.resolvedBinary { Text(L("检查的程序：") + binary).font(AppFont.secondary).textSelection(.enabled) }
                     Button(L("机器与 CLI 设置")) { model.openSettings(.init(provider: "codex", section: "machines")) }
                     Text(L("进程检测与 CLI 可调用性分别检查；已有登录档案仍可关联。")).font(AppFont.secondary).foregroundStyle(.secondary)
+                }
+            }
+            if let operation {
+                Section(L("等待授权")) {
+                    if let code = operation.userCode { HStack { Text(L("设备码：") + code).font(AppFont.section).textSelection(.enabled); Button(L("复制设备码")) { copy(code) } } }
+                    if let url = operation.authUrl { HStack { Button(L("打开登录页面")) { perform { let _: Acknowledgement = try await call("openUrl", ["url":url]) } }; Button(L("复制登录链接")) { copy(url) } } }
+                    else { HStack(spacing: 8) { ProgressView().controlSize(.small); Text(L("正在准备登录…")) } }
+                    Button(L("取消登录")) { perform { let _: Acknowledgement = try await loginCall("login.cancel", ["operationId":operation.operationId]) } }
+                    Text(L("请在浏览器完成授权。登录最多等待 10 分钟。")).foregroundStyle(.secondary)
                 }
             }
             ForEach(visibleProfiles) { profile in
@@ -109,21 +145,12 @@ struct CodexAccountsView: View {
                         if intent == "login" && !model.settings.accounts.contains(where: { $0.profileRefs.contains((source?.codexHomeId ?? "") + ":" + profile.id) }) {
                             Button(L("添加此账户")) { perform { let _: Acknowledgement = try await call("profiles.bind", ["profileId":profile.id, "accountId":accountID]); try await completeConnection("bind", message: L("账户已添加")) } }
                         }
-                        if intent == "login" { Button(L("重新登录")) { reauthID = profile.id; loginSheet = true } }
+                        if intent == "login" { Button(L("重新登录")) { error = nil; reauthID = profile.id; loginSheet = true } }
                         if profile.current != true {
                             if intent == "switch" || targetAccountID != nil { Button(L("切换账户")) { perform { await prepareSwitch(profile) } } }
                             if intent == "login" { Button(L("移除"), role: .destructive) { removeProfile = profile } }
                         }
                     }.disabled(busy || operation != nil || source == nil)
-                }
-            }
-            if let operation {
-                Section(L("等待授权")) {
-                    if let code = operation.userCode { HStack { Text(L("设备码：") + code).font(AppFont.section).textSelection(.enabled); Button(L("复制设备码")) { copy(code) } } }
-                    if let url = operation.authUrl { HStack { Button(L("打开登录页面")) { perform { let _: Acknowledgement = try await call("openUrl", ["url":url]) } }; Button(L("复制登录链接")) { copy(url) } } }
-                    else { Text(L("正在准备登录…")) }
-                    Button(L("取消登录")) { perform { let _: Acknowledgement = try await loginCall("login.cancel", ["operationId":operation.operationId]) } }
-                    Text(L("请在浏览器完成授权。登录最多等待 10 分钟。")).foregroundStyle(.secondary)
                 }
             }
         }.formStyle(.grouped).aieyesAccent()
@@ -139,7 +166,7 @@ struct CodexAccountsView: View {
             }
         }
         .task(id: sourceID) {
-            info = nil; prepared = nil; switchSheet = false; switchedProfileID = nil; pendingConnection = nil
+            info = nil; prepared = nil; switchSheet = false; switchedProfileID = nil; pendingConnection = nil; pendingAdoptNotice = nil
             if source != nil { perform {
                 try await refresh()
                 if intent == "switch", targetAccountID != nil,
@@ -271,6 +298,7 @@ struct CodexAccountsView: View {
             let current = info?.profiles.first { $0.id == profileID }?.current == true
             let updated = await model.refreshCodexAccountStatuses(sourceID: sourceID, using: engine)
             if current {
+                Task { await model.reload() }
                 notice = L("账户已切换，请按需重新打开 Codex 或 ChatGPT 并恢复会话")
                 if !updated { error = L("账户已切换，设备状态刷新失败，请重试读取。") }
                 else if let switchWarning { error = switchWarning }

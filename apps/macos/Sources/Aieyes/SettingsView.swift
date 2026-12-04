@@ -87,7 +87,7 @@ struct SettingsView: View {
             RetainedPageHost(selection: model.settingsTab == "general" ? "general." + model.generalPage : model.settingsTab, active: parentActive || CommandLine.arguments.contains("--render")) { _ in
                 switch model.settingsTab {
                 case "prices": prices
-                case "integrations", "accounts", "codexAuth": AgentsSettingsView(model: model)
+                case "integrations", "accounts", "codexAuth", "agyAuth": AgentsSettingsView(model: model)
                 case "wakeups": WakeupsView(model: model)
                 case "sources": AgentsSettingsView(model: model)
                 case "servers": servers
@@ -345,7 +345,7 @@ struct SettingsView: View {
                             ForEach(MenuQuotaRing.options, id: \.self) { Text(MenuQuotaRing.optionTitle($0)).tag($0) }
                         }
                     }
-                    Text(L("圆环取首个账户：上半圈 5h，下半圈 7d。")).font(AppFont.secondary).foregroundStyle(.secondary)
+                    Text(L("圆环取首个账户：上半圈 5h，下半圈 7d。可在「面板 → 账户顺序」调整首个账户。")).font(AppFont.secondary).foregroundStyle(.secondary)
                 }
             }
             }
@@ -362,7 +362,7 @@ struct SettingsView: View {
             if model.generalPage == "channels" { ChatChannelSettingsView(service: model.channels) }
             if model.generalPage == "desktop" {
             Section(L("桌面宠物")) {
-                HStack { Toggle(L("显示桌宠"), isOn: $petEnabled); HelpNote(title: L("桌面显示"), text: L("桌宠展示本机和 SSH 会话。单击打开面板，拖动移动。")) }
+                HStack { Toggle(L("显示桌宠"), isOn: $petEnabled); HelpNote(title: L("桌面显示"), text: L("桌宠展示本机和 SSH 会话，悬浮球额度跟随各 Agent 当前登录账户。单击打开面板，拖动移动。")) }
                 Toggle(L("全屏时隐藏"), isOn: $hidePetInFullscreen)
                 PetScaleControl()
                 PetTimingControl()
@@ -607,7 +607,7 @@ struct SourceEditor: View {
                         }
                     }
                 }
-                if source.codexHomeId != nil { Text(L("更换目录会解除旧账户连接，保留原文件和凭据。之后请读取新目录的登录。")).font(AppFont.secondary).foregroundStyle(.secondary) }
+                if source.managedHomeId != nil { Text(L("更换目录会解除旧账户连接，保留原文件和凭据。之后请读取新目录的登录。")).font(AppFont.secondary).foregroundStyle(.secondary) }
                 DisclosureGroup(source.hostId == nil ? L("高级连接选项 · CLI / 代理") : L("高级连接选项 · CLI")) {
                 if source.provider == "antigravity" { LabeledContent(L("agy 程序")) { TextField(L("agy 程序"), text: Binding(get: { source.agyBinary ?? "agy" }, set: { source.agyBinary = $0 })).labelsHidden() } }
                 if source.provider == "codex" { LabeledContent(L("Codex 程序")) { TextField(L("Codex 程序"), text: $source.codexBinary).labelsHidden() } }

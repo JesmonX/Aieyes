@@ -31,7 +31,7 @@ extension Settings {
         case "history", "sessions": ready = enabled.contains { $0.isDirectorySource && supports($0.provider, capability) }
         case "quota": ready = accounts.contains { same($0.provider) && $0.archived != true && $0.quotaEnabled } || enabled.contains { !$0.quotaCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         case "api": ready = (provider == "codex" && !(codexApis ?? []).isEmpty) || (nativeConnections ?? []).contains { same($0.provider) && $0.kind == "api" }
-        default: ready = enabled.contains { CoreContract.wakeupProviders.contains($0.provider) && (!$0.accountId.isEmpty || $0.codexHomeId != nil) }
+        default: ready = enabled.contains { CoreContract.wakeupProviders.contains($0.provider) && (!$0.accountId.isEmpty || $0.managedHomeId != nil) }
         }
         return ready ? .ready : .setup
     }

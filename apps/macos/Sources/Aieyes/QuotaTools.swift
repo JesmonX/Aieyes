@@ -615,7 +615,7 @@ private struct QuotaEstimateContent: View {
             })).disabled(busy)
         }
         confirmation
-        if sources.contains(where: { $0.codexHomeId != nil }) {
+        if sources.contains(where: { $0.managedHomeId != nil }) {
             Text(L("共享目录仅统计本次采样时段。切换账户前请结束采样，切换后重新开始。")).font(AppFont.secondary).foregroundStyle(.secondary)
         }
         Text(credits ? L("开始后请新建会话。有可确认的 credits 消耗且价格完整时显示估值；充值或订阅额度恢复后请重新采样。") : L("开始后请新建会话。有可确认的额度消耗且价格完整时显示估值；跨采样边界的累计用量不计入。")).font(AppFont.secondary).foregroundStyle(.secondary)

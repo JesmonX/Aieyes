@@ -106,7 +106,9 @@ fn codex_coverage_scope(settings: &Settings, key: &str) -> Vec<(String, bool, bo
     let mut scope: Vec<_> = settings
         .sources
         .iter()
-        .filter(|s| s.provider == "codex" && account.uses_source(s))
+        .filter(|s| {
+            matches!(s.provider.as_str(), "codex" | "antigravity") && account.uses_source(s)
+        })
         .map(|s| (s.id.clone(), settings.source_enabled(s), enabled(s)))
         .collect();
     scope.sort();
@@ -377,7 +379,7 @@ impl Store {
             .accounts
             .iter()
             .chain(&next.accounts)
-            .filter(|a| a.provider == "codex")
+            .filter(|a| matches!(a.provider.as_str(), "codex" | "antigravity"))
             .map(crate::accounts::key)
             .collect();
         for key in keys {
@@ -417,6 +419,17 @@ impl Store {
         }) {
             let key = crate::accounts::key(a);
             if account.is_some_and(|v| v != key) {
+                continue;
+            }
+            if crate::providers::antigravity(&a.provider)
+                && settings
+                    .sources
+                    .iter()
+                    .any(|s| a.uses_source(s) && s.agy_home_id.is_some())
+            {
+                // Shared multi-account Antigravity homes have no historical per-request account
+                // timeline; replaying either the managed home or only the remaining single-account
+                // sources would risk cross-account contamination or partial-source undercounting.
                 continue;
             }
             let mut ids: Vec<_> = settings
@@ -871,7 +884,7 @@ impl Store {
                             settings
                                 .sources
                                 .iter()
-                                .any(|s| &s.id == *id && s.codex_home_id.is_some())
+                                .any(|s| &s.id == *id && s.managed_home_id().is_some())
                         })
                         .cloned()
                         .collect(),
@@ -1134,11 +1147,23 @@ impl Store {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn codex_coverage_missing(
     settings: &Settings,
     ids: &[String],
     key: &str,
     statuses: &Value,
+    at: i64,
+) -> bool {
+    coverage_missing(settings, ids, key, statuses, &BTreeMap::new(), at)
+}
+
+fn coverage_missing(
+    settings: &Settings,
+    ids: &[String],
+    key: &str,
+    statuses: &Value,
+    resolved: &BTreeMap<String, String>,
     at: i64,
 ) -> bool {
     let Some(account) = settings
@@ -1148,8 +1173,16 @@ pub(crate) fn codex_coverage_missing(
     else {
         return true;
     };
+    let normalized_home = |s: &Source| {
+        if s.provider == "antigravity" {
+            crate::agy_auth::files::home_path(&s.path)
+        } else {
+            crate::codex_auth::home_path(&s.path)
+        }
+    };
     settings.sources.iter().any(|other| {
-        if other.provider != "codex"
+        if !matches!(other.provider.as_str(), "codex" | "antigravity")
+            || other.provider != account.provider
             || !account.uses_source(other)
             || !settings.source_enabled(other)
             || ids.contains(&other.id)
@@ -1163,11 +1196,15 @@ pub(crate) fn codex_coverage_missing(
                 .iter()
                 .find(|s| &s.id == id)
                 .is_some_and(|s| {
-                    s.host_id == other.host_id
-                        && crate::codex_auth::home_path(&s.path)
-                            == crate::codex_auth::home_path(&other.path)
+                    s.host_id == other.host_id && normalized_home(s) == normalized_home(other)
                 })
         }) {
+            return false;
+        }
+        if resolved
+            .get(&other.id)
+            .is_some_and(|active_key| active_key != key)
+        {
             return false;
         }
         !statuses.as_array().is_some_and(|rows| {
@@ -1187,7 +1224,7 @@ pub(crate) fn codex_coverage_missing(
 impl Engine {
     /// Pair the final observation captured under the remote/local credential lease.
     /// Do not perform a second credential query after publishing the new login.
-    pub(crate) fn finish_automatic_codex_switch(
+    pub(crate) fn finish_automatic_switch(
         &mut self,
         source: &Source,
         result: &Value,
@@ -1197,7 +1234,7 @@ impl Engine {
         }
         let settings = self.store.settings()?;
         let Some(account) = settings.accounts.iter().find(|a| {
-            a.provider == "codex"
+            a.provider == source.provider
                 && result["previousIdentity"].as_str() == a.identity_key.as_deref()
         }) else {
             return Ok(());
@@ -1216,6 +1253,17 @@ impl Engine {
         query.account_id = account.id.clone();
         query.name = account.name.clone();
         let mut q = crate::quota::normalize(&query, &result["previousQuota"], "live")?;
+        if source.provider == "antigravity" {
+            if let Ok(identity) = serde_json::from_value::<AccountIdentity>(
+                result["previousQuota"]["identity"].clone(),
+            ) {
+                q.plan = identity.subscription.clone().or(q.plan.take());
+                q.identity = Some(identity);
+            }
+            q.metadata_error = result["previousQuota"]["metadataError"]
+                .as_str()
+                .map(str::to_owned);
+        }
         q.updated_at = result["previousQuotaAt"]
             .as_i64()
             .context("旧账户额度时刻缺失")?;
@@ -1329,6 +1377,36 @@ impl Engine {
                 })
                 .context("当前登录未连接启用的订阅账户")?;
             Ok(crate::accounts::key(account))
+        } else if source.provider == "antigravity" && source.agy_home_id.is_some() {
+            let info = crate::agy_auth::backend(source, settings, "profiles.list", &json!({}))?;
+            let identity = info["currentIdentity"].as_str().unwrap_or("");
+            let _ = crate::accounts::record_agy_active_identity(
+                &self.store,
+                &source.id,
+                (!identity.is_empty()).then_some(identity),
+                now(),
+            );
+            ensure!(!identity.is_empty(), "当前 Antigravity 登录身份无法确认");
+            let profile = info["profiles"]
+                .as_array()
+                .and_then(|v| {
+                    v.iter()
+                        .find(|p| p["current"] == true && p["identity"]["key"] == identity)
+                })
+                .and_then(|p| p["id"].as_str())
+                .context("请在账户页读取当前 Antigravity 登录")?;
+            let reference = format!("{}:{profile}", source.agy_home_id.as_deref().unwrap());
+            let account = settings
+                .accounts
+                .iter()
+                .find(|a| {
+                    a.provider == source.provider
+                        && a.has_profile(&reference)
+                        && !a.archived
+                        && a.quota_enabled
+                })
+                .context("当前登录未连接启用的 Antigravity 账户")?;
+            Ok(crate::accounts::key(account))
         } else {
             let account = settings
                 .accounts
@@ -1354,6 +1432,27 @@ impl Engine {
                     account.identity_key.as_deref() == Some(identity),
                     "目录当前登录与配置账户不一致，请读取当前登录并重新关联"
                 );
+            } else if source.provider == "antigravity"
+                && source.host_id.is_none()
+                && let Some(expected) = account.identity_key.as_deref()
+            {
+                let root = crate::store::expand(&crate::agy_auth::files::home_path(&source.path));
+                if let Ok(canon) = dunce::canonicalize(&root) {
+                    let rev = crate::accounts::status_revision(&self.store, source).ok();
+                    match crate::agy_auth::local::active_identity_cached(&canon, rev.as_ref()) {
+                        crate::agy_auth::local::ActiveIdentityState::Matched(current) => {
+                            ensure!(
+                                current == expected,
+                                "目录当前登录与配置账户不一致，请读取当前登录并重新关联"
+                            );
+                        }
+                        crate::agy_auth::local::ActiveIdentityState::NonConsumer => {
+                            anyhow::bail!("当前 Antigravity 登录身份无法确认");
+                        }
+                        crate::agy_auth::local::ActiveIdentityState::SignedOut
+                        | crate::agy_auth::local::ActiveIdentityState::Unresolved => {}
+                    }
+                }
             }
             Ok(crate::accounts::key(account))
         }
@@ -1395,6 +1494,7 @@ impl Engine {
         };
         let settings = self.store.settings()?;
         let mut groups = BTreeMap::<String, Vec<String>>::new();
+        let mut resolved = BTreeMap::<String, String>::new();
         let replay = self.store.rebuild_automatic_history(None, false)?;
         let mut changed = replay["changed"] == true;
         for s in settings.sources.iter().filter(|s| enabled(s)) {
@@ -1419,6 +1519,7 @@ impl Engine {
                         self.store
                             .invalidate_automatic_sources(std::slice::from_ref(&s.id))?;
                     }
+                    resolved.insert(s.id.clone(), key.clone());
                     groups.entry(key).or_default().push(s.id.clone());
                 }
                 Err(_) => {
@@ -1438,7 +1539,7 @@ impl Engine {
         for (key, mut ids) in groups {
             ids.sort();
             let statuses = self.account_call("accounts.status.get", json!({}))?;
-            let missing = codex_coverage_missing(&settings, &ids, &key, &statuses, now());
+            let missing = coverage_missing(&settings, &ids, &key, &statuses, &resolved, now());
             if missing {
                 let prior = self.store.automatic_status(&ids[0])?;
                 self.store.invalidate_automatic_sources(&ids)?;
@@ -3219,5 +3320,162 @@ mod tests {
                 .iter()
                 .all(|e| e.status == "completed")
         );
+    }
+
+    #[test]
+    fn managed_agy_parity_covers_manual_sampling_history_replay_scope_and_switch_boundary() {
+        let (root, mut e, mut q) = agy_fixture();
+        let agy_dir = root.path().join("agy-managed");
+        std::fs::create_dir_all(&agy_dir).unwrap();
+        let mut settings = e.store.settings().unwrap();
+        let agy_identity = "google:agy-sub-a";
+        settings.sources[0].path = agy_dir.to_string_lossy().into();
+        settings.sources[0].agy_home_id = Some("agyhome1".into());
+        settings.sources[0].account_id.clear();
+        settings.accounts[0].identity_key = Some(agy_identity.into());
+        settings.accounts[0].quota_profile_id = Some("agyhome1:prof1".into());
+        settings.accounts[0].connections = vec![AccountConnection {
+            source_id: "s".into(),
+            profile_id: Some("agyhome1:prof1".into()),
+        }];
+        // Add a second legacy single-account Antigravity source to verify replay skips the
+        // account rather than replaying a partial subset without the managed home.
+        let mut legacy = settings.sources[0].clone();
+        legacy.id = "legacy".into();
+        legacy.name = "Agy-remote".into();
+        legacy.path = "/remote/agy".into();
+        legacy.agy_home_id = None;
+        legacy.account_id = "a".into();
+        settings.sources.push(legacy);
+        e.store.save_auth_settings(&settings).unwrap();
+
+        // 1. source_config hashes agy_home_id profiles.
+        let cfg_before =
+            crate::estimates::source_config(&settings, &["s".into()], "antigravity:a").unwrap();
+        let mut alt = settings.clone();
+        alt.accounts[0].connections.push(AccountConnection {
+            source_id: "s".into(),
+            profile_id: Some("agyhome1:prof2".into()),
+        });
+        let cfg_after =
+            crate::estimates::source_config(&alt, &["s".into()], "antigravity:a").unwrap();
+        assert_ne!(cfg_before, cfg_after);
+
+        // 2. Historical replay skips Antigravity accounts with any managed agy_home_id source.
+        e.store.quota(&q).unwrap();
+        agy_event(&e, &q, "agy-shared-ev-1");
+        agy_step(&mut q);
+        e.store.quota(&q).unwrap();
+        let replay = e
+            .store
+            .rebuild_automatic_history(Some("antigravity:a"), false)
+            .unwrap();
+        assert_eq!(replay["changed"], false);
+        assert!(replay["reports"].as_array().unwrap().is_empty());
+
+        // 3. Manual sampling on a managed agy_home_id source marks shared_source_ids,
+        // matches account_id="" events, and pauses when switching accounts.
+        q.updated_at = now();
+        let started = e
+            .store
+            .begin_estimate(&q, "gemini:300", vec!["s".into()], None)
+            .unwrap();
+        assert_eq!(started.shared_source_ids, vec!["s".to_string()]);
+        agy_event(&e, &q, "agy-shared-ev-2");
+        agy_step(&mut q);
+        e.store.quota(&q).unwrap();
+        let active = e.store.estimate_for(&started.id, false).unwrap();
+        assert_eq!(active.cost, 10.0);
+        assert_eq!(active.quota().unwrap().five_hour_value, Some(1000.0));
+        e.store.pause_shared_source_estimates("s").unwrap();
+        assert_eq!(e.store.estimate_for(&started.id, false).unwrap().status, "pending");
+        e.store.finish_estimate_for(&started.id, false).unwrap();
+
+        // 4. finish_automatic_switch pairs Antigravity's previousQuota boundary (with plan from identity).
+        let mut only_managed = settings.clone();
+        only_managed.sources.retain(|s| s.id == "s");
+        e.store.save_auth_settings(&only_managed).unwrap();
+        let baseline_at = q.updated_at + 60;
+        let reset_at = baseline_at + 300 * 60;
+        let mut agy_q = QuotaSnapshot {
+            source_id: "s".into(),
+            account_id: "a".into(),
+            provider: "antigravity".into(),
+            name: "Antigravity".into(),
+            plan: Some("Google AI Pro".into()),
+            updated_at: baseline_at,
+            origin: "live".into(),
+            windows: vec![QuotaWindow {
+                id: "Gemini Models:5h".into(),
+                group_id: "Gemini Models".into(),
+                group_name: "Gemini Models".into(),
+                name: "Gemini Models · 5h".into(),
+                used_percent: 20.0,
+                window_minutes: Some(crate::contracts::FIVE_HOUR_MINUTES),
+                resets_at: Some(reset_at),
+            }],
+            ..Default::default()
+        };
+        let fp = e
+            .store
+            .automatic_fingerprint(&only_managed, &["s".into()], "antigravity:a")
+            .unwrap();
+        e.store.advance_automatic(&agy_q, &["s".into()], &fp).unwrap();
+        agy_model_event(
+            &e,
+            "agy-shared-ev-3",
+            "gemini-3.8-flash-n",
+            baseline_at + 5,
+            baseline_at + 15,
+        );
+        let boundary_at = baseline_at + 30;
+        agy_q.updated_at = boundary_at;
+        let switch_result = json!({
+            "previousIdentity": agy_identity,
+            "previousQuotaAt": boundary_at,
+            "previousQuota": {
+                "status": "SUCCESS",
+                "command": {
+                    "name": "usage",
+                    "data": {
+                        "groups": [{
+                            "name": "Gemini Models",
+                            "buckets": [{
+                                "id": "5h",
+                                "name": "5h",
+                                "window": "5h",
+                                "remaining_fraction": 0.70,
+                                "reset_time": chrono::DateTime::from_timestamp(reset_at, 0).unwrap().to_rfc3339()
+                            }]
+                        }]
+                    }
+                },
+                "identity": {
+                    "key": agy_identity,
+                    "email": "alice@example.test",
+                    "subscription": "Google AI Pro",
+                    "checkedAt": boundary_at
+                }
+            }
+        });
+        e.finish_automatic_switch(&only_managed.sources[0], &switch_result)
+            .unwrap();
+        let auto_records: Vec<_> = e
+            .store
+            .estimates()
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.sampling_mode == "automatic")
+            .collect();
+        assert_eq!(auto_records.len(), 1);
+        assert_eq!(auto_records[0].cost, 10.0);
+        assert!((auto_records[0].quota().unwrap().five_hour_value.unwrap() - 100.0).abs() < 1e-6);
+
+        // 5. reconcile_automatic_scopes invalidates Antigravity baselines when scope changes.
+        let mut paused = only_managed.clone();
+        paused.sources[0].enabled = false;
+        e.store.save_settings(&paused).unwrap();
+        let after_pause: Baseline = e.store.auto_get(&baseline_key("antigravity:a")).unwrap();
+        assert_eq!(after_pause.version, 0);
     }
 }

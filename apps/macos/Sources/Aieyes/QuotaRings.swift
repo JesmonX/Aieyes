@@ -25,6 +25,7 @@ struct QuotaRingSection: View {
                 tile(entry).id(entry.id)
                 if open == entry.id, let quota = entry.item?.quota {
                     QuotaRingDetail(model: model, quota: quota, group: entry.item?.group, compact: compact) { withMotion(.expand) { open = nil } }
+                        .modifier(AccountCardActions(model: model, account: entry.account, opensMainWindow: compact, quotaTypes: entry.item?.quotaTypes ?? []))
                         .layoutValue(key: QuotaFullWidth.self, value: true).id(entry.id + ".detail")
                         .transition(.opacity)
                 }
@@ -45,7 +46,7 @@ struct QuotaRingSection: View {
             } else {
                 QuotaRingAwaitingTile(model: model, account: entry.account, style: style, compact: compact)
             }
-        }.modifier(AccountCardActions(model: model, account: entry.account, opensMainWindow: compact))
+        }.modifier(AccountCardActions(model: model, account: entry.account, opensMainWindow: compact, quotaTypes: entry.item?.quotaTypes ?? []))
             .modifier(AccountFocusHighlight(store: model.accountFocus, account: compact ? "" : entry.account.key, radius: style == .tile ? Palette.radiusCard : 12))
     }
 }
@@ -79,7 +80,12 @@ private struct QuotaRingDetail: View {
             }.buttonStyle(.plain)
             if group != nil || quota.plan.map({ Format.subscription($0).count > 10 }) == true {
                 FlowLayout(spacing: 6) {
-                    if let group { Text(group).font(AppFont.secondary.weight(.medium)).foregroundStyle(.secondary) }
+                    if let group {
+                        HStack(spacing: 5) {
+                            AntigravityGroupIcon(group: group, size: 13)
+                            Text(group).font(AppFont.secondary.weight(.medium)).foregroundStyle(.secondary)
+                        }
+                    }
                     if let plan = quota.plan, Format.subscription(plan).count > 10 { SubscriptionBadge(plan: plan) }
                 }
             }
@@ -169,7 +175,7 @@ private struct QuotaRingDetail: View {
             if let wallet = quota.extraUsage {
                 Label(wallet.amount(wallet.balance) + " · " + wallet.monthlyLimitLabel, systemImage: "creditcard").font(AppFont.secondary.weight(.medium))
             }
-            if quota.provider == "codex" {
+            if quota.provider == "codex", quota.presentationHiddenTypes?.contains("credits") != true {
                 Divider().opacity(0.5)
                 Button { model.showEstimate?(quota, true, nil) } label: {
                     HStack(spacing: 8) {
@@ -299,8 +305,11 @@ struct QuotaDialTile: View {
                     }.frame(width: size, height: size).opacity(item.quota.isStale ? 0.6 : 1)
                     HStack(spacing: 4) {
                         ProviderMark(provider: item.quota.provider, size: 14)
-                        Text(compactQuotaGroup(item.title)).lineLimit(1).truncationMode(.tail)
+                        Text(item.displayAccountName).lineLimit(1).truncationMode(.tail)
                     }.font(.system(size: DesignTokens.fontCaption)).frame(maxWidth: .infinity)
+                    if let group = item.group {
+                        AntigravityGroupBadge(group: group, compact: false)
+                    }
                     if isQoderCredits(item.quota), !item.quota.visibleMeters.isEmpty {
                         let meters = item.quota.visibleMeters
                         Text(meters.map { qoderCreditLabel($0) + (meters.count > 2 ? " " + compactCreditRatio($0) : "") }.joined(separator: " · "))
@@ -393,9 +402,13 @@ struct QuotaRingTile: View {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 5) {
                         ProviderMark(provider: item.quota.provider, size: 14)
-                        Text(compactQuotaGroup(item.title)).font(.system(size: DesignTokens.fontCaption + 1, weight: DesignTokens.weightMedium)).lineLimit(1).truncationMode(.tail)
+                        Text(item.displayAccountName).font(.system(size: DesignTokens.fontCaption + 1, weight: DesignTokens.weightMedium)).lineLimit(1).truncationMode(.tail)
                         Spacer(minLength: 4)
-                        if item.group == nil, item.meter == nil, let plan = item.quota.plan, !Format.subscription(plan).isEmpty { Text(Format.subscription(plan)).font(.system(size: DesignTokens.fontSecondary, weight: DesignTokens.weightMedium)).foregroundStyle(.secondary).lineLimit(1).fixedSize() }
+                        if let group = item.group {
+                            AntigravityGroupBadge(group: group, compact: compact)
+                        } else if item.meter == nil, let plan = item.quota.plan, !Format.subscription(plan).isEmpty {
+                            Text(Format.subscription(plan)).font(.system(size: DesignTokens.fontSecondary, weight: DesignTokens.weightMedium)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                        }
                     }
                     HStack(alignment: .center, spacing: 10) {
                         ZStack {
@@ -616,7 +629,116 @@ struct QuotaRingLegend: View {
     }
     var body: some View {
         HStack(spacing: 3) { half(top: true); Text("5h"); Spacer().frame(width: 4); half(top: false); Text("7d") }
-            .font(.system(size: DesignTokens.fontCaption)).foregroundStyle(.secondary).accessibilityHidden(true)
+            .font(.system(size: DesignTokens.fontCaption)).foregroundStyle(.secondary)
+            .help(L("上半圈 5h，下半圈 7d；悬停表盘查看剩余百分比，点击展开详情"))
+            .accessibilityLabel(L("上半圈 5h，下半圈 7d"))
+    }
+}
+
+/// Four-point Gemini star rendered as a crisp vector shape with the Gemini brand gradient.
+struct GeminiMark: View {
+    var size: CGFloat = 12
+    @Environment(\.colorSchemeContrast) private var contrast
+    private struct SparkleShape: Shape {
+        func path(in rect: CGRect) -> Path {
+            let s = min(rect.width, rect.height)
+            let ox = rect.midX - s / 2, oy = rect.midY - s / 2
+            func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: ox + x / 16 * s, y: oy + y / 16 * s) }
+            var path = Path()
+            path.move(to: p(8, 1))
+            path.addCurve(to: p(15, 8), control1: p(8, 5.2), control2: p(10.8, 8))
+            path.addCurve(to: p(8, 15), control1: p(10.8, 8), control2: p(8, 10.8))
+            path.addCurve(to: p(1, 8), control1: p(8, 10.8), control2: p(5.2, 8))
+            path.addCurve(to: p(8, 1), control1: p(5.2, 8), control2: p(8, 5.2))
+            path.closeSubpath()
+            return path
+        }
+    }
+    var body: some View {
+        Group {
+            if contrast == .increased {
+                SparkleShape().fill(Color.primary)
+            } else {
+                SparkleShape().fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.259, green: 0.522, blue: 0.957),
+                            Color(red: 0.580, green: 0.431, blue: 0.875),
+                            Color(red: 0.851, green: 0.396, blue: 0.439),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Visual icon mark placed beside Antigravity model group names in full cards and details.
+struct AntigravityGroupIcon: View {
+    let group: String
+    var size: CGFloat = 12
+    var body: some View {
+        switch agyGroupKind(group) {
+        case .gemini, .gemini4Argon:
+            GeminiMark(size: size)
+        case .claudeGpt:
+            HStack(spacing: 2) {
+                ProviderMark(provider: "claude", size: size).accessibilityHidden(true)
+                ProviderMark(provider: "codex", size: size).accessibilityHidden(true)
+            }
+        case nil:
+            EmptyView()
+        }
+    }
+}
+
+/// Compact pill identifying an Antigravity model family on dial and small-tile views while the title shows the account name.
+struct AntigravityGroupBadge: View {
+    let group: String
+    var compact: Bool = false
+    var body: some View {
+        let kind = agyGroupKind(group)
+        HStack(spacing: 3) {
+            switch kind {
+            case .claudeGpt:
+                ProviderMark(provider: "claude", size: 11).accessibilityHidden(true)
+                ProviderMark(provider: "codex", size: 11).accessibilityHidden(true)
+            case .gemini:
+                GeminiMark(size: 11)
+                if !compact {
+                    Text("Gemini")
+                        .font(.system(size: DesignTokens.fontCaption - 1, weight: DesignTokens.weightMedium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            case .gemini4Argon:
+                GeminiMark(size: 11)
+                Text("Argon")
+                    .font(.system(size: DesignTokens.fontCaption - 1, weight: DesignTokens.weightMedium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+            case nil:
+                Text(compactQuotaGroup(group))
+                    .font(.system(size: DesignTokens.fontCaption - 1, weight: DesignTokens.weightMedium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
+        .padding(.horizontal, kind == .gemini && compact ? 4 : 5)
+        .padding(.vertical, 1.5)
+        .background(Color.primary.opacity(0.06), in: Capsule())
+        .overlay(Capsule().strokeBorder(Palette.cardBorder.opacity(0.65), lineWidth: 0.5))
+        .fixedSize(horizontal: kind != nil, vertical: true)
+        .help(group)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(group)
     }
 }
 

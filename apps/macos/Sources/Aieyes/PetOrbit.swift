@@ -167,7 +167,7 @@ enum PetOrbitLayout {
         guard let model else { return }
         let next = Self.project(
             sessions: model.live.sessions,
-            quotas: model.menuDashboard.quotas,
+            quotas: model.menuDashboard.quotas.compactMap(model.settings.visibleQuota),
             now: now
         )
         if agents != next { agents = next }
@@ -297,7 +297,7 @@ enum PetOrbitLayout {
             meter.orbitCreditAmount.map { L(meter.label) + " " + $0 }
         }.joined(separator: " · ")
         return PetOrbitQuota(
-            accountName: quota.name,
+            accountName: quotaDisplayAccountName(quota),
             provider: quota.provider,
             kind: kind,
             summary: creditSummary.isEmpty ? PetOrbitLayout.formatQuotaSummary(kind, now: now) : creditSummary,

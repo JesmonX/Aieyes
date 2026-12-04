@@ -234,17 +234,22 @@ body.editor-open { overflow: hidden; }
 .dialog-head button svg { width: 15px; height: 15px; }
 .dialog-foot { border-top: 1px solid var(--border); }
 #editor-fields { padding: 8px 23px 20px; overflow: auto; }
-#codex-switch { inset: 16px; width: min(580px, calc(100vw - 32px)); max-height: calc(100vh - 88px); overflow: hidden; }
-#codex-switch[open] { display: flex; flex-direction: column; }
-#codex-switch::backdrop { background: rgb(18 26 44 / 28%); backdrop-filter: blur(4px); }
+#codex-switch, #agy-switch { inset: 16px; width: min(580px, calc(100vw - 32px)); max-height: calc(100vh - 88px); overflow: hidden; }
+#codex-switch[open], #agy-switch[open] { display: flex; flex-direction: column; }
+#codex-switch::backdrop, #agy-switch::backdrop { background: rgb(18 26 44 / 28%); backdrop-filter: blur(4px); }
 .codex-switch-body { padding: 0 23px 12px; min-height: 0; overflow: auto; }
 .codex-switch-body p { overflow-wrap: anywhere; }
-.codex-switch-body .warning { color: var(--warn); }
+.codex-switch-body .warning, .agy-oauth-card .warning, #agy-login .warning { color: var(--warn); }
 .codex-switch-processes { max-height: 210px; overflow: auto; padding-left: 22px; }
 .codex-switch-processes li { margin-bottom: 10px; overflow-wrap: anywhere; }
 .codex-switch-processes small { display: block; }
-#codex-switch .dialog-foot { display: flex; gap: 8px; flex-wrap: wrap; }
-#codex-switch [data-auth=commit] { margin-left: auto; }
+#codex-switch .dialog-foot, #agy-switch .dialog-foot { display: flex; gap: 8px; flex-wrap: wrap; }
+#codex-switch [data-auth=commit], #agy-switch [data-agy-auth=commit] { margin-left: auto; }
+.auth-step { display: grid; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--account-sub-divider, var(--border)); }
+.auth-step-title { margin: 0; font-size: var(--font-secondary); }
+.auth-code-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.auth-code-row input { flex: 1 1 200px; min-width: 0; }
+.dialog-foot-hint { margin-right: auto; font-size: var(--font-caption); }
 /* --- Popover multiselect ------------------------------------------------ */
 .multi-panel {
   position: fixed; inset: auto; z-index: 100; margin: 0; padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow: hidden;
@@ -846,7 +851,7 @@ body[data-platform=windows] .shell { height: calc(100vh - var(--titlebar-h)); mi
 body[data-platform=windows] aside { --weight-strong:700; top: 0; height: calc(100vh - var(--titlebar-h)); border-bottom-left-radius: var(--window-radius); }
 body[data-platform=windows] #editor-backdrop { top: var(--titlebar-h); }
 /* WebKitGTK re-blurs the whole window behind a modal on every frame; Linux keeps a plain scrim (L-12). */
-html[data-platform=linux] #editor-backdrop,html[data-platform=linux] :is(dialog,#codex-switch,#quota-dialog)::backdrop { -webkit-backdrop-filter: none; backdrop-filter: none; }
+html[data-platform=linux] #editor-backdrop,html[data-platform=linux] :is(dialog,#codex-switch,#agy-switch,#quota-dialog)::backdrop { -webkit-backdrop-filter: none; backdrop-filter: none; }
 body[data-platform=windows] dialog { top: var(--titlebar-h); max-height: calc(100vh - 88px); }
 body[data-platform=windows] #editor-form { max-height: calc(100vh - 90px); }
 body[data-platform=windows] #quota-dialog { max-height:calc(100vh - var(--titlebar-h) - 24px); border-radius:var(--radius-overlay); }
@@ -891,8 +896,8 @@ body[data-platform=windows] #message { top:calc(var(--titlebar-h) + 64px); }
 .quota-card:is([data-provider="qoder"],[data-provider="qoder-cn"]) .quota-meters:has(> .quota-meter:nth-child(2)) { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
 .quota-card:is([data-provider="qoder"],[data-provider="qoder-cn"]) .quota-meter > .between { flex-direction:column; align-items:flex-start; gap:2px; }
 .quota-card:is([data-provider="qoder"],[data-provider="qoder-cn"]) .quota-meter strong { white-space:normal; overflow-wrap:anywhere; line-height:1.5; }
-#account-context { position:fixed; z-index:10000; display:grid; gap:4px; min-width:174px; padding:8px; background:var(--surface-strong); color:var(--ink); border:1px solid var(--border); border-radius:var(--radius-overlay); box-shadow:var(--shadow-lift); }
-#account-context button { text-align:start; }
+#account-context { position:fixed; z-index:10000; display:grid; gap:4px; min-width:174px; max-width:calc(100vw - 8px); max-height:calc(100vh - 8px); overflow:auto; padding:8px; background:var(--surface-strong); color:var(--ink); border:1px solid var(--border); border-radius:var(--radius-overlay); box-shadow:var(--shadow-lift); }
+#account-context button { text-align:start; white-space:normal; }
 }
 
 @layer components {

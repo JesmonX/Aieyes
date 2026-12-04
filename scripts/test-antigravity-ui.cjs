@@ -17,7 +17,8 @@ function fixture(){
     if(command!=='engine_call')return {};
     const f=agyFixture,{method,params}=args;f.calls.push({method,params});
     if(method==='hello')return {version:'test'};if(method==='settings.get')return settings;
-    if(method==='dashboard')return {generatedAt:at,summary:empty,quotas:[q,codex],quotaOrder:['antigravity:legacy-shared','codex:c'],quotaEstimates:f.records,automaticEstimateSummaries:f.summaries??[],creditEstimates:[{...record('',1),id:'credit',accountKey:'codex:c',valuePer1000:200}],modelOptions:[],models:[],dayModels:[],trendDays:[],heatmap:[],sources:[],pricingGaps:[]};
+    if(method==='settings.patch'){Object.assign(settings,params.settings);return settings;}
+    if(method==='dashboard'||method==='dashboard.status')return {generatedAt:at,summary:empty,quotas:[q,codex],quotaOrder:['antigravity:legacy-shared','codex:c'],quotaEstimates:f.records,automaticEstimateSummaries:f.summaries??[],creditEstimates:[{...record('',1),id:'credit',accountKey:'codex:c',valuePer1000:200}],modelOptions:[],models:[],dayModels:[],trendDays:[],heatmap:[],sources:[],pricingGaps:[]};
     if(method==='quotaEstimates.start'){const group=q.windows.find(w=>w.id===params.windowId).groupId;f.records.unshift({...record(group,15),id:'active',status:'active'});return f.records[0];}
     if(method==='quotaEstimates.stop'){f.records.find(r=>r.id===params.id).status='completed';return {};}
     return [];
@@ -81,6 +82,30 @@ function fixture(){
     await page.screenshot({path:path.join(out,`${surface}-${width}-${theme}.png`),fullPage:true});
   }
   if (!panel) {
+    const group = name => card.locator('.agy-group').filter({hasText:name});
+    await group('Gemini Models').click({button:'right'});
+    await page.locator('#account-context').getByRole('menuitem',{name:'不再显示',exact:true}).click();
+    await group('Gemini Models').waitFor({state:'detached'});
+    assert(await group('Claude and GPT Models').isVisible());
+    assert(await group('Gemini 4 Argon').isVisible());
+    assert(await page.evaluate(()=>state.settings.accounts.find(a=>a.provider==='antigravity').quotaEnabled));
+    assert.equal(await page.evaluate(()=>state.dashboard.quotas.find(q=>q.provider==='antigravity').windows.length),7);
+    await page.evaluate(()=>loadDashboard());
+    assert.equal(await group('Gemini Models').count(),0);
+    await page.evaluate(()=>openSettings({provider:'antigravity',section:'quota-display'}));
+    const gemini = page.getByRole('switch',{name:'Gemini Models',exact:true});
+    const claude = page.getByRole('switch',{name:'Claude and GPT Models',exact:true});
+    assert.equal(await gemini.isChecked(),false);
+    assert.equal(await claude.isChecked(),true);
+    await claude.uncheck();
+    await page.waitForFunction(()=>state.settings.hiddenQuotaTypes.length===2);
+    await gemini.check();
+    await page.waitForFunction(()=>state.settings.hiddenQuotaTypes.length===1);
+    await claude.check();
+    await page.waitForFunction(()=>!state.settings.hiddenQuotaTypes.length);
+    await page.evaluate(()=>navigatePage('agent'));
+    await group('Gemini Models').waitFor();
+
     await page.evaluate(()=>{
       const invoke=window.__TAURI__.core.invoke;
       agyFixture.authWarning=null;agyFixture.identityConfirmed=false;agyFixture.current=null;
@@ -109,8 +134,17 @@ function fixture(){
     await page.waitForFunction(()=>!document.querySelector('#agy-login'));
     assert(await page.locator('#editor').evaluate(el=>el.open));
     assert.equal(await page.locator('#editor-form [name=prompt]').inputValue(),'keep draft');
+  } else {
+    await page.locator('[data-quota-style="tile"]').click();
+    const agyTiles = page.locator('button[data-quota-account="antigravity:legacy-shared"]');
+    const claude = page.locator('button[data-quota-account="antigravity:legacy-shared"][data-quota-type="window:claude-gpt"]');
+    await claude.click({button:'right'});
+    await page.locator('#account-context').getByRole('menuitem',{name:'不再显示',exact:true}).click();
+    await claude.waitFor({state:'detached'});
+    assert.equal(await agyTiles.count(),3);
+    assert(await page.evaluate(()=>state.settings.accounts.find(a=>a.provider==='antigravity').quotaEnabled));
   }
   assert.deepEqual(errors,[]);await page.close();
- }console.log('Antigravity UI: provider preference migration, independent group values, sampling selection/refresh, unsupported groups, credits and large amounts at 360–1120px passed');}
+ }console.log('Antigravity UI: quota type settings and context actions, provider migration, group values, sampling refresh, credits and layout passed');}
  finally{await browser.close();await new Promise(r=>server.close(r));}
 })().catch(e=>{console.error(e);process.exitCode=1;});

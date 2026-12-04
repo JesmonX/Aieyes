@@ -158,8 +158,8 @@ impl Store {
                 ensure!(
                     s.sources.iter().any(|v| v.id == d.source.id
                         && (v.account_id == d.source.account_id
-                            || (v.codex_home_id.is_some()
-                                && v.codex_home_id == d.source.codex_home_id
+                            || (v.managed_home_id().is_some()
+                                && v.managed_home_id() == d.source.managed_home_id()
                                 && d.task.codex_profile_id.is_some()))
                         && crate::providers::canonical(&v.provider)
                             == crate::providers::canonical(&d.source.provider)
@@ -268,15 +268,15 @@ pub(crate) fn source_for_draft(s: &Settings, id: &str, profile: Option<&str>) ->
         source.machine_binding == MachineBinding::Bound,
         "目录尚未绑定机器，请先重新关联"
     );
-    if let Some(home) = &source.codex_home_id {
+    if let Some(home) = source.managed_home_id().map(str::to_owned) {
         ensure!(
-            source.provider == "codex"
+            matches!(source.provider.as_str(), "codex" | "antigravity")
                 && s.sources
                     .iter()
-                    .filter(|s| s.codex_home_id.as_ref() == Some(home))
+                    .filter(|s| s.managed_home_id() == Some(home.as_str()))
                     .count()
                     == 1,
-            "Codex home 关联不唯一，请先修复目录关联"
+            "托管 home 关联不唯一，请先修复目录关联"
         );
         let reference = profile.context("请选择此共享来源的唤醒账户")?;
         let (bound_home, profile_id) = reference.split_once(':').context("账户档案引用无效")?;

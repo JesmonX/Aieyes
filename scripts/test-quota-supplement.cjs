@@ -31,7 +31,17 @@ function fixture(){
  await page.goto(`http://127.0.0.1:${server.address().port}/${surface}`);await page.evaluate(()=>AieyesApp.ready);
  await page.evaluate(style=>{AieyesQuotaRings.setStyle(document.querySelector('#panel')?'panel':'detail',style);render();},style);
  const tiles=page.locator('button[data-quota-account="antigravity:legacy-shared"]');await tiles.first().waitFor();
- for(const name of ['Geminis','C&Gs','Argon']) {const label=page.locator('.tile-name > span:last-child,.tile-head-name').filter({hasText:new RegExp('^'+name.replace('&','&')+'$')});assert.equal(await label.count(),1);assert(await label.evaluate(e=>e.scrollWidth<=e.clientWidth+1),`${surface} ${width} ${style} clipped ${name}`);}
+ assert.equal(await tiles.count(),4);
+ assert.equal(await page.locator('.quota-ring-legend').count(),1);
+ const tileNames=await tiles.locator('.tile-name > span:last-child,.tile-head-name').allTextContents();
+ assert.deepEqual(tileNames,Array(4).fill('a.very.long.account.name.for.layout.verification@example.test'),`${surface} ${width} ${style}: AGY tiles should show account email/name`);
+ assert.equal(await tiles.locator('[data-agy-group="gemini"] .gemini-mark').count(),1);
+ assert.equal(await tiles.locator('[data-agy-group="claude-gpt"] [data-provider="claude"]').count(),1);
+ assert.equal(await tiles.locator('[data-agy-group="claude-gpt"] [data-provider="codex"]').count(),1);
+ assert.equal(await tiles.locator('[data-agy-group="gemini-4-argon"] .gemini-mark').count(),1);
+ assert.equal(await tiles.locator('[data-agy-group="other"]').count(),1);
+ assert(await page.locator('.quota-rings').evaluate(e=>e.scrollWidth<=e.clientWidth+1),`${surface} ${width} ${style}: AGY ring grid overflow`);
+ for(const badge of await tiles.locator('.agy-group-badge').all())assert(await badge.evaluate(e=>e.getBoundingClientRect().right<=e.closest('.quota-tile').getBoundingClientRect().right+1),`${surface} ${width} ${style}: group badge overflow`);
  await tiles.first().click();const detail=page.locator('[data-ring-detail]');await detail.waitFor();assert.match(await detail.innerText(),/a.very.long.account.name.for.layout.verification@example.test/);assert.equal(await detail.locator('[data-estimate]').count(),1);assert.equal(await detail.locator('.supplement-identity').count(),1);assert.equal(await detail.locator('.supplement-period').count(),2);assert.equal(await detail.locator('.detail-ring svg').count(),0);assert.equal(await detail.locator('.quota-fact,.estimate-entry').count(),0);
  const estimateRow=detail.locator('.supplement-facts .estimate-row');assert(!/容量倍率/.test(await estimateRow.innerText()),`${surface} ${width} ${style}: estimate row must not name the capacity ratio`);assert.equal(await estimateRow.evaluate(e=>getComputedStyle(e.querySelector('strong')).textAlign),'right',`${surface} ${width} ${style}: estimate values must align right`);
  assert(await detail.evaluate(e=>e.scrollWidth<=e.clientWidth+1),`${surface} ${width} ${style}: detail overflow`);

@@ -181,6 +181,13 @@ impl Engine {
                 "目标目录不是原受管理 Codex home；原账户和历史关联已保留，请选择原目录所在机器"
             );
         }
+        if let Some(home) = &source.agy_home_id {
+            let info = crate::agy_auth::backend(&source, &base, "home.identity", &json!({}))?;
+            ensure!(
+                info["homeId"].as_str() == Some(home),
+                "目标目录不是原受管理 Antigravity home；原账户和历史关联已保留，请选择原目录所在机器"
+            );
+        }
         let _tasks = crate::accounts::lock_tasks(&self.store)?;
         let tx = self.store.write_transaction()?;
         let mut next = self.store.settings()?;
@@ -266,12 +273,14 @@ impl Engine {
                 "请在对应机器下添加目录"
             );
             ensure!(
-                old.codex_home_id == source.codex_home_id && old.account_id == source.account_id,
+                old.codex_home_id == source.codex_home_id
+                    && old.agy_home_id == source.agy_home_id
+                    && old.account_id == source.account_id,
                 "账户关联请通过账户设置修改"
             );
         } else {
             ensure!(
-                source.codex_home_id.is_none(),
+                source.managed_home_id().is_none(),
                 "请在账户中读取新目录的登录信息"
             );
             if source.auto_valuation.is_none() {
@@ -301,9 +310,9 @@ impl Engine {
                 tasks.join("、")
             );
         }
-        let detach = remove || (moved && old.is_some_and(|s| s.codex_home_id.is_some()));
+        let detach = remove || (moved && old.is_some_and(|s| s.managed_home_id().is_some()));
         if detach {
-            let home = old.and_then(|s| s.codex_home_id.as_ref());
+            let home = old.and_then(|s| s.managed_home_id());
             for account in &mut next.accounts {
                 account.connections.retain(|c| c.source_id != source.id);
                 if account.quota_source_id.as_ref() == Some(&source.id) {
@@ -325,6 +334,7 @@ impl Engine {
             if !remove {
                 source.id = format!("agent-{}", crate::codex_auth::files::new_id());
                 source.codex_home_id = None;
+                source.agy_home_id = None;
                 source.account_id.clear();
             }
         }
@@ -619,7 +629,14 @@ impl Engine {
                 .iter_mut()
                 .find(|s| s.id == id && s.provider == provider && s.enabled)
                 .context("请选择已启用的机器连接")?;
-            ensure!(source.codex_home_id.is_none(), "请通过 Codex 登录连接账户");
+            ensure!(
+                source.codex_home_id.is_none(),
+                "请通过 Codex 登录连接账户"
+            );
+            ensure!(
+                source.agy_home_id.is_none(),
+                "请通过 Antigravity 多账户管理连接账户"
+            );
             ensure!(
                 source.account_id.is_empty() || source.account_id == account_id,
                 "此目录已连接其他账户；请在高级设置添加独立目录，或选择已有账户"
