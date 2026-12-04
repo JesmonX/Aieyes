@@ -171,7 +171,11 @@ fn read_file_candidates(root: &Path) -> Result<Vec<Value>> {
         let bytes = fs::read(&path).context("无法读取 Antigravity 凭据文件")?;
         values.push(files::decode_keyring_blob(&bytes)?);
     }
-    if values.len() > 1 && values[1..].iter().any(|v| !files::same_owner(&values[0], v)) {
+    if values.len() > 1
+        && values[1..]
+            .iter()
+            .any(|v| !files::same_owner(&values[0], v))
+    {
         anyhow::bail!("发现多个不同的 CLI 登录身份，请在 agy 中确认当前账户");
     }
     Ok(values)
@@ -299,9 +303,8 @@ fn write_macos_keychain(credential: &Value) -> Result<()> {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b':' | b'+' | b'/' | b'=')),
         "钥匙串编码格式无效"
     );
-    let line = format!(
-        "add-generic-password -U -s {KEYRING_SERVICE} -a {KEYRING_ACCOUNT} -w {encoded}\n"
-    );
+    let line =
+        format!("add-generic-password -U -s {KEYRING_SERVICE} -a {KEYRING_ACCOUNT} -w {encoded}\n");
     let mut cmd = Command::new("/usr/bin/security");
     cmd.arg("-i");
     crate::process::run(cmd, line.into_bytes(), Duration::from_secs(10))
@@ -470,7 +473,10 @@ fn write_windows_credential(credential: &Value) -> Result<()> {
         user_name: user.as_mut_ptr(),
     };
     let ok = unsafe { CredWriteW(&cred, 0) };
-    ensure!(ok != 0, "无法写入 Windows 凭据管理器中的 Antigravity 登录凭据");
+    ensure!(
+        ok != 0,
+        "无法写入 Windows 凭据管理器中的 Antigravity 登录凭据"
+    );
     Ok(())
 }
 

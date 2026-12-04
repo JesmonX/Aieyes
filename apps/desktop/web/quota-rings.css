@@ -82,10 +82,10 @@ button.quota-tile:is(:hover,:focus-visible) .ring-swap-time { display:none; }
 .agy-group-badge {
   --provider-mark-size:11px; --agy-icon-size:11px;
   display:inline-flex; align-items:center; gap:3px; flex:0 0 auto; max-width:100%; min-width:0;
-  padding:1px 5px; border-radius:999px;
+  padding:1px 5px; border-radius:var(--radius-pill);
   background:color-mix(in srgb,var(--ink) 6%,transparent);
   border:1px solid color-mix(in srgb,var(--ink) 12%,transparent);
-  color:var(--muted); font-size:calc(var(--font-caption) - 1px); line-height:1.35; font-weight:var(--weight-medium);
+  color:var(--muted); font-size:var(--font-caption); line-height:1.35; font-weight:var(--weight-medium);
 }
 .agy-group-badge.agy-group-text-only { flex:0 1 auto; max-width:48%; }
 .quota-tile[data-style=dial] .agy-group-badge.agy-group-text-only { max-width:100%; }

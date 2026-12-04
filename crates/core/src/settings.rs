@@ -629,10 +629,7 @@ impl Engine {
                 .iter_mut()
                 .find(|s| s.id == id && s.provider == provider && s.enabled)
                 .context("请选择已启用的机器连接")?;
-            ensure!(
-                source.codex_home_id.is_none(),
-                "请通过 Codex 登录连接账户"
-            );
+            ensure!(source.codex_home_id.is_none(), "请通过 Codex 登录连接账户");
             ensure!(
                 source.agy_home_id.is_none(),
                 "请通过 Antigravity 多账户管理连接账户"

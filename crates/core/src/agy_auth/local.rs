@@ -100,9 +100,11 @@ pub fn inspect_cli(loc: &Location) -> Value {
         Err(error) => {
             let msg = error.to_string();
             let lower = msg.to_ascii_lowercase();
-            let io_kind = error
-                .chain()
-                .find_map(|cause| cause.downcast_ref::<std::io::Error>().map(std::io::Error::kind));
+            let io_kind = error.chain().find_map(|cause| {
+                cause
+                    .downcast_ref::<std::io::Error>()
+                    .map(std::io::Error::kind)
+            });
             let (code, human) = if io_kind == Some(std::io::ErrorKind::NotFound)
                 || lower.contains("no such file")
                 || lower.contains("not found")
@@ -112,7 +114,9 @@ pub fn inspect_cli(loc: &Location) -> Value {
                 || lower.contains("permission denied")
             {
                 ("permission", "agy CLI 缺少执行权限")
-            } else if lower.contains("timeout") || lower.contains("timed out") || msg.contains("超时")
+            } else if lower.contains("timeout")
+                || lower.contains("timed out")
+                || msg.contains("超时")
             {
                 ("timeout", "检查 agy CLI 超时")
             } else {
@@ -128,7 +132,12 @@ pub fn inspect_cli(loc: &Location) -> Value {
     }
 }
 
-pub fn request_json(loc: &Location, credential: &Value, url: &str, body: Option<&Value>) -> Result<Value> {
+pub fn request_json(
+    loc: &Location,
+    credential: &Value,
+    url: &str,
+    body: Option<&Value>,
+) -> Result<Value> {
     ensure!(
         matches!(url, USERINFO_URL | LICENSE_URL | ASSIST_URL | QUOTA_URL),
         "Antigravity 查询地址不支持"
@@ -167,8 +176,8 @@ pub fn request_json(loc: &Location, credential: &Value, url: &str, body: Option<
         .bytes()
         .map_err(|_| anyhow::anyhow!("Antigravity 响应读取失败"))?;
     ensure!(bytes.len() <= files::LIMIT, "Antigravity 响应格式不支持");
-    let value: Value =
-        serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("Antigravity 响应格式不支持"))?;
+    let value: Value = serde_json::from_slice(&bytes)
+        .map_err(|_| anyhow::anyhow!("Antigravity 响应格式不支持"))?;
     ensure!(value.is_object(), "Antigravity 响应格式不支持");
     Ok(value)
 }
@@ -179,9 +188,8 @@ fn request_json_via_curl(
     url: &str,
     body: Option<&Value>,
 ) -> Result<Value> {
-    let mut config = format!(
-        "header = \"Authorization: Bearer {token}\"\nuser-agent = \"{USER_AGENT}\"\n"
-    );
+    let mut config =
+        format!("header = \"Authorization: Bearer {token}\"\nuser-agent = \"{USER_AGENT}\"\n");
     if let Some(payload) = body {
         config.push_str("header = \"Content-Type: application/json\"\n");
         let encoded = serde_json::to_string(&serde_json::to_string(payload)?)?;
@@ -219,8 +227,8 @@ fn request_json_via_curl(
     let bytes = process::run(cmd, config.into_bytes(), Duration::from_secs(12))
         .map_err(|_| anyhow::anyhow!("Antigravity 服务查询失败，请检查登录与网络"))?;
     ensure!(bytes.len() <= files::LIMIT, "Antigravity 响应格式不支持");
-    let value: Value =
-        serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("Antigravity 响应格式不支持"))?;
+    let value: Value = serde_json::from_slice(&bytes)
+        .map_err(|_| anyhow::anyhow!("Antigravity 响应格式不支持"))?;
     ensure!(value.is_object(), "Antigravity 响应格式不支持");
     Ok(value)
 }
@@ -233,10 +241,7 @@ pub fn parse_subscription(value: &Value) -> Option<String> {
     }
     if let Some(label) = first.get("tierDisplayName").and_then(Value::as_str) {
         let trimmed = label.trim();
-        if !trimmed.is_empty()
-            && trimmed.len() <= 120
-            && !trimmed.chars().any(char::is_control)
-        {
+        if !trimmed.is_empty() && trimmed.len() <= 120 && !trimmed.chars().any(char::is_control) {
             return Some(trimmed.into());
         }
     }
@@ -353,7 +358,11 @@ pub fn active_identity_cached(root: &Path, revision: Option<&Value>) -> ActiveId
     state
 }
 
-fn match_active_identity(root: &Path, active: Option<&Value>, profiles: &[Profile]) -> Option<String> {
+fn match_active_identity(
+    root: &Path,
+    active: Option<&Value>,
+    profiles: &[Profile],
+) -> Option<String> {
     let active = active?;
     if let Some(jwt) = files::jwt_identity(active) {
         return Some(jwt.key);
@@ -394,7 +403,11 @@ fn snapshot_state(root: &Path) -> Value {
     json!({"active": active, "profiles": profiles})
 }
 
-fn run_isolated_cli_usage(loc: &Location, query_home: &Path, cred: &Value) -> Result<Option<Value>> {
+fn run_isolated_cli_usage(
+    loc: &Location,
+    query_home: &Path,
+    cred: &Value,
+) -> Result<Option<Value>> {
     let binary = loc.resolved_binary();
     let workdir = tempfile::tempdir().context("无法创建临时工作目录")?;
     let shell = if loc.shell.is_empty() {
@@ -490,9 +503,7 @@ fn project_quota_groups(raw: &Value) -> Result<Vec<Value>> {
             .unwrap_or("");
         let mut buckets = Vec::with_capacity(buckets_raw.len());
         for bucket in buckets_raw {
-            let b = bucket
-                .as_object()
-                .context("Antigravity 模型组格式不支持")?;
+            let b = bucket.as_object().context("Antigravity 模型组格式不支持")?;
             buckets.push(json!({
                 "id": b.get("bucketId").or_else(|| b.get("bucket_id")).or_else(|| b.get("id")),
                 "name": b.get("displayName").or_else(|| b.get("display_name")).or_else(|| b.get("name")),
@@ -772,8 +783,8 @@ pub fn call(
         }
         "adopt" => {
             let _lock = files::lock(&root)?;
-            let active = store::read_active(&root)?
-                .context("未找到当前 Antigravity 登录凭据，请先登录")?;
+            let active =
+                store::read_active(&root)?.context("未找到当前 Antigravity 登录凭据，请先登录")?;
             files::ensure_consumer_auth(&active)?;
             let ident = resolve_identity(loc, &active, true)?;
             let existing = files::profiles(&root)?
@@ -843,9 +854,7 @@ pub fn call(
         }
         "switch.commit" => {
             let _lock = files::lock_wait(&root)?;
-            let op = params["operationId"]
-                .as_str()
-                .context("缺少切换操作标识")?;
+            let op = params["operationId"].as_str().context("缺少切换操作标识")?;
             let op_file = operation_path(&root, op)?;
             let mut record = files::read(&op_file)?;
             if record["status"] == "succeeded" {

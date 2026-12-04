@@ -255,10 +255,13 @@ pub fn run(root: &Path, manual: Option<&str>) -> Result<()> {
                                             &root,
                                             crate::agy_auth::files::WAKE_LOCK_WAIT,
                                         )?;
-                                        crate::agy_auth::files::read_profile_credential(&root, profile)?
+                                        crate::agy_auth::files::read_profile_credential(
+                                            &root, profile,
+                                        )?
                                     };
-                                    let wake_home =
-                                        crate::agy_auth::files::runtime_path(&root, profile, "wake")?;
+                                    let wake_home = crate::agy_auth::files::runtime_path(
+                                        &root, profile, "wake",
+                                    )?;
                                     crate::agy_auth::store::seed_isolated_home(&wake_home, &cred)?;
                                     stage = "model-request";
                                     let mut cmd = command(&m, &m.args, &cwd);

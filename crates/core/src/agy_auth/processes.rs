@@ -93,7 +93,10 @@ fn env_value<'a>(env: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
 fn env_truthy(env: &[u8], key: &[u8]) -> bool {
     env_value(env, key).is_some_and(|v| {
         matches!(
-            std::str::from_utf8(v).unwrap_or("").to_ascii_lowercase().as_str(),
+            std::str::from_utf8(v)
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .as_str(),
             "1" | "true" | "yes"
         )
     })
@@ -112,7 +115,11 @@ fn macos_launch(bytes: &[u8]) -> Option<(Vec<String>, &[u8])> {
     let mut args = Vec::new();
     for _ in 0..argc {
         let end = cursor + bytes.get(cursor..)?.iter().position(|b| *b == 0)?;
-        args.push(std::str::from_utf8(bytes.get(cursor..end)?).ok()?.to_owned());
+        args.push(
+            std::str::from_utf8(bytes.get(cursor..end)?)
+                .ok()?
+                .to_owned(),
+        );
         cursor = end + 1;
     }
     let env = bytes.get(cursor..)?;
@@ -203,7 +210,10 @@ fn process_cwd(pid: u32) -> Option<String> {
     }
 }
 
-fn classify_executable(executable: &str, args: &[String]) -> Option<(ProcessKind, String, Option<String>)> {
+fn classify_executable(
+    executable: &str,
+    args: &[String],
+) -> Option<(ProcessKind, String, Option<String>)> {
     let path = Path::new(executable);
     let base = path
         .file_name()
@@ -219,7 +229,11 @@ fn classify_executable(executable: &str, args: &[String]) -> Option<(ProcessKind
             .skip(1)
             .any(|a| matches!(a.as_str(), "remote-control" | "mic-serve"));
         if is_daemon {
-            return Some((ProcessKind::RemoteControlDaemon, "agy remote-control".into(), None));
+            return Some((
+                ProcessKind::RemoteControlDaemon,
+                "agy remote-control".into(),
+                None,
+            ));
         }
         return Some((ProcessKind::Cli, "Antigravity CLI (agy)".into(), None));
     }
@@ -491,10 +505,7 @@ pub fn close_for_switch(root: &Path, approved: &[Running], binary: &str) -> Resu
     }
 
     // 1. Stop `agy remote-control` daemon cleanly if present.
-    if current
-        .iter()
-        .any(|p| p.kind.as_deref() == Some("daemon"))
-    {
+    if current.iter().any(|p| p.kind.as_deref() == Some("daemon")) {
         let bin = if binary.trim().is_empty() {
             "agy"
         } else {
@@ -583,10 +594,7 @@ pub fn close_for_switch(root: &Path, approved: &[Running], binary: &str) -> Resu
 
 /// Enrich running CLI process list with active sessions observed by `SessionMonitor`
 /// (adds `cascadeId`, `activeTurn`, and `resumeCommand` when matched by exact PID).
-pub fn enrich_with_sessions(
-    processes: &mut [Running],
-    sessions: &[crate::sessions::LiveSession],
-) {
+pub fn enrich_with_sessions(processes: &mut [Running], sessions: &[crate::sessions::LiveSession]) {
     for proc_info in processes.iter_mut() {
         if proc_info.kind.as_deref() != Some("cli") {
             continue;
@@ -644,8 +652,11 @@ mod tests {
             Some(ProcessKind::RemoteControlDaemon)
         );
         assert_eq!(
-            classify_executable("/Applications/Antigravity.app/Contents/MacOS/Antigravity", &[])
-                .map(|v| v.0),
+            classify_executable(
+                "/Applications/Antigravity.app/Contents/MacOS/Antigravity",
+                &[]
+            )
+            .map(|v| v.0),
             Some(ProcessKind::DesktopApp)
         );
         assert_eq!(

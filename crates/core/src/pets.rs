@@ -506,7 +506,8 @@ fn source_quota_account(
                 }
             }
         }
-        if let Ok(Some((identity, stamp))) = crate::accounts::observed_agy_identity(store, &source.id)
+        if let Ok(Some((identity, stamp))) =
+            crate::accounts::observed_agy_identity(store, &source.id)
             && observed.clone().all(|row| row.checked_at <= stamp)
         {
             return (!identity.is_empty())

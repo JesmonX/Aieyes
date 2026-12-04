@@ -1747,7 +1747,8 @@ impl Store {
             .quotas
             .iter()
             .filter_map(|q| {
-                crate::quota_ring::visible_ring_quota(&settings, q).map(std::borrow::Cow::into_owned)
+                crate::quota_ring::visible_ring_quota(&settings, q)
+                    .map(std::borrow::Cow::into_owned)
             })
             .collect())
     }

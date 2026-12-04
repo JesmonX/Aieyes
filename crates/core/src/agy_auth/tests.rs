@@ -53,7 +53,12 @@ fn write_mock_agy(dir: &std::path::Path, script_body: &str) -> PathBuf {
 #[test]
 fn end_to_end_enable_adopt_isolated_login_quota_switch_and_remove() {
     let (_tmp, base, agy_root) = temp_agy_home();
-    let cred_a = make_cred("sub-a", "alice@example.test", "ya29.alice-v1", "1//refresh-a");
+    let cred_a = make_cred(
+        "sub-a",
+        "alice@example.test",
+        "ya29.alice-v1",
+        "1//refresh-a",
+    );
     let cred_b = make_cred("sub-b", "bob@example.test", "ya29.bob-v1", "1//refresh-b");
     let cred_b_json = serde_json::to_string(&cred_b).unwrap();
 
@@ -150,11 +155,20 @@ sys.exit(0)
         .call("agyAuth.adopt", json!({"sourceId": "agy-src"}))
         .unwrap();
     let adopted_str = serde_json::to_string(&adopted).unwrap();
-    assert!(!adopted_str.contains("ya29.alice-v1"), "access token must never leak in RPC");
-    assert!(!adopted_str.contains("1//refresh-a"), "refresh token must never leak in RPC");
+    assert!(
+        !adopted_str.contains("ya29.alice-v1"),
+        "access token must never leak in RPC"
+    );
+    assert!(
+        !adopted_str.contains("1//refresh-a"),
+        "refresh token must never leak in RPC"
+    );
     let profile_a_id = adopted["profile"]["id"].as_str().unwrap().to_string();
     let account_a_id = adopted["accountId"].as_str().unwrap().to_string();
-    assert_eq!(adopted["profile"]["identity"]["email"], "alice@example.test");
+    assert_eq!(
+        adopted["profile"]["identity"]["email"],
+        "alice@example.test"
+    );
 
     // 3. Isolated login for Account B — MUST NOT disturb active Account A!
     let login = engine
@@ -195,8 +209,7 @@ sys.exit(0)
     assert!(files::same_owner(&active_after_login, &cred_a));
 
     // Verify zero secret leakage in SQLite settings.
-    let saved_settings_json =
-        serde_json::to_string(&engine.store.settings().unwrap()).unwrap();
+    let saved_settings_json = serde_json::to_string(&engine.store.settings().unwrap()).unwrap();
     assert!(!saved_settings_json.contains("ya29."));
     assert!(!saved_settings_json.contains("1//refresh-"));
 
@@ -208,7 +221,10 @@ sys.exit(0)
         )
         .unwrap();
     assert_eq!(quota_b["command"]["name"], "usage");
-    assert_eq!(quota_b["command"]["data"]["groups"][0]["name"], "Gemini Models");
+    assert_eq!(
+        quota_b["command"]["data"]["groups"][0]["name"],
+        "Gemini Models"
+    );
     // B's vault credential should now hold the refreshed access_token!
     let stored_b = files::read_profile_credential(&agy_root, &profile_b_id).unwrap();
     assert_eq!(stored_b["token"]["access_token"], "ya29.bob-refreshed");
@@ -236,7 +252,12 @@ sys.exit(0)
     assert_eq!(targets[0]["profileId"], format!("{home_id}:{profile_b_id}"));
 
     // 6. Simulate Account A refreshing its active token before switch -> verify pre-switch writeback!
-    let cred_a_fresh = make_cred("sub-a", "alice@example.test", "ya29.alice-fresh", "1//refresh-a");
+    let cred_a_fresh = make_cred(
+        "sub-a",
+        "alice@example.test",
+        "ya29.alice-fresh",
+        "1//refresh-a",
+    );
     store::write_active(&agy_root, &cred_a_fresh).unwrap();
     let epoch_before = files::query_epoch(&agy_root).ok();
 
@@ -320,7 +341,13 @@ fn external_unknown_login_is_auto_backed_up_before_switch_and_non_consumer_rejec
     store::write_active(&agy_root, &cred_c).unwrap();
 
     // Switch back to A -> C MUST be automatically backed up into the vault before overwriting!
-    let prep = local::call(&loc, "switch.prepare", &json!({"profileId": profile_a}), &[]).unwrap();
+    let prep = local::call(
+        &loc,
+        "switch.prepare",
+        &json!({"profileId": profile_a}),
+        &[],
+    )
+    .unwrap();
     let commit = local::call(
         &loc,
         "switch.commit",
@@ -337,7 +364,10 @@ fn external_unknown_login_is_auto_backed_up_before_switch_and_non_consumer_rejec
         .filter_map(|p| p["identity"]["email"].as_str())
         .collect();
     assert!(emails.contains(&"alice@example.test"));
-    assert!(emails.contains(&"carol@example.test"), "external account C must be auto-backed up: {emails:?}");
+    assert!(
+        emails.contains(&"carol@example.test"),
+        "external account C must be auto-backed up: {emails:?}"
+    );
 
     // Non-consumer auth_method written externally must be rejected cleanly on adopt.
     files::atomic(
@@ -372,8 +402,22 @@ fn enable_preserves_existing_saved_profiles_for_known_accounts() {
     let cred_b = make_cred("sub-b", "bob@example.test", "ya29.b", "1//b");
     let id_a = files::jwt_identity(&cred_a).unwrap();
     let id_b = files::jwt_identity(&cred_b).unwrap();
-    let prof_a = files::save_profile(&agy_root, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", id_a.clone(), &cred_a).unwrap();
-    let prof_b = files::save_profile(&agy_root, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "", id_b.clone(), &cred_b).unwrap();
+    let prof_a = files::save_profile(
+        &agy_root,
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "",
+        id_a.clone(),
+        &cred_a,
+    )
+    .unwrap();
+    let prof_b = files::save_profile(
+        &agy_root,
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "",
+        id_b.clone(),
+        &cred_b,
+    )
+    .unwrap();
     store::write_active(&agy_root, &cred_b).unwrap();
 
     let mut engine = crate::Engine::open(&base.join("aieyes-data")).unwrap();
@@ -413,7 +457,10 @@ fn enable_preserves_existing_saved_profiles_for_known_accounts() {
         .call("agyAuth.enable", json!({"sourceId": "local-agy"}))
         .unwrap();
     let saved = engine.store.settings().unwrap();
-    assert_eq!(saved.sources[0].agy_home_id.as_deref(), Some(home_id.as_str()));
+    assert_eq!(
+        saved.sources[0].agy_home_id.as_deref(),
+        Some(home_id.as_str())
+    );
     assert!(saved.sources[0].account_id.is_empty());
     assert!(saved.accounts[0].uses_source(&saved.sources[0]));
     assert!(saved.accounts[1].uses_source(&saved.sources[0]));

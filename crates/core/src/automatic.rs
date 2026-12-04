@@ -3388,7 +3388,10 @@ mod tests {
         assert_eq!(active.cost, 10.0);
         assert_eq!(active.quota().unwrap().five_hour_value, Some(1000.0));
         e.store.pause_shared_source_estimates("s").unwrap();
-        assert_eq!(e.store.estimate_for(&started.id, false).unwrap().status, "pending");
+        assert_eq!(
+            e.store.estimate_for(&started.id, false).unwrap().status,
+            "pending"
+        );
         e.store.finish_estimate_for(&started.id, false).unwrap();
 
         // 4. finish_automatic_switch pairs Antigravity's previousQuota boundary (with plan from identity).
@@ -3420,7 +3423,9 @@ mod tests {
             .store
             .automatic_fingerprint(&only_managed, &["s".into()], "antigravity:a")
             .unwrap();
-        e.store.advance_automatic(&agy_q, &["s".into()], &fp).unwrap();
+        e.store
+            .advance_automatic(&agy_q, &["s".into()], &fp)
+            .unwrap();
         agy_model_event(
             &e,
             "agy-shared-ev-3",

@@ -743,7 +743,10 @@ impl Engine {
                 .find(|a| key(a) == account_key)
                 .unwrap();
             if account.provider == "antigravity" {
-                if let Some(observed_current) = row.as_object_mut().and_then(|m| m.remove("_observedCurrentIdentity")) {
+                if let Some(observed_current) = row
+                    .as_object_mut()
+                    .and_then(|m| m.remove("_observedCurrentIdentity"))
+                {
                     let _ = record_agy_active_identity(
                         &self.store,
                         &source.id,

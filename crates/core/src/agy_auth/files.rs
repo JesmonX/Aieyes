@@ -125,9 +125,7 @@ pub fn jwt_identity(credential: &Value) -> Option<Identity> {
     if parts.next().is_some() {
         return None;
     }
-    let decoded = URL_SAFE_NO_PAD
-        .decode(payload.trim_end_matches('='))
-        .ok()?;
+    let decoded = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
     let claims: Value = serde_json::from_slice(&decoded).ok()?;
     let iss = claims.get("iss")?.as_str()?;
     if !matches!(iss, "accounts.google.com" | "https://accounts.google.com") {
@@ -166,9 +164,7 @@ pub fn valid_email(email: &str) -> bool {
     {
         return false;
     }
-    !email
-        .chars()
-        .any(|c| c.is_whitespace() || c.is_control())
+    !email.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 pub fn expiry_timestamp(raw: &str) -> Option<i64> {
@@ -182,20 +178,15 @@ pub fn access_token(credential: &Value) -> Result<&str> {
     if let Some(expiry) = credential["token"]["expiry"].as_str()
         && !expiry.is_empty()
     {
-        let expires = expiry_timestamp(expiry)
-            .context("Antigravity 登录有效期无法确认")?;
-        ensure!(
-            expires > now() + 60,
-            "Antigravity 访问凭据已过期"
-        );
+        let expires = expiry_timestamp(expiry).context("Antigravity 登录有效期无法确认")?;
+        ensure!(expires > now() + 60, "Antigravity 访问凭据已过期");
     }
-    let token = credential["token"]["access_token"]
-        .as_str()
-        .unwrap_or("");
+    let token = credential["token"]["access_token"].as_str().unwrap_or("");
     ensure!(
         !token.is_empty()
             && token.bytes().all(|b| {
-                b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'+' | b'/' | b'=' | b'-')
+                b.is_ascii_alphanumeric()
+                    || matches!(b, b'.' | b'_' | b'~' | b'+' | b'/' | b'=' | b'-')
             }),
         "现有登录缺少有效访问凭据"
     );

@@ -6699,10 +6699,20 @@ mod tests {
         for doc in &docs {
             candidates.extend(extract("antigravity", "local", doc).unwrap());
         }
-        assert_eq!(candidates.len(), 2, "home.json and metadata.json must not emit login rows");
+        assert_eq!(
+            candidates.len(),
+            2,
+            "home.json and metadata.json must not emit login rows"
+        );
         enrich_identities("antigravity", &docs, &mut candidates);
-        assert_eq!(candidates[0].connection.identity_key.as_deref(), Some(key_a.as_str()));
-        assert_eq!(candidates[1].connection.identity_key.as_deref(), Some(key_b.as_str()));
+        assert_eq!(
+            candidates[0].connection.identity_key.as_deref(),
+            Some(key_a.as_str())
+        );
+        assert_eq!(
+            candidates[1].connection.identity_key.as_deref(),
+            Some(key_b.as_str())
+        );
         assert_eq!(candidates[1].connection.email, "bob@example.test");
         assert_eq!(
             saved_profile_reference(&candidates[0].connection, &docs).as_deref(),

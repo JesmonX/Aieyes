@@ -167,7 +167,12 @@ fn finish_locked(s: &mut Session, phase: &str, message: &str) {
     }
 }
 
-fn finish_managed_locked(s: &mut ManagedLoginSession, status: &str, message: &str, error: Option<String>) {
+fn finish_managed_locked(
+    s: &mut ManagedLoginSession,
+    status: &str,
+    message: &str,
+    error: Option<String>,
+) {
     if s.status == "cancelled" {
         return;
     }
@@ -273,7 +278,9 @@ impl TerminalOutput {
             && let Some(url) = authorization_url(&self.text)
         {
             s.url = Some(url);
-            s.message = "打开授权网址，完成浏览器登录；若返回授权码，请粘贴到下方并点击「提交授权码」".into();
+            s.message =
+                "打开授权网址，完成浏览器登录；若返回授权码，请粘贴到下方并点击「提交授权码」"
+                    .into();
         }
     }
     fn observe_managed(&self, s: &mut ManagedLoginSession) -> Result<()> {
@@ -287,7 +294,9 @@ impl TerminalOutput {
         if let Some(url) = authorization_url(&self.text) {
             s.url = Some(url);
             s.status = "awaitingAuthorization".into();
-            s.message = "打开授权网址，完成浏览器登录；若返回授权码，请粘贴到下方并点击「提交授权码」".into();
+            s.message =
+                "打开授权网址，完成浏览器登录；若返回授权码，请粘贴到下方并点击「提交授权码」"
+                    .into();
         } else if s.status == "awaitingAuthorization"
             && s.url.is_none()
             && !s.google_oauth_selected
@@ -785,7 +794,9 @@ fn launch_managed_login(
                         };
                         break p;
                     }
-                    anyhow::bail!("登录进程已退出，未收到有效凭据；请检查 agy 安装、网络或前置命令");
+                    anyhow::bail!(
+                        "登录进程已退出，未收到有效凭据；请检查 agy 安装、网络或前置命令"
+                    );
                 }
                 if started.elapsed() > Duration::from_secs(600) {
                     let _ = child.kill();
@@ -1095,7 +1106,9 @@ impl Engine {
                     let Some(pid) = profile["id"].as_str().filter(|p| files::id(p).is_ok()) else {
                         continue;
                     };
-                    let Some(identity) = profile["identity"]["key"].as_str().filter(|k| !k.is_empty())
+                    let Some(identity) = profile["identity"]["key"]
+                        .as_str()
+                        .filter(|k| !k.is_empty())
                     else {
                         continue;
                     };
@@ -1104,8 +1117,7 @@ impl Engine {
                         continue;
                     }
                     if let Some(account) = settings.accounts.iter_mut().find(|a| {
-                        a.provider == "antigravity"
-                            && a.identity_key.as_deref() == Some(identity)
+                        a.provider == "antigravity" && a.identity_key.as_deref() == Some(identity)
                     }) {
                         account.connections.push(AccountConnection {
                             source_id: source.id.clone(),
@@ -1123,8 +1135,7 @@ impl Engine {
         }
 
         ensure!(
-            source.agy_home_id.is_some()
-                || matches!(sub, "profiles.inspect" | "profiles.list"),
+            source.agy_home_id.is_some() || matches!(sub, "profiles.inspect" | "profiles.list"),
             "请先启用此来源的 Antigravity 多账户管理"
         );
 
@@ -1141,9 +1152,7 @@ impl Engine {
                 .and_then(|rows| rows.iter().find(|p| p["id"] == profile))
                 .context("账户档案不存在")?;
             let reference = format!("{}:{profile}", source.agy_home_id.as_deref().unwrap());
-            let identity = p["identity"]["key"]
-                .as_str()
-                .context("无法确认账户身份")?;
+            let identity = p["identity"]["key"].as_str().context("无法确认账户身份")?;
             let email = p["identity"]["email"].as_str().unwrap_or("").trim();
             let requested = params["accountId"].as_str().unwrap_or("");
             let existing = settings
@@ -1263,15 +1272,14 @@ impl Engine {
         }
 
         #[cfg(unix)]
-        let live_sessions = if source.host_id.is_none()
-            && matches!(sub, "profiles.inspect" | "switch.prepare")
-        {
-            self.sessions
-                .quota_resume_sessions(&settings, &self.store)
-                .sessions
-        } else {
-            vec![]
-        };
+        let live_sessions =
+            if source.host_id.is_none() && matches!(sub, "profiles.inspect" | "switch.prepare") {
+                self.sessions
+                    .quota_resume_sessions(&settings, &self.store)
+                    .sessions
+            } else {
+                vec![]
+            };
         #[cfg(not(unix))]
         let live_sessions = vec![];
 
@@ -1334,10 +1342,8 @@ impl Engine {
             result["profile"]["id"].as_str()
         } else if sub == "switch.commit" && result["status"] == "succeeded" {
             result["profileId"].as_str().filter(|profile| {
-                let reference = format!(
-                    "{}:{profile}",
-                    source.agy_home_id.as_deref().unwrap_or("")
-                );
+                let reference =
+                    format!("{}:{profile}", source.agy_home_id.as_deref().unwrap_or(""));
                 !settings
                     .accounts
                     .iter()

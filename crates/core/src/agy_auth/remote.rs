@@ -4,7 +4,9 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 pub(crate) fn script() -> Vec<u8> {
-    include_str!("../../../../scripts/remote_agy_auth.py").as_bytes().to_vec()
+    include_str!("../../../../scripts/remote_agy_auth.py")
+        .as_bytes()
+        .to_vec()
 }
 
 pub fn call(
@@ -42,8 +44,12 @@ pub fn call(
         .rev()
         .find(|v| !v.is_empty())
         .context("远端 Antigravity 账户响应缺失")?;
-    let response: Value = serde_json::from_slice(line).context("远端 Antigravity 账户响应格式无效")?;
-    ensure!(response["version"] == 1, "远端 Antigravity 账户助手版本不兼容");
+    let response: Value =
+        serde_json::from_slice(line).context("远端 Antigravity 账户响应格式无效")?;
+    ensure!(
+        response["version"] == 1,
+        "远端 Antigravity 账户助手版本不兼容"
+    );
     if let Some(error) = response["error"].as_str() {
         anyhow::bail!("{error}");
     }
