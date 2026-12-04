@@ -211,7 +211,7 @@ private struct QuotaRingDetail: View {
                         .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.trailing)
                     Image(systemName: "chevron.right").foregroundStyle(.secondary)
                 }.font(AppFont.secondary.weight(.medium)).padding(.vertical, 2).contentShape(Rectangle())
-            }.buttonStyle(.plain).help(entries.map { $0.label + " ≈ " + Format.money($0.value) + " USD · " + ($0.historical ? L("历史采样") + " · " : "") + Format.date($0.record.checkpointAt) }.joined(separator: "\n"))
+            }.buttonStyle(.plain).help(entries.map { $0.label + " ≈ " + Format.money($0.value) + " USD · " + Format.date($0.record.checkpointAt) }.joined(separator: "\n"))
         }
     }
 }

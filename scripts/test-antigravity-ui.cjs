@@ -51,14 +51,23 @@ function fixture(){
   await page.locator('#estimate-stop').click();await page.locator('#estimate-start').waitFor();await page.locator('#quota-close').click();
   await entries.nth(2).click();assert.equal(await page.locator('#estimate-start').count(),0);assert.match(await page.locator('#quota-dialog').innerText(),/映射/);await page.locator('#quota-close').click();
   await page.locator('[data-overview-agent=""]').click();await page.waitForFunction(()=>!state.dashboardPending);const credit=page.locator('[data-quota="codex:c"]');if(!await credit.locator('.quota-disclosure').evaluate(el=>el.open))await credit.locator('.quota-title').click();assert.equal(await credit.locator('[data-credit-estimate]').innerText(),'credits 估值（1000 credits ≈ $200.00）');
+  assert.doesNotMatch(await credit.innerText(),/历史采样/);
+  assert.match(await credit.locator('[data-credit-estimate]').getAttribute('title'),/1000 credits ≈ \$200\.00 USD/);
   await page.evaluate(()=>{
-    agyFixture.summaries=[{...agyFixture.records.find(e=>e.groupId==='Gemini Models'),id:'rolling-fixture',kind:'quota',samplingMode:'rolling',status:'active',startedAt:1,sampleCount:12,fiveHourValue:25,weeklyValue:150,weeklyRatioValue:125,calculationNote:'滚动估值 · 最近 90 天 · 权重每 7 天减半'}];
+    agyFixture.summaries=[{...agyFixture.records.find(e=>e.groupId==='Gemini Models'),id:'rolling-fixture',kind:'quota',samplingMode:'rolling',status:'active',startedAt:1,sampleCount:12,fiveHourValue:25,weeklyValue:150,weeklyRatioValue:125,calculationNote:'滚动估值 · 最近 90 天 · 权重每 7 天减半 · 12 个有效额度片段'}];
     state.dashboard.automaticEstimateSummaries=agyFixture.summaries;render();
   });
   assert.equal(await entries.nth(0).innerText(),'5h ≈ $25.00 7d ≈ $125.00/$150.00');
-  assert.match(await card.innerText(),/滚动估值 · 12 个有效片段/);
+  assert.doesNotMatch(await card.innerText(),/有效片段|历史采样/);
   assert.match(await entries.nth(0).getAttribute('title'),/权重每 7 天减半/);
-  await entries.nth(0).click();assert.match(await page.locator('#quota-dialog').innerText(),/滚动估值 · 已暂停/);assert.match(await page.locator('#quota-dialog').innerText(),/滚动估值 · 最近 90 天 · 权重每 7 天减半/);await page.locator('#quota-close').click();
+  assert.doesNotMatch(await entries.nth(0).getAttribute('title'),/12 个/);
+  assert.doesNotMatch(await entries.nth(1).getAttribute('title'),/历史采样/);
+  await entries.nth(0).click();
+  const rolling=page.locator('#quota-dialog .estimate-result').filter({hasText:'滚动估值 · 已暂停'});
+  assert(await rolling.isVisible());assert.doesNotMatch(await rolling.innerText(),/12 个有效额度片段/);
+  await rolling.getByText('计算依据',{exact:true}).click();
+  assert.match(await rolling.innerText(),/12 个有效额度片段/);
+  await page.locator('#quota-close').click();
   await page.evaluate(()=>{agyFixture.summaries=[];state.dashboard.automaticEstimateSummaries=[];render();});
   for(const theme of ['light','dark'])for(const width of panel?[360,420,450]:[640,1120]){
     await page.emulateMedia({colorScheme:theme});await page.setViewportSize({width,height:850});

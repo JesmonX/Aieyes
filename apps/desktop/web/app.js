@@ -1089,8 +1089,8 @@ function creditBalance(q, record, compact = false) {
 }
 function creditRow(q, record, history = []) {
   const records = history.length ? history : record ? [record] : [],entry = AieyesUI.estimateEntries(records, true)[0];
-  const title = entry ? `1000 credits ≈ ${money(entry.value)} USD · ${estimateStatus(entry.record)} · ${date(entry.record.checkpointAt)}` : AieyesI18n.t("开始采样以估算 credits 价值");
-  return `<div class="credit-row">${creditBalance(q, record)}</div><button class="credit-estimate-entry estimate-entry" data-credit-estimate="${escapeHTML(q.provider + ':' + q.accountId)}" title="${escapeHTML(title)}">${uiIcon('trend')}<span>${escapeHTML(AieyesUI.creditEstimateLine(records))}</span>${uiIcon('right')}</button>${estimateNotice(history, true)}`;
+  const title = entry ? `1000 credits ≈ ${money(entry.value)} USD · ${date(entry.record.checkpointAt)}` : AieyesI18n.t("开始采样以估算 credits 价值");
+  return `<div class="credit-row">${creditBalance(q, record)}</div><button class="credit-estimate-entry estimate-entry" data-credit-estimate="${escapeHTML(q.provider + ':' + q.accountId)}" title="${escapeHTML(title)}">${uiIcon('trend')}<span>${escapeHTML(AieyesUI.creditEstimateLine(records))}</span>${uiIcon('right')}</button>${estimateNotice(AieyesUI.canonicalEstimates(records)[0], true)}`;
 }
 function tokenSummary(summary, inline = false) {
   return `<div class="token-summary"><button type="button" id="token-summary" title="${AieyesI18n.t("总 Token：{0}", summary.total.toLocaleString(AieyesI18n.locale))}" aria-expanded="false" aria-controls="token-popover" aria-label="${AieyesI18n.t("总 Token，点击查看详情")}">${inline ? 'Token <strong>' + compact(summary.total) + '</strong>' + uiIcon('chevron') : stat(AieyesI18n.t("总 Token"), compact(summary.total) + ' <span class="token-rate">(' + pct(cacheRate(summary.tokens)) + ')</span>', '', '✧')}</button><div id="token-popover" popover="manual" role="region" aria-label="${AieyesI18n.t("Token 细分")}" hidden>${cacheCard(summary.tokens).replace('class="stat cache-card"', 'class="card cache-card"')}${helpHTML(AieyesI18n.t("缓存读取命中率"), AieyesI18n.t("缓存读取 ÷（普通输入＋缓存读取＋缓存写入），不包含输出 Token。"))}</div></div>`;
@@ -1271,19 +1271,18 @@ function bindMoreDays() {
 }
 
 
-function estimateNotice(records, credits = false, q = null, group = '') {
-  const latest = AieyesUI.canonicalEstimates(records)[0],entries = AieyesUI.estimateEntries(records, credits, q, group),notes = [];
-  if (latest?.samplingMode === 'rolling') notes.push(AieyesI18n.t("滚动估值 · {0} 个有效片段", latest.sampleCount));
-  if (entries.some((e) => e.historical)) notes.push(AieyesI18n.t("历史采样"));
-  if (entries.some((e) => e.record.originalEstimateId)) notes.push(AieyesI18n.t("已修正"));
-  if (latest && (!(credits ? [latest.valuePer1000] : [latest.fiveHourValue, latest.weeklyValue, latest.weeklyRatioValue]).some(Number.isFinite) || latest.status === 'pending')) notes.push(AieyesI18n.t("最新采样 · ") + estimateStatus(latest) + ' · ' + AieyesUI.estimateIssue(latest));
-  return notes.length ? `<div class="estimate-notice muted">${escapeHTML(notes.join(' · '))}</div>` : '';
+function estimateNotice(latest, credits = false) {
+  if (!latest) return '';
+  const values = credits ? [latest.valuePer1000] : [latest.fiveHourValue, latest.weeklyValue, latest.weeklyRatioValue];
+  const issue = latest.status === 'pending' ? AieyesI18n.t("待确认") : values.some(Number.isFinite) ? '' : AieyesUI.estimateIssue(latest, '');
+  return issue ? `<div class="estimate-notice muted">${escapeHTML(issue)}</div>` : '';
 }
 function estimateEntry(q, records, group = '') {
   const entries = AieyesUI.estimateEntries(records, false, q, group),latest = AieyesUI.canonicalEstimates(records)[0];
-  const title = entries.map((e) => `${e.label} ≈ ${money(e.value)} USD${e.historical ? AieyesI18n.t(" · 历史采样") : ''} · ${date(e.record.checkpointAt)}`).join('；') || AieyesI18n.t("开始采样以估算额度价值");
+  const title = entries.map((e) => `${e.label} ≈ ${money(e.value)} USD · ${date(e.record.checkpointAt)}`).join('；') || AieyesI18n.t("开始采样以估算额度价值");
   const label = AieyesUI.estimateLine(records, q, group);
-  return `<button class="estimate-entry quota-estimate-entry${latest ? ' sampling-entry' : ''}" data-estimate="${escapeHTML(q.provider + ':' + q.accountId)}" data-estimate-group="${escapeHTML(group)}" title="${escapeHTML(AieyesI18n.message(title + '；' + (latest?.samplingMode === 'rolling' ? latest.calculationNote + '；' : '') + AieyesUI.estimateHelp(q, records, group)))}">${uiIcon('trend')}<span class="estimate-inline">${escapeHTML(label)}</span>${uiIcon('right')}</button>${estimateNotice(records, false, q, group)}`;
+  const help = AieyesUI.estimateHelp(q, records, group);
+  return `<button class="estimate-entry quota-estimate-entry${latest ? ' sampling-entry' : ''}" data-estimate="${escapeHTML(q.provider + ':' + q.accountId)}" data-estimate-group="${escapeHTML(group)}" title="${escapeHTML(title + '；' + help)}">${uiIcon('trend')}<span class="estimate-inline">${escapeHTML(label)}</span>${uiIcon('right')}</button>${estimateNotice(latest)}`;
 }
 function extraUsageHTML(wallet) {
   if (!wallet) return '';
@@ -1359,7 +1358,7 @@ function quotaSupplement(q, item = AieyesQuotaRings.models(q)[0]) {
     const entries = AieyesUI.estimateEntries(rows, credit, q, groupId);
     const attr = credit ? `data-credit-estimate="${escapeHTML(key)}"` : `data-estimate="${escapeHTML(key)}" data-estimate-group="${escapeHTML(groupId)}"`;
     const summary = !entries.length ? '—' : credit ? entries.map(e => `${e.label} ≈ ${AieyesUI.compactMoney(e.value)}`).join(' · ') : AieyesUI.estimateLine(rows, q, groupId);
-    const hint = entries.map(e => `${e.label} ≈ ${money(e.value)} USD · ${e.historical ? AieyesI18n.t("历史采样") + ' · ' : ''}${date(e.record.checkpointAt)}`).join('; ');
+    const hint = entries.map(e => `${e.label} ≈ ${money(e.value)} USD · ${date(e.record.checkpointAt)}`).join('; ');
     return `<button class="supplement-row estimate-row" ${attr} title="${escapeHTML(hint)}">${uiIcon('trend')}<span>${AieyesI18n.t(credit ? "Credits 估值" : "额度估值")}</span><strong><span>${escapeHTML(summary)}</span></strong>${uiIcon('right')}</button>`;
   };
   const metric = (title, reset, resetHelp, remaining, summary = '', extraClass = '') => `<div class="supplement-period ${extraClass}"><div class="period-heading"><span>${escapeHTML(title)}</span>${reset ? `<time title="${escapeHTML(resetHelp)}">${escapeHTML(reset)}</time>` : ''}</div><strong aria-label="${escapeHTML(summary || AieyesI18n.t("剩余 {0}",pct(remaining)))}"${summary ? ' class="meter-summary"' : ''}>${escapeHTML(summary || pct(remaining))}</strong>${remaining == null ? '' : resourceBar(remaining,AieyesI18n.t("剩余 {0}",pct(remaining)),true)}</div>`;
@@ -2378,9 +2377,12 @@ function estimateValues(e, q) {
     ...(visible.five ? [[AieyesI18n.t("本段 5h API 等价值"), e.fiveHourValue]] : []),
     ...(visible.direct ? [[e.valuationMode === 'fiveHour' ? AieyesI18n.t("7d 推算 · 同期消耗比例") : AieyesI18n.t("7d 直接估值"), e.weeklyDirectValue ?? e.weeklyValue]] : []),
     ...(visible.ratio ? [[AieyesI18n.t("7d 推算 · 近期容量倍率"), e.weeklyRatioValue]] : [])];
-
+  return rows.map(([label, value]) => `<div class="between"><span>${label}</span><strong>${value == null ? '—' : money(value) + ' USD'}</strong></div>`).join('');
+}
+function estimateCapacityDetails(e, q) {
+  if (!AieyesUI.estimateVisibility(q, [e], e.groupId).ratio) return '';
   const capacity = e.capacity,old = capacity?.updatedAt && Date.now() / 1000 - capacity.updatedAt > 14 * 86400;
-  return rows.map(([label, value]) => `<div class="between"><span>${label}</span><strong>${value == null ? '—' : money(value) + ' USD'}</strong></div>`).join('') + (visible.ratio ? `<p class="tiny muted">${capacity?.ratio != null ? AieyesI18n.t("容量倍率 {0} · {1} · {2} 个样本 · {3}", capacity.ratio.toFixed(2), old ? AieyesI18n.t("历史倍率") : capacity.weeklyPercent < 5 ? AieyesI18n.t("倍率样本较少") : AieyesI18n.t("近期倍率"), capacity.samples, date(capacity.updatedAt)) : AieyesI18n.t("倍率学习中")}</p>` : '');
+  return capacity?.ratio != null ? AieyesI18n.t("容量倍率 {0} · {1} · {2} 个样本 · {3}", capacity.ratio.toFixed(2), old ? AieyesI18n.t("历史倍率") : capacity.weeklyPercent < 5 ? AieyesI18n.t("倍率样本较少") : AieyesI18n.t("近期倍率"), capacity.samples, date(capacity.updatedAt)) : AieyesI18n.t("倍率学习中");
 }
 function estimateCalculation(e, q) {
   if (e.kind === 'credits') return AieyesI18n.t("1000 credit 的 API 等价价值 = 样本成本 × 1000 ÷ 消耗 credit");
@@ -2428,9 +2430,10 @@ async function refreshQuotaDialog() {
   const records = JSON.stringify((state.dashboard[kind === 'credits' ? 'creditEstimates' : 'quotaEstimates'] ?? []).filter((e) => e.accountKey === key));
   const q = state.dashboard.quotas?.find((q) => q.provider + ':' + q.accountId === key),visibility = JSON.stringify(AieyesUI.estimateVisibility(q, JSON.parse(records), group));
   if (records === dialog.dataset.records && visibility === dialog.dataset.estimateVisibility && estimateLiveRevision(state.dashboard, key) === dialog.dataset.estimateLiveRevision) return;
-  const expanded = dialog.querySelector('details')?.open,focus = document.activeElement?.id;
+  const expanded = new Set([...dialog.querySelectorAll('[data-estimate-record][open]')].map((details) => details.dataset.estimateRecord));
+  const focus = document.activeElement?.id;
   await openQuotaEstimate(key, kind, group);
-  if (expanded && dialog.querySelector('details')) dialog.querySelector('details').open = true;
+  dialog.querySelectorAll('[data-estimate-record]').forEach((details) => { if (expanded.has(details.dataset.estimateRecord)) details.open = true; });
   if (focus) document.getElementById(focus)?.focus({ preventScroll: true });
 }
 let quotaHeadingObserver;
@@ -2614,8 +2617,21 @@ async function openQuotaEstimate(key, kind = "weekly", group = "", snapshot = st
   const confirmation = '<label class="quota-confirm"><input type="checkbox" id="estimate-confirm">' + (credits ? AieyesI18n.t("我确认本段仅消耗 credits，所有设备的用量均已纳入；不混用包含额度、API 或中转。") : AieyesI18n.t("我确认采样期间只使用目标订阅，所有设备用量均已纳入所选来源；不混用 API / 中转。")) + '</label>' + (shared ? `<p class="tiny muted">${AieyesI18n.t("共享目录仅统计本次采样时段。切换账户前请结束采样，切换后重新开始。")}</p>` : '');
   const result = (e) => {
     const live = AieyesUI.automaticEstimateState(e, state.settings, snapshot);
-    const meta = [e.calculationNote ? escapeHTML(AieyesI18n.message(e.calculationNote)) : '', ['rolling', 'automatic'].includes(e.samplingMode) ? escapeHTML(AieyesI18n.t("样本截止：{0}", date(e.checkpointAt))) : ''].filter(Boolean).join(' · ');
-    return `<div class="estimate-result">${e.groupId ? `<strong>${escapeHTML(q.windows.find((w) => (w.groupId || w.groupName) === e.groupId)?.groupName || e.groupId)}</strong>` : q.provider === 'antigravity' ? `<strong>${AieyesI18n.t("账户总体 · 旧记录")}</strong>` : ''}<div class="between"><strong>${estimateStatus(e, snapshot)}</strong><strong>${credits ? creditValue(e) : AieyesUI.estimatePeriods(q, [e], e.groupId) || AieyesI18n.t("额度估值")}</strong></div>${credits ? '' : estimateValues(e, q)}${meta ? `<p class="tiny muted">${meta}</p>` : ''}${live?.note ? `<p class="tiny muted" data-estimate-runtime>${escapeHTML(live.note)}</p>` : ''}${e.originalEstimateId ? `<p class="tiny muted">${AieyesI18n.t("已修正 · 原采样记录保留")}</p>` : e.samplingMode !== 'automatic' && e.status === 'completed' && !(credits ? [e.valuePer1000] : [e.fiveHourValue, e.weeklyValue, e.weeklyRatioValue]).some(Number.isFinite) ? `<div class="actions"><button type="button" data-estimate-repair="${escapeHTML(e.id)}">${AieyesI18n.t("按原记录修复估值")}</button></div>` : ''}<details class="estimate-details"><summary>${AieyesI18n.t("计算依据")}</summary><p class="tiny muted">${date(e.startedAt)} → ${date(e.checkpointAt)}<br>${AieyesI18n.t("{0} · 消耗 {1} · 样本成本 {2} USD", escapeHTML(AieyesI18n.message(e.windowName)), credits ? creditAmount(e.consumedCredits) + ' credit' : pct(e.consumedPercent), money(e.cost))}<br>${AieyesI18n.t("计价 Token：{0} / {1}", compact(e.pricedTokens), compact(e.totalTokens))}<br>${live ? escapeHTML(AieyesI18n.t("当前参与来源：{0}", live.sourceNames.join('、') || '—')) + '<br>' : ''}${escapeHTML(AieyesI18n.t("历史样本来源：{0}", e.sourceNames.join('、')))}</p><p class="tiny muted">${AieyesI18n.t("{0}；结束后价格与倍率固定。", estimateCalculation(credits ? { ...e, kind: 'credits' } : e, q))}</p>${(e.segments ?? []).length ? `<p class="tiny muted">${AieyesI18n.t("已保存 {0} 个有效片段", e.segments.length)}</p>` : ''}${e.reason ? `<div class="error">${escapeHTML(AieyesI18n.message(e.reason))}</div>` : ''}${(e.prices ?? []).length ? `<p class="tiny muted">${AieyesI18n.t("价格快照：{0}", e.prices.map((p) => escapeHTML(p.id) + ' · ' + date(p.fetchedAt)).join('；'))}</p>` : ''}</details></div>`;
+    const diagnostics = [
+      e.calculationNote && AieyesI18n.message(e.calculationNote),
+      e.originalEstimateId && AieyesI18n.t("已修正 · 原采样记录保留"),
+      !credits && estimateCapacityDetails(e, q),
+      live?.note,
+    ].filter(Boolean).map(note => `<p class="tiny muted">${escapeHTML(note)}</p>`).join('');
+    return `<div class="estimate-result">${e.groupId ? `<strong>${escapeHTML(q.windows.find((w) => (w.groupId || w.groupName) === e.groupId)?.groupName || e.groupId)}</strong>` : q.provider === 'antigravity' ? `<strong>${AieyesI18n.t("账户总体 · 旧记录")}</strong>` : ''}<div class="between"><strong>${estimateStatus(e, snapshot)}</strong><strong>${credits ? creditValue(e) : AieyesUI.estimatePeriods(q, [e], e.groupId) || AieyesI18n.t("额度估值")}</strong></div>
+      ${credits ? '' : estimateValues(e, q)}
+      ${!e.originalEstimateId && e.samplingMode !== 'automatic' && e.status === 'completed' && !(credits ? [e.valuePer1000] : [e.fiveHourValue, e.weeklyValue, e.weeklyRatioValue]).some(Number.isFinite) ? `<div class="actions"><button type="button" data-estimate-repair="${escapeHTML(e.id)}">${AieyesI18n.t("按原记录修复估值")}</button></div>` : ''}
+      <details class="estimate-details" data-estimate-record="${escapeHTML(e.id)}">
+      <summary>${AieyesI18n.t("计算依据")}</summary>
+      ${diagnostics}
+      <p class="tiny muted">${date(e.startedAt)} → ${date(e.checkpointAt)}<br>${AieyesI18n.t("{0} · 消耗 {1} · 样本成本 {2} USD", escapeHTML(AieyesI18n.message(e.windowName)), credits ? creditAmount(e.consumedCredits) + ' credit' : pct(e.consumedPercent), money(e.cost))}<br>${AieyesI18n.t("计价 Token：{0} / {1}", compact(e.pricedTokens), compact(e.totalTokens))}<br>${live ? escapeHTML(AieyesI18n.t("当前参与来源：{0}", live.sourceNames.join('、') || '—')) + '<br>' : ''}${escapeHTML(AieyesI18n.t("历史样本来源：{0}", e.sourceNames.join('、')))}</p>
+      <p class="tiny muted">${AieyesI18n.t("{0}；结束后价格与倍率固定。", estimateCalculation(credits ? { ...e, kind: 'credits' } : e, q))}</p>${(e.segments ?? []).length ? `<p class="tiny muted">${AieyesI18n.t("已保存 {0} 个有效片段", e.segments.length)}</p>` : ''}${e.reason ? `<div class="error">${escapeHTML(AieyesI18n.message(e.reason))}</div>` : ''}${(e.prices ?? []).length ? `<p class="tiny muted">${AieyesI18n.t("价格快照：{0}", e.prices.map((p) => escapeHTML(p.id) + ' · ' + date(p.fetchedAt)).join('；'))}</p>` : ''}
+    </details></div>`;
   };
   const setup = eligible && sources.length ? `<section class="valuation-setup-box"><div class="between"><span class="tiny muted">${AieyesI18n.t("手动采样")}</span>${helpHTML(AieyesI18n.t("手动采样"), AieyesI18n.t("开始后请新建会话。有可确认的额度消耗且价格完整时显示估值；跨采样边界的累计用量不计入。"))}</div>${credits ? '' : `<label>${AieyesI18n.t("主要额度池")}<select id="estimate-window">${windows.map((w) => option(w.id || w.name, AieyesI18n.message(w.name), windows.find((x) => (x.groupId || x.groupName) === group)?.id ?? '')).join('')}</select></label>`}<div class="valuation-setup-sources"><span class="tiny muted">${AieyesI18n.t("纳入的用量来源")}</span>${sources.map((s) => `<label class="quota-confirm"><input type="checkbox" name="estimate-source" value="${escapeHTML(s.id)}" checked><span data-user-text>${escapeHTML(s.name)}</span></label>`).join('')}</div>${confirmation}<div class="actions dialog-actions"><button class="primary" id="estimate-start" disabled>${AieyesI18n.t("开始采样")}</button></div></section>` : `<p class="muted tiny">${AieyesI18n.t("需要可采集 Token 的关联数据源及可靠的额度池映射。请检查数据目录、账户关联和模型映射。")}</p>`;
   quotaDialog(q.name + ' · ' + (credits ? AieyesI18n.t("credit 价值") : AieyesI18n.t("{0} 额度价值", AieyesUI.estimatePeriods(q, records, group)).trim()), `${returnProvider ? `<button type="button" class="back-link" id="valuation-back">${AieyesI18n.t("返回估值与采样")}</button>` : ''}<p class="muted tiny">${AieyesI18n.t("按样本成本与额度消耗比例估算 API 等价价值，金额不可兑换。")}</p>${unavailable ? `<p class="muted tiny">${AieyesI18n.t("当前没有可用的额度快照；已有采样和历史仍可管理。")}</p>` : ''}${window.AieyesAutomatic?.html(sources) ?? ''}${current ? (current.groupId && group && current.groupId !== group ? `<p class="muted tiny">${AieyesI18n.t("此账户正在采样其他模型组，请先结束当前采样。")}</p>` : '') + result(current) + (current.status === 'pending' ? confirmation : '') + `<div class="actions dialog-actions">${current.status === 'pending' ? `<button id="estimate-restart" disabled>${AieyesI18n.t("确认并开始新一段")}</button>` : ''}<button class="primary" id="estimate-stop">${current.status === 'pending' ? AieyesI18n.t("结束并保留有效段") : AieyesI18n.t("结束并保存本段结果")}</button></div>` : setup}${rolling.map(result).join('')}${history.length ? `<h3>${AieyesI18n.t("采样历史")}</h3>` + history.map(result).join('') : ''}`);

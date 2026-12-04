@@ -241,9 +241,9 @@ function fixture(){
    const historyRequest=await page.evaluate(()=>quotaFixture.calls.findLast(call=>call.method==='estimates.history').params);
    assert.deepEqual(historyRequest,{accountKey:'codex:c',includeRolling:true,includeDaily:false});
    assert.deepEqual(await chart.locator('select option').allTextContents(),['5h · pro','7d 直接估值 · pro','7d 容量推算 · pro']);
-   assert.match(await chart.locator('output').textContent(),/2026-11-04.*22\.00.*5 个样本/);
+   assert.equal(await chart.locator('output').textContent(),'2026-11-04 · $22.00 USD');
    await chart.locator('input[type=range]').press('ArrowLeft');
-   assert.match(await chart.locator('output').textContent(),/2026-11-03.*21\.00.*3 个样本/);
+   assert.equal(await chart.locator('output').textContent(),'2026-11-03 · $21.00 USD');
    assert.equal(await chart.locator('.estimate-history-gap').count(),0,'The rolling window still has samples on a day with no new observations');
    await chart.locator('select').selectOption('2');
    assert.match(await chart.locator('output').textContent(),/2026-11-04.*88\.00/);
@@ -263,12 +263,15 @@ function fixture(){
    assert(await chart.evaluate(el=>el.scrollWidth<=el.clientWidth),'The rolling chart fits the floating panel');
    await chart.locator('select').selectOption('0');
    assert.match(await rollingResult.textContent(),/滚动估值 · 等待完整目录用量/);
-   assert.match(await rollingResult.textContent(),/样本截止：/);
+   assert.doesNotMatch(await rollingResult.innerText(),/样本截止|已有滚动样本/);
+   assert.match(await rollingResult.locator('.estimate-details').textContent(),/已有滚动样本/);
    assert.match(await rollingResult.textContent(),/当前参与来源：个人订阅/);
    assert.match(await rollingResult.textContent(),/历史样本来源：旧远程机器/);
    assert.doesNotMatch(await rollingResult.textContent(),/持续更新/);
+   await rollingResult.getByText('计算依据',{exact:true}).click();
    await page.evaluate(async()=>{quotaFixture.automaticStatus={state:'sampling',note:'已更新可靠样本；小样本也会立即显示',accountKey:'codex:c'};await loadDashboard();});
    await page.waitForFunction(()=>document.querySelector('#quota-dialog .estimate-result')?.textContent.includes('滚动估值 · 自动采样中'));
+   assert.match(await rollingResult.locator('.estimate-details[open]').innerText(),/已更新可靠样本/);
    await page.evaluate(async()=>{quotaFixture.rolling[0].checkpointAt=3;await loadDashboard();});
    await page.waitForFunction(()=>JSON.parse(document.querySelector('#quota-dialog').dataset.estimateLiveRevision)[0][0].checkpointAt===3);
    await page.locator('#quota-close').click();

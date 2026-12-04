@@ -146,7 +146,7 @@ function renderEstimateHistory(container, series, selectionKey) {
       const p = points[i];
       guide.setAttribute('d', `M${x(i)} 8V116`);
       dot.setAttribute('cx', x(i));dot.setAttribute('cy', y(i));
-      reading.textContent = `${p.day} · ${money(p.value)} USD · ${AieyesI18n.t("{0} 个样本", p.sampleCount)}`;
+      reading.textContent = `${p.day} · ${money(p.value)} USD`;
       if (slider) {slider.value = i;slider.setAttribute('aria-valuetext', reading.textContent);}
       estimateHistorySelection.set(selectionKey, { series: identity(row), day: p.day });
     };

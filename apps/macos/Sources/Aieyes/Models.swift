@@ -1122,11 +1122,14 @@ struct QuotaEstimate: Codable, Identifiable, Equatable {
     var calculationStatus: String?, originalEstimateId: String?, repairedAt: Double?
     var rollingExcludedReason: String?
     var hasValue: Bool { [fiveHourValue, weeklyValue, valuePer1000].compactMap { $0 }.contains { $0.isFinite } }
+    var calculationIssue: String? {
+        guard let calculationStatus else { return nil }
+        return ["boundary":L("用量边界待确认"), "noUsage":L("暂无有效用量"), "unpriced":L("模型价格不完整"), "insufficientUsage":L("等待可确认的消耗"), "invalidPrice":L("价格数据无效")][calculationStatus]
+    }
     var issueLabel: String {
         if let reason = rollingExcludedReason, !reason.isEmpty { return reason }
         if status == "pending" { return reason.isEmpty ? L("待确认") : reason }
-        if let code = calculationStatus, let label = ["boundary":L("用量边界待确认"), "noUsage":L("暂无有效用量"), "unpriced":L("模型价格不完整"), "insufficientUsage":L("等待可确认的消耗"), "invalidPrice":L("价格数据无效")][code] { return label }
-        return calculationNote.isEmpty ? L("尚无估值") : calculationNote
+        return calculationIssue ?? (calculationNote.isEmpty ? L("尚无估值") : calculationNote)
     }
 
     var kind: String?, consumedCredits: Double?, valuePer1000: Double?

@@ -236,10 +236,10 @@ window.AieyesUI = {
     const replaced = new Set(records.map((e) => e.originalEstimateId).filter(Boolean));
     return records.filter((e) => !replaced.has(e.id) && !e.rollingExcludedReason).sort((a, b) => (b.samplingMode === 'rolling') - (a.samplingMode === 'rolling') || b.startedAt - a.startedAt || (b.repairedAt || 0) - (a.repairedAt || 0));
   },
-  estimateIssue(record) {
+  estimateIssue(record, fallback = record.calculationNote || AieyesI18n.t("尚无估值")) {
     if (record.rollingExcludedReason) return record.rollingExcludedReason;
     if (record.status === 'pending') return record.reason || AieyesI18n.t("待确认");
-    return { boundary: AieyesI18n.t("用量边界待确认"), noUsage: AieyesI18n.t("暂无有效用量"), unpriced: AieyesI18n.t("模型价格不完整"), insufficientUsage: AieyesI18n.t("等待可确认的消耗"), invalidPrice: AieyesI18n.t("价格数据无效") }[record.calculationStatus] || record.calculationNote || AieyesI18n.t("尚无估值");
+    return { boundary: AieyesI18n.t("用量边界待确认"), noUsage: AieyesI18n.t("暂无有效用量"), unpriced: AieyesI18n.t("模型价格不完整"), insufficientUsage: AieyesI18n.t("等待可确认的消耗"), invalidPrice: AieyesI18n.t("价格数据无效") }[record.calculationStatus] || fallback;
   },
   estimateVisibility(quota, records = [], group = '') {
     const latest = this.canonicalEstimates(records)[0],scope = group || latest?.groupId || '';

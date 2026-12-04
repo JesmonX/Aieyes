@@ -88,7 +88,7 @@ struct SamplingManagementView: View {
 
 private struct RollingEstimateSeries: Decodable, Identifiable {
     struct Point: Decodable, Identifiable {
-        let day: String, value: Double, sampleCount: Int
+        let day: String, value: Double
         var id: String { day }
     }
     let group: String, plan: String, period: String, samplingMode: String
@@ -149,8 +149,7 @@ private struct RollingEstimateChart: View {
         if let first = points.first, let last = points.last {
             let gaps = zip(points, points.dropFirst()).filter { $0.run != $1.run }
             let selected = points.first(where: { $0.point.day == selectedDay }) ?? last
-            let reading = selected.point.day + " · " + Format.money(selected.point.value)
-                + " USD · " + L("{0} 个样本", selected.point.sampleCount)
+            let reading = selected.point.day + " · " + Format.money(selected.point.value) + " USD"
             Chart {
                 ForEach(gaps, id: \.1.id) { start, end in
                     ForEach([start, end]) { entry in
@@ -657,16 +656,10 @@ private struct QuotaEstimateContent: View {
             else if quota.provider == "antigravity" { Text(L("账户总体 · 旧记录")).font(AppFont.section) }
             resultHeader(e)
             if e.kind != "credits" { quotaValues(e) }
-            Text(L(e.calculationNote)).font(AppFont.secondary).foregroundStyle(.secondary)
-            if let live = EstimatePresentation.automaticState(e, settings: model.settings, sources: model.dashboard.sources), !live.note.isEmpty {
-                Text(live.note).font(AppFont.secondary).foregroundStyle(.secondary)
-            }
-            if e.samplingMode == "rolling" || e.samplingMode == "automatic" {
-                Text(L("样本截止：{0}", Format.date(e.checkpointAt))).font(AppFont.secondary).foregroundStyle(.secondary)
-            }
             if let reason = e.rollingExcludedReason { Text(L(reason)).font(AppFont.secondary).foregroundStyle(Palette.warn) }
-            if e.originalEstimateId != nil { Text(L("已修正 · 原采样记录保留")).font(AppFont.secondary).foregroundStyle(.secondary) }
-            else if e.samplingMode != "automatic" && e.status == "completed" && !e.hasValue { Button(L("按原记录修复估值")) { perform("repair", ["id": e.id]) }.disabled(busy) }
+            if e.originalEstimateId == nil && e.samplingMode != "automatic" && e.status == "completed" && !e.hasValue {
+                Button(L("按原记录修复估值")) { perform("repair", ["id": e.id]) }.disabled(busy)
+            }
             DisclosureGroup(L("计算依据"), isExpanded: Binding(
                 get: { expandedCalculations.contains(e.recordKey) },
                 set: { if $0 { expandedCalculations.insert(e.recordKey) } else { expandedCalculations.remove(e.recordKey) } }
@@ -708,7 +701,6 @@ private struct QuotaEstimateContent: View {
             ForEach(values, id: \.0) { label, value in
                 HStack { Text(label); Spacer(); Text(amount(value)).monospacedDigit() }.font(label.hasPrefix(L("本段")) ? AppFont.section : AppFont.secondary)
             }
-            if visible.ratio { Text(capacityDescription(e.capacity)).font(AppFont.secondary).foregroundStyle(.secondary) }
         }
     }
     private func capacityDescription(_ capacity: CapacityInfo?) -> String {
@@ -719,10 +711,16 @@ private struct QuotaEstimateContent: View {
     }
     private func calculationDetails(_ e: QuotaEstimate) -> some View {
         VStack(alignment: .leading, spacing: 5) {
+            if !e.calculationNote.isEmpty { Text(L(e.calculationNote)) }
+            if e.originalEstimateId != nil { Text(L("已修正 · 原采样记录保留")) }
+            if e.kind != "credits", EstimatePresentation.visibility(currentQuota, records: [e], group: e.groupId).ratio {
+                Text(capacityDescription(e.capacity))
+            }
             Text("\(Format.date(e.startedAt)) → \(Format.date(e.checkpointAt))")
             Text(L("{0} · 消耗 {1} · 样本成本 {2} USD" , L(e.windowName), consumption(e), Format.money(e.cost)))
             Text(L("计价 Token：{0} / {1}" , Format.compact(e.pricedTokens), Format.compact(e.totalTokens)))
             if let live = EstimatePresentation.automaticState(e, settings: model.settings, sources: model.dashboard.sources) {
+                if !live.note.isEmpty { Text(live.note) }
                 Text(L("当前参与来源：{0}", live.sourceNames.isEmpty ? "—" : live.sourceNames.joined(separator: "、")))
             }
             Text(L("历史样本来源：{0}", e.sourceNames.joined(separator: "、")))

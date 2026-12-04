@@ -174,15 +174,19 @@ struct EstimateEntry: View {
         return EstimatePresentation.summary(records, quota: quota, group: group)
     }
     private var help: String {
-        let rolling = latest?.samplingMode == "rolling" ? (latest?.calculationNote ?? "") + "\n" : ""
         let lines: [String] = entries.map { entry in
             let amount = Format.money(entry.value)
-            let historical = entry.historical ? L("历史采样 · ") : ""
             let date = Format.date(entry.record.checkpointAt)
-            return "\(entry.label) ≈ \(amount) USD · \(historical)\(date)"
+            return "\(entry.label) ≈ \(amount) USD · \(date)"
         }
-        let visibility = credits ? "" : "\n" + EstimatePresentation.visibility(quota, records: records, group: group).help
-        return rolling + lines.joined(separator: "\n") + visibility
+        let visibility = credits ? [] : [EstimatePresentation.visibility(quota, records: records, group: group).help]
+        return (lines + visibility).joined(separator: "\n")
+    }
+    private var notice: String? {
+        guard let latest else { return nil }
+        if latest.status == "pending" { return L("待确认") }
+        if latest.hasValue || latest.weeklyRatioValue?.isFinite == true { return nil }
+        return latest.calculationIssue
     }
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
@@ -195,12 +199,9 @@ struct EstimateEntry: View {
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right")
                 }.font(.system(size: DesignTokens.fontEntry)).frame(minHeight: 30).contentShape(Rectangle())
-            }.buttonStyle(.plain).foregroundStyle(Palette.accent).help(help).accessibilityLabel(label + "，" + help)
-            if latest?.samplingMode == "rolling" { Text(L("滚动估值 · ") + String(latest?.sampleCount ?? 0) + L(" 个有效片段")).font(.system(size: DesignTokens.fontCaption)).foregroundStyle(.secondary).help(help) }
-            if entries.contains(where: { $0.record.originalEstimateId != nil }) { Text(L("已修正")).font(.system(size: DesignTokens.fontCaption)).foregroundStyle(.secondary) }
-            if entries.contains(where: \.historical) { Text(L("历史采样")).font(.system(size: DesignTokens.fontCaption)).foregroundStyle(.secondary).help(help) }
-            if let latest, !latest.hasValue || latest.status == "pending" {
-                Text(L("最新采样 · ") + latest.statusLabel + " · " + latest.issueLabel).font(.system(size: DesignTokens.fontCaption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }.buttonStyle(.plain).foregroundStyle(Palette.accent).help(help).accessibilityLabel(help.isEmpty ? label : label + "，" + help)
+            if let notice {
+                Text(notice).font(.system(size: DesignTokens.fontCaption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }

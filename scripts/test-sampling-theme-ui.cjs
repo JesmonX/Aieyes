@@ -51,7 +51,7 @@ function fixture(){
    return {result,hidden,unchanged:untouched===JSON.stringify(stale)};
   });assert.deepEqual(selection.result.antigravity,[]);assert.deepEqual(selection.hidden.antigravity,[]);assert(selection.unchanged);
   await page.locator('[data-estimate="codex:a"]').click();await page.locator('[data-estimate-repair="broken"]').click();await page.waitForFunction(()=>!state.estimateBusy);await page.locator('#quota-close').click();await page.waitForFunction(()=>document.querySelector('[data-quota="codex:a"]').innerText.includes('6.80'));
-  assert.match(await card.innerText(),/6.80/);assert.match(await card.innerText(),/已修正/);assert.equal(await page.evaluate(()=>samplingFixture.records.filter(e=>e.id==='broken').length),1);
+  assert.match(await card.innerText(),/6.80/);assert.doesNotMatch(await card.innerText(),/已修正|历史采样/);assert.equal(await page.evaluate(()=>samplingFixture.records.filter(e=>e.id==='broken').length),1);
   await page.locator('[data-credit-estimate="codex:a"]').click();await page.locator('[data-estimate-repair="credit"]').click();await page.waitForFunction(()=>!state.estimateBusy);await page.locator('#quota-close').click();await page.waitForFunction(()=>document.querySelector('[data-quota="codex:a"]').innerText.includes('40.70'));assert.match(await card.innerText(),/40.70/);
   for(const theme of ['light','dark'])for(const accent of ['indigo','blue','teal','purple']){
    await page.evaluate(({theme,accent})=>{state.settings.appearance={theme,accent};render();},{theme,accent});
