@@ -19,10 +19,10 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::Read,
+    io::{self, Read},
     path::{Component, Path, PathBuf},
     sync::{LazyLock, Mutex},
-    time::{Duration, Instant},
+    time::SystemTime,
 };
 
 // Minified binding names differ across CLI versions and operating systems.
@@ -158,11 +158,12 @@ fn collect_pending(store: &Store, source: &Source) -> Result<(Vec<Pending>, Vec<
             continue;
         }
         match serde_json::from_slice::<Value>(&raw) {
-            Ok(value) => pending.push(Pending {
+            Ok(value) if value["items"][SEGMENT].get("p").is_some() => pending.push(Pending {
                 path,
                 signature,
                 value,
             }),
+            Ok(_) => {}
             Err(error) => issues.push(json!({
                 "code":"qoderStateRead",
                 "message":format!("{}: 会话状态格式无效（{error}）", path.display()),
@@ -241,10 +242,7 @@ fn apply_pending(
             report.issues.push(json!({"code":"qoderStateRead","message":format!("{}: 无法确定项目路径", item.path.display())}));
             continue;
         }
-        let item_value = match item.value.get("items").and_then(|v| v.get(SEGMENT)) {
-            Some(value) if value.get("p").is_some() => value,
-            _ => continue,
-        };
+        let item_value = &item.value["items"][SEGMENT];
         let Some(tokens) = decrypt_usage(item_value, &session_id, &hashes, keys) else {
             report.issues.push(json!({"code":"qoderStateDecrypt","message":format!("{}: 会话状态无法解密", item.path.display())}));
             continue;
@@ -675,56 +673,87 @@ fn put_residual(
     Ok(changed > 0)
 }
 
-type KeySignature = Vec<(PathBuf, u64, Option<std::time::SystemTime>)>;
-type KeyCache = Mutex<Option<(KeySignature, Instant, Vec<Vec<u8>>)>>;
+#[cfg(unix)]
+type BinaryId = (u64, u64);
+#[cfg(not(unix))]
+type BinaryId = PathBuf;
 
-fn extract_keys(source: &Source) -> Vec<Vec<u8>> {
-    extract_candidate_keys(key_candidates(source))
+#[derive(PartialEq, Eq)]
+struct BinaryVersion {
+    size: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    changed: (i64, i64),
+    #[cfg(not(unix))]
+    created: Option<SystemTime>,
 }
 
-fn extract_candidate_keys(paths: Vec<PathBuf>) -> Vec<Vec<u8>> {
-    static CACHE: LazyLock<KeyCache> = LazyLock::new(|| Mutex::new(None));
-    let signature: KeySignature = paths
-        .iter()
-        .filter_map(|path| {
-            let metadata = fs::metadata(path).ok()?;
-            Some((path.clone(), metadata.len(), metadata.modified().ok()))
-        })
-        .collect();
-    if let Ok(cache) = CACHE.lock()
-        && let Some((known, at, keys)) = cache.as_ref()
-        && known == &signature
-        && at.elapsed() < Duration::from_secs(600)
-        && !keys.is_empty()
-    {
-        return keys.clone();
-    }
+type KeyCache = BTreeMap<BinaryId, (BinaryVersion, Vec<Vec<u8>>)>;
+
+fn extract_keys(source: &Source) -> Vec<Vec<u8>> {
+    static CACHE: LazyLock<Mutex<KeyCache>> = LazyLock::new(Mutex::default);
+    let paths = crate::qoder_family::cli_candidates(&source.provider, &expand(&source.path));
+    // Keep concurrent scans from reading the same uncached binary twice.
+    let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    extract_candidate_keys(&mut cache, paths, keys_from_file)
+}
+
+fn extract_candidate_keys(
+    cache: &mut KeyCache,
+    paths: Vec<PathBuf>,
+    mut read_keys: impl FnMut(&Path) -> io::Result<Vec<Vec<u8>>>,
+) -> Vec<Vec<u8>> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+
     let mut keys = Vec::new();
     for path in paths {
-        for key in keys_from_file(&path) {
-            if !keys.contains(&key) {
-                keys.push(key);
+        let Ok(path) = dunce::canonicalize(path) else {
+            continue;
+        };
+        let Ok(metadata) = fs::metadata(&path) else {
+            continue;
+        };
+        #[cfg(unix)]
+        let id = (metadata.dev(), metadata.ino());
+        #[cfg(not(unix))]
+        let id = path.clone();
+        let version = BinaryVersion {
+            size: metadata.len(),
+            modified: metadata.modified().ok(),
+            #[cfg(unix)]
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+            #[cfg(not(unix))]
+            created: metadata.created().ok(),
+        };
+
+        let file_keys = match cache.entry(id) {
+            std::collections::btree_map::Entry::Occupied(entry) if entry.get().0 == version => {
+                &entry.into_mut().1
+            }
+            entry => {
+                let Ok(file_keys) = read_keys(&path) else {
+                    continue;
+                };
+                &entry.insert_entry((version, file_keys)).into_mut().1
+            }
+        };
+        for key in file_keys {
+            if !keys.contains(key) {
+                keys.push(key.clone());
             }
         }
-    }
-    if let Ok(mut cache) = CACHE.lock() {
-        *cache = Some((signature, Instant::now(), keys.clone()));
     }
     keys
 }
 
-fn key_candidates(source: &Source) -> Vec<PathBuf> {
-    crate::qoder_family::cli_candidates(&source.provider, &expand(&source.path))
-}
-
-fn keys_from_file(path: &Path) -> Vec<Vec<u8>> {
-    let Ok(mut file) = File::open(path) else {
-        return Vec::new();
-    };
+fn keys_from_file(path: &Path) -> io::Result<Vec<Vec<u8>>> {
+    let mut file = File::open(path)?;
     let mut keys = Vec::new();
     let mut carry = Vec::new();
     let mut chunk = vec![0u8; 4 * 1024 * 1024];
-    while let Ok(read) = file.read(&mut chunk) {
+    loop {
+        let read = file.read(&mut chunk)?;
         if read == 0 {
             break;
         }
@@ -754,7 +783,7 @@ fn keys_from_file(path: &Path) -> Vec<Vec<u8>> {
         let keep = data.len().saturating_sub(STATE_KEY_MARKER.len() + 128);
         carry = data[keep..].to_vec();
     }
-    keys
+    Ok(keys)
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -836,6 +865,29 @@ mod tests {
                 "t": STANDARD.encode(tag),
             }},
         })
+    }
+
+    #[test]
+    fn local_sync_skips_key_lookup_for_state_without_usage() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        let source = Source {
+            id: "qoder".into(),
+            provider: "qoder".into(),
+            path: root.path().to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let session = root.path().join("projects/p/session");
+        fs::create_dir_all(&session).unwrap();
+        fs::write(
+            session.join("state.json"),
+            r#"{"sessionId":"session","items":{}}"#,
+        )
+        .unwrap();
+
+        let (pending, issues) = collect_pending(&store, &source).unwrap();
+        assert!(pending.is_empty());
+        assert!(issues.is_empty());
     }
 
     #[test]
@@ -1198,7 +1250,11 @@ mod tests {
             let mut bytes = vec![b'x'; 4 * 1024 * 1024 - offset];
             bytes.extend_from_slice(embedded.as_bytes());
             fs::write(&path, bytes).unwrap();
-            assert_eq!(keys_from_file(&path), vec![key.clone()], "offset {offset}");
+            assert_eq!(
+                keys_from_file(&path).unwrap(),
+                vec![key.clone()],
+                "offset {offset}"
+            );
         }
     }
 
@@ -1312,16 +1368,43 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let a = root.path().join("cli-a");
         let b = root.path().join("cli-b");
+        let empty = root.path().join("version.txt");
         let write = |path: &Path, byte: u8| {
             let digits = vec![byte.to_string(); 32].join(",");
             fs::write(path, format!("zMt=Buffer.from([{digits}])")).unwrap();
         };
         write(&a, 1);
         write(&b, 2);
-        assert_eq!(extract_candidate_keys(vec![a.clone()]), vec![vec![1; 32]]);
-        assert_eq!(extract_candidate_keys(vec![b.clone()]), vec![vec![2; 32]]);
+        fs::write(&empty, "1.2.3").unwrap();
+        #[cfg(unix)]
+        let alias = {
+            let alias = root.path().join("active-cli");
+            std::os::unix::fs::symlink(&a, &alias).unwrap();
+            alias
+        };
+        #[cfg(not(unix))]
+        let alias = a.clone();
+        let mut cache = KeyCache::new();
+        let mut reads = Vec::new();
+        let mut scan = |paths| {
+            extract_candidate_keys(&mut cache, paths, |path| {
+                reads.push(path.to_path_buf());
+                keys_from_file(path)
+            })
+        };
+
+        assert_eq!(
+            scan(vec![a.clone(), alias, empty.clone()]),
+            vec![vec![1; 32]]
+        );
+        assert_eq!(scan(vec![b.clone()]), vec![vec![2; 32]]);
+        assert_eq!(scan(vec![a.clone(), empty.clone()]), vec![vec![1; 32]]);
         write(&b, 255);
-        assert_eq!(extract_candidate_keys(vec![b]), vec![vec![255; 32]]);
+        assert_eq!(scan(vec![b.clone()]), vec![vec![255; 32]]);
+        assert_eq!(
+            reads,
+            [a, empty, b.clone(), b].map(|p| dunce::canonicalize(p).unwrap())
+        );
     }
 
     #[test]
