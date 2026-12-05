@@ -36,11 +36,22 @@ pub struct PetState {
     pub active_count: usize,
     #[serde(default)]
     pub phase_counts: std::collections::BTreeMap<String, usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_name: Option<String>,
 }
 pub fn project(snapshot: &Snapshot) -> PetState {
+    project_for_pet(snapshot, None, None)
+}
+pub fn project_for_pet(
+    snapshot: &Snapshot,
+    pet: Option<&crate::pet_import::ImportedPet>,
+    digimon: Option<&crate::digimon::DigimonStatus>,
+) -> PetState {
     let selected = snapshot.selected();
     let phase = selected.map(|s| s.phase);
-    let (behavior, label, row, frames) = if snapshot.unavailable && selected.is_none() {
+    let (behavior, label, row, default_frames) = if snapshot.unavailable && selected.is_none() {
         ("unknown", "状态不全", 6, 6)
     } else {
         match phase {
@@ -55,6 +66,28 @@ pub fn project(snapshot: &Snapshot) -> PetState {
             None => ("idle", "空闲", 0, 6),
         }
     };
+    let row_index = usize::from(row);
+    let custom_frames = pet
+        .and_then(|p| p.row_frames.get(row_index).copied())
+        .filter(|&n| n > 0);
+    let frames = custom_frames.unwrap_or(default_frames);
+    let custom_durations = pet
+        .and_then(|p| p.row_durations_ms.get(row_index))
+        .filter(|d| d.len() == usize::from(frames) && d.iter().all(|&ms| ms > 0))
+        .cloned();
+    let frame_durations_ms = custom_durations.unwrap_or_else(|| {
+        let base = PET_FRAME_DURATIONS[row_index];
+        if base.len() == usize::from(frames) {
+            base.to_vec()
+        } else {
+            vec![FRAME_MS; usize::from(frames)]
+        }
+    });
+    let columns = pet
+        .map(|p| p.columns)
+        .filter(|&c| c > 0 && c != 8)
+        .and_then(|c| u8::try_from(c).ok());
+    let skill_name = digimon.and_then(|d| crate::digimon::skill_for_phase(d, phase));
     let key = format!(
         "{}:{}:{}",
         selected.map(|s| s.id.as_str()).unwrap_or(""),
@@ -80,14 +113,19 @@ pub fn project(snapshot: &Snapshot) -> PetState {
         row,
         frames,
         frame_ms: FRAME_MS,
-        frame_durations_ms: PET_FRAME_DURATIONS[row as usize].to_vec(),
+        frame_durations_ms,
         key,
         active_count: snapshot.active_count(),
         phase_counts: snapshot.phase_counts(),
+        columns,
+        skill_name,
     }
 }
 pub fn same_animation(a: &PetState, b: &PetState) -> bool {
-    a.row == b.row && a.frames == b.frames && effective_durations(a) == effective_durations(b)
+    a.row == b.row
+        && a.frames == b.frames
+        && a.columns == b.columns
+        && effective_durations(a) == effective_durations(b)
 }
 fn effective_durations(state: &PetState) -> Vec<u64> {
     let values = if state.frame_durations_ms.is_empty() {
@@ -640,10 +678,19 @@ pub fn project_orbit(
 }
 /// Loop the selected behavior until the session state changes, keeping its label accurate.
 pub fn frame(state: &PetState, elapsed_ms: u64, reduced: bool) -> u32 {
+    frame_for_columns(
+        state,
+        u32::from(state.columns.unwrap_or(8)),
+        elapsed_ms,
+        reduced,
+    )
+}
+pub fn frame_for_columns(state: &PetState, columns: u32, elapsed_ms: u64, reduced: bool) -> u32 {
+    let cols = columns.max(1);
     if reduced {
-        return u32::from(state.row) * 8;
+        return u32::from(state.row) * cols;
     }
-    u32::from(state.row) * 8 + frame_timing(state, elapsed_ms).0
+    u32::from(state.row) * cols + frame_timing(state, elapsed_ms).0
 }
 /// Time to the next actual atlas frame; static/reduced states need no timer.
 pub fn next_frame_delay(state: &PetState, elapsed_ms: u64, reduced: bool) -> Option<u64> {

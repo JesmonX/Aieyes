@@ -8,9 +8,10 @@ enum PetAppearance {
         let font = NSFont.systemFont(ofSize:max(11,12 * scale),weight:.medium)
         return ceil((L(label) as NSString).boundingRect(with:NSSize(width:126 * scale,height:1000),options:[.usesLineFragmentOrigin,.usesFontLeading],attributes:[.font:font]).height) + 6 * scale
     }
-    static func width(hasOrbit: Bool = false, scale: Double) -> CGFloat {
+    static func width(hasOrbit: Bool = false, digimonAmbientRight: Bool = false, scale: Double) -> CGFloat {
         let pad = PetOrbitLayout.padding(hasOrbit: hasOrbit, scale: scale)
-        return (PetOrbitLayout.baseWidth * scale) + pad.x * 2
+        let extraRight: CGFloat = (digimonAmbientRight && !hasOrbit) ? DigimonVisual.ambientPadRight * scale : 0
+        return (PetOrbitLayout.baseWidth * scale) + pad.x * 2 + extraRight
     }
     static func height(_ state:PetState, scale:Double, hasOrbit: Bool = false) -> CGFloat {
         let pad = PetOrbitLayout.padding(hasOrbit: hasOrbit, scale: scale)
@@ -42,7 +43,8 @@ private enum PetSprites {
         let image: CGImage, frames: [[CGImage]]
         init(_ image: CGImage, asset: ImportedPet) {
             self.image = image
-            frames = (0..<asset.rows).map { row in (0..<8).compactMap { image.cropping(to: CGRect(x: $0 * asset.cellWidth, y: row * asset.cellHeight, width: asset.cellWidth, height: asset.cellHeight)) } }
+            let cols = asset.effectiveColumns
+            frames = (0..<asset.rows).map { row in (0..<cols).compactMap { image.cropping(to: CGRect(x: $0 * asset.cellWidth, y: row * asset.cellHeight, width: asset.cellWidth, height: asset.cellHeight)) } }
         }
     }
     private static func key(_ asset: ImportedPet) -> NSString { (asset.spritePath + ":" + asset.contentHash) as NSString }
@@ -57,10 +59,11 @@ private enum PetSprites {
         let cg: CGImage
         if let known = cache.object(forKey: key) { cg = known.image }
         else {
-            guard let image = NSImage(contentsOfFile: asset.spritePath), let decoded = image.cgImage(forProposedRect: nil, context: nil, hints: nil), decoded.width == asset.cellWidth * 8, decoded.height == asset.cellHeight * asset.rows else { return [] }
+            guard let image = NSImage(contentsOfFile: asset.spritePath), let decoded = image.cgImage(forProposedRect: nil, context: nil, hints: nil), decoded.width == asset.cellWidth * asset.effectiveColumns, decoded.height == asset.cellHeight * asset.rows else { return [] }
             cg = decoded; cache.setObject(Atlas(cg, asset: asset), forKey: key, cost: cg.bytesPerRow * cg.height)
         }
-        return cached(asset, row: row) ?? (0..<8).compactMap { cg.cropping(to: CGRect(x: $0 * asset.cellWidth, y: row * asset.cellHeight, width: asset.cellWidth, height: asset.cellHeight)) }
+        let cols = asset.effectiveColumns
+        return cached(asset, row: row) ?? (0..<cols).compactMap { cg.cropping(to: CGRect(x: $0 * asset.cellWidth, y: row * asset.cellHeight, width: asset.cellWidth, height: asset.cellHeight)) }
     }
 }
 @MainActor private final class PetFrameStore: ObservableObject {
@@ -182,9 +185,25 @@ private struct PetSpriteView: View {
         var value = state
         if value.row != frames.row {
             value.row = frames.row
-            value.frames = CoreContract.petFrameDurations[frames.row].count
-            value.frameDurationsMs = CoreContract.petFrameDurations[frames.row]
+            if let customFrames = asset?.rowFrames, customFrames.indices.contains(frames.row), customFrames[frames.row] > 0 {
+                value.frames = customFrames[frames.row]
+                if let customDurations = asset?.rowDurationsMs, customDurations.indices.contains(frames.row), customDurations[frames.row].count == value.frames {
+                    value.frameDurationsMs = customDurations[frames.row]
+                } else {
+                    value.frameDurationsMs = Array(repeating: 100, count: value.frames)
+                }
+            } else {
+                value.frames = CoreContract.petFrameDurations[frames.row].count
+                value.frameDurationsMs = CoreContract.petFrameDurations[frames.row]
+            }
         }
+        if let customFrames = asset?.rowFrames, customFrames.indices.contains(value.row), customFrames[value.row] > 0 {
+            value.frames = customFrames[value.row]
+            if let customDurations = asset?.rowDurationsMs, customDurations.indices.contains(value.row), customDurations[value.row].count == value.frames {
+                value.frameDurationsMs = customDurations[value.row]
+            }
+        }
+        if let cols = asset?.columns, cols > 0 { value.columns = cols }
         if uniformTiming { value.frameDurationsMs = Array(repeating: 100, count: value.frames) }
         return value
     }
@@ -228,19 +247,21 @@ private struct PetView: View {
         let playing = enabled && live.petVisible && !live.suspended
         let agents = orbit.agents
         let hasOrbit = !agents.isEmpty
+        let digimon = live.digimon?.enabled == true ? live.digimon : nil
+        let showAmbientRight = digimon?.alwaysShowProgress == true
         let pad = PetOrbitLayout.padding(hasOrbit: hasOrbit, scale: scale)
         let baseHeight = PetAppearance.height(state, scale: scale, hasOrbit: false)
-        let totalWidth = PetAppearance.width(hasOrbit: hasOrbit, scale: scale)
+        let totalWidth = PetAppearance.width(hasOrbit: hasOrbit, digimonAmbientRight: showAmbientRight, scale: scale)
         let totalHeight = PetAppearance.height(state, scale: scale, hasOrbit: hasOrbit)
         let slots = PetOrbitLayout.slots(count: agents.count, scale: scale)
         ZStack(alignment: .topLeading) {
             VStack(spacing: 0) {
                 PetSpriteView(state: state, asset: live.asset, scale: scale, enabled: playing)
                     .overlay { PetCelebration(trigger: celebrations, scale: scale) }
-                    // A session that just finished, or a quota reset the core confirmed, gets one burst.
-                    // The sprite row stays the core's choice; the burst only plays over it.
+                    // A session that just finished, a quota reset, or a Digimon evolution gets a burst.
                     .onChange(of: state) { old, new in if new.behavior == "success", old.behavior != "success" { celebrate(playing) } }
                     .onChange(of: resets.confirmedResets) { _, _ in celebrate(playing) }
+                    .onChange(of: live.digimonEvolutions) { _, _ in celebrate(playing) }
                     .onReceive(NotificationCenter.default.publisher(for: Notification.Name("aieyes.eventFeedback"))) { _ in celebrate(playing) }
                 Text(L(state.label)).font(.system(size: max(11,12 * scale), weight: .medium))
                     .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
@@ -251,6 +272,11 @@ private struct PetView: View {
             }
             .frame(width: PetOrbitLayout.baseWidth * scale, height: baseHeight)
             .offset(x: pad.x, y: pad.top)
+
+            if let digimon, showAmbientRight {
+                DigimonAmbientGauge(status: digimon, scale: scale)
+                    .offset(x: pad.x + (PetOrbitLayout.baseWidth + 3) * scale, y: pad.top + 36 * scale)
+            }
 
             if hasOrbit {
                 ForEach(Array(zip(agents.indices, agents)), id: \.1.id) { index, agent in
@@ -324,10 +350,12 @@ private final class PetHost: NSHostingView<PetView> {
     var openOrbit: ((NSView, PetOrbitAgent, NSRect, NSRectEdge) -> Void)?
     var onDragStart: (() -> Void)?
     var onDragEnd: (() -> Void)?
+    var onHoverChanged: ((Bool) -> Void)?
     var settings: (() -> Void)?
     var petSettings: (() -> Void)?
     weak var orbit: PetOrbitStore?
     private var defaultToolTip: String?
+    private var hoveringPet = false
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = convert(point, from: superview)
@@ -379,9 +407,12 @@ private final class PetHost: NSHostingView<PetView> {
             if orbit.hoveredProvider != hit.agent.provider { orbit.hoveredProvider = hit.agent.provider }
             let tip = hit.agent.tooltip
             if toolTip != tip { toolTip = tip }
+            if hoveringPet { hoveringPet = false; onHoverChanged?(false) }
         } else {
             if orbit.hoveredProvider != nil { orbit.hoveredProvider = nil }
             if toolTip != defaultToolTip { toolTip = defaultToolTip }
+            let overPet = !dragging && point.map { opaque(at: $0) } == true
+            if hoveringPet != overPet { hoveringPet = overPet; onHoverChanged?(overPet) }
         }
     }
 
@@ -394,8 +425,13 @@ private final class PetHost: NSHostingView<PetView> {
             if sprite.bounds.contains(local) { return sprite.opaque(at:local) }
             // The measured status label is independently clickable, bounded to the base sprite column.
             let rect = sprite.convert(sprite.bounds,to:self)
-            let horizontal = point.x >= rect.minX - 6 * currentScale() && point.x <= rect.maxX + 6 * currentScale()
-            return horizontal && (isFlipped ? point.y >= rect.maxY : point.y <= rect.minY)
+            let scale = currentScale()
+            let horizontal = point.x >= rect.minX - 6 * scale && point.x <= rect.maxX + 6 * scale
+            if horizontal && (isFlipped ? point.y >= rect.maxY : point.y <= rect.minY) { return true }
+            // Include the slender right-side ambient Digimon evolution bar for effortless hover inspection.
+            let inAmbientBarX = point.x >= rect.maxX && point.x <= rect.maxX + (DigimonVisual.ambientPadRight + 4) * scale
+            let inAmbientBarY = point.y >= rect.minY + 12 * scale && point.y <= rect.maxY - 12 * scale
+            return inAmbientBarX && inAmbientBarY
         }
         return true
     }
@@ -462,6 +498,8 @@ private final class PetHost: NSHostingView<PetView> {
 }
 @MainActor final class PetWindowController {
     private let panel: NSPanel
+    private var hoverPanel: NSPanel?
+    private var hoveringPet = false
     private weak var model: AppModel?
     let orbit: PetOrbitStore
     var window: NSWindow { panel }
@@ -503,7 +541,12 @@ private final class PetHost: NSHostingView<PetView> {
         panel = PetPanel(contentRect: NSRect(x: 0,y: 0,width: 144,height: 168), styleMask: [.borderless,.nonactivatingPanel], backing: .buffered, defer: false)
         panel.title=L("Aieyes 宠物"); panel.isOpaque=false; panel.backgroundColor = .clear; panel.hasShadow=false
         panel.level = .floating; panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary]; panel.hidesOnDeactivate=false
-        let host=PetHost(rootView: PetView(model:model, orbit: orbit)); host.sizingOptions=[]; host.open=open; host.openOrbit=openOrbit; host.onDragStart=onDragStart; host.onDragEnd=onDragEnd; host.orbit=orbit; panel.contentView=host
+        let host=PetHost(rootView: PetView(model:model, orbit: orbit)); host.sizingOptions=[]; host.open=open; host.openOrbit=openOrbit; host.onDragStart={ [weak self] in self?.hideDigimonHover(); onDragStart?() }; host.onDragEnd=onDragEnd; host.orbit=orbit; panel.contentView=host
+        host.onHoverChanged = { [weak self] hovering in
+            guard let self else { return }
+            self.hoveringPet = hovering
+            self.syncDigimonHover()
+        }
         host.update = checkUpdates
         orbit.openAgent = { [weak host] agent in
             guard let host, let hit = host.orbitAnchor(for: agent.provider) else { return }
@@ -518,6 +561,12 @@ private final class PetHost: NSHostingView<PetView> {
             guard let self else { return }
             self.petState = state
             self.resize()
+            self.syncDigimonHover()
+        }.store(in: &subscriptions)
+        model.live.$digimon.sink { [weak self] _ in
+            guard let self else { return }
+            self.resize()
+            self.syncDigimonHover()
         }.store(in: &subscriptions)
         hasOrbit = !orbit.agents.isEmpty
         orbit.$agents.sink { [weak self] agents in
@@ -564,8 +613,9 @@ private final class PetHost: NSHostingView<PetView> {
     private func resize() {
         let scale = PetAppearance.scale(UserDefaults.standard.double(forKey: "aieyes.pet.scale"))
         let nextPad = PetOrbitLayout.padding(hasOrbit: hasOrbit, scale: scale)
+        let digimonAmbientRight = model?.live.digimon?.enabled == true && model?.live.digimon?.alwaysShowProgress == true
         let size = NSSize(
-            width: PetAppearance.width(hasOrbit: hasOrbit, scale: scale),
+            width: PetAppearance.width(hasOrbit: hasOrbit, digimonAmbientRight: digimonAmbientRight, scale: scale),
             height: PetAppearance.height(petState, scale: scale, hasOrbit: hasOrbit)
         )
         guard panel.frame.size != size || appliedPadding.x != nextPad.x || appliedPadding.top != nextPad.top else { return }
@@ -661,7 +711,67 @@ private final class PetHost: NSHostingView<PetView> {
         if reduced { panel.alphaValue = 1; return }
         NSAnimationContext.runAnimationGroup { context in context.duration = Self.fadeDuration; panel.animator().alphaValue = 1 }
     }
+    private func hideDigimonHover() {
+        hoveringPet = false
+        hoverPanel?.orderOut(nil)
+    }
+    private func syncDigimonHover() {
+        guard hoveringPet, isVisibleOnDesktop, !isDraggingPet,
+              let digimon = model?.live.digimon, digimon.enabled else {
+            hoverPanel?.orderOut(nil)
+            return
+        }
+        let cardView = DigimonHoverCardView(status: digimon, behavior: petState.behavior)
+        let cardPanel: NSPanel
+        if let existing = hoverPanel {
+            cardPanel = existing
+            if let hosting = existing.contentView as? NSHostingView<DigimonHoverCardView> {
+                hosting.rootView = cardView
+            } else {
+                existing.contentView = NSHostingView(rootView: cardView)
+            }
+        } else {
+            let created = PetPanel(
+                contentRect: NSRect(x: 0, y: 0, width: DigimonVisual.hoverCardWidth, height: DigimonVisual.hoverCardHeight),
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            created.isOpaque = false
+            created.backgroundColor = .clear
+            created.hasShadow = true
+            created.ignoresMouseEvents = true
+            created.level = .floating
+            created.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            created.hidesOnDeactivate = false
+            created.contentView = NSHostingView(rootView: cardView)
+            hoverPanel = created
+            cardPanel = created
+        }
+        let fitting = cardPanel.contentView?.fittingSize ?? NSSize(width: DigimonVisual.hoverCardWidth, height: DigimonVisual.hoverCardHeight)
+        let size = NSSize(width: DigimonVisual.hoverCardWidth, height: max(84, ceil(fitting.height)))
+        let petFrame = panel.frame
+        let screenArea = NSScreen.screens.first(where: { $0.frame.intersects(petFrame) })?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let gap: CGFloat = 6
+        let rightX = petFrame.maxX + gap
+        let leftX = petFrame.minX - size.width - gap
+        let x: CGFloat
+        if rightX + size.width <= screenArea.maxX {
+            x = rightX
+        } else if leftX >= screenArea.minX {
+            x = leftX
+        } else {
+            x = max(screenArea.minX, min(rightX, screenArea.maxX - size.width))
+        }
+        let idealY = petFrame.midY - size.height / 2 + 8
+        let y = max(screenArea.minY, min(idealY, screenArea.maxY - size.height))
+        cardPanel.setFrame(NSRect(origin: NSPoint(x: x, y: y), size: size), display: true)
+        if !cardPanel.isVisible {
+            cardPanel.orderFrontRegardless()
+        }
+    }
     private func hidePanel(animated: Bool) {
+        hideDigimonHover()
         visibilityGeneration += 1
         guard panel.isVisible else { return }
         guard animated && !Motion.reduced else { panel.orderOut(nil); panel.alphaValue = 1; return }

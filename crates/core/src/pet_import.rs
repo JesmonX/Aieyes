@@ -57,6 +57,10 @@ pub struct ImportedPet {
     pub rows: u32,
     pub cell_width: u32,
     pub cell_height: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub row_frames: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub row_durations_ms: Vec<Vec<u64>>,
     pub source: Option<String>,
     pub creator: Option<String>,
     #[serde(default)]

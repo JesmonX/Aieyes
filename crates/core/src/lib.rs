@@ -19,6 +19,7 @@ mod codex_routes;
 pub mod contracts;
 mod copilot_auth;
 pub mod credentials;
+pub mod digimon;
 pub mod estimates;
 pub mod file_lock;
 mod harness_history;
@@ -639,7 +640,19 @@ impl Engine {
                     let _ = self.store.queue_webhook(&settings, kind, title, text, data);
                 }
                 let mut value = serde_json::to_value(&snapshot)?;
-                value["pet"] = serde_json::to_value(pets::project(&snapshot))?;
+                let digimon_active = digimon::active_pet(&self.store).ok().flatten();
+                let digimon_status = digimon_active
+                    .as_ref()
+                    .map(|(_, status)| status.clone())
+                    .or_else(|| digimon::status(&self.store).ok());
+                value["pet"] = serde_json::to_value(pets::project_for_pet(
+                    &snapshot,
+                    digimon_active.as_ref().map(|(pet, _)| pet),
+                    digimon_status.as_ref(),
+                ))?;
+                if let Some(status) = digimon_status {
+                    value["digimon"] = serde_json::to_value(status)?;
+                }
                 value["summary"] = json!(snapshot.summary());
                 value["phase"] = serde_json::to_value(snapshot.phase())?;
                 value["activeCount"] = json!(snapshot.active_count());
@@ -664,6 +677,13 @@ impl Engine {
             "pets.asset" => pet_import::asset(
                 &self.store,
                 params["libraryId"].as_str().context("请选择库中的桌宠")?,
+            ),
+            "pets.digimon.status" => Ok(serde_json::to_value(digimon::status(&self.store)?)?),
+            "pets.digimon.configure" => digimon::configure(&self.store, &params),
+            "pets.digimon.asset" => digimon::stage_asset(
+                &self.store,
+                params["lineId"].as_str(),
+                params["stageId"].as_str().context("请指定数码兽阶段")?,
             ),
             "sessions.hooks.status" | "sessions.hooks.repair" | "sessions.hooks.remove" => {
                 session_hooks::call(&self.store.settings()?, method, &params)

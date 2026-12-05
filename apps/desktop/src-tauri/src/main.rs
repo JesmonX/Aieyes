@@ -22,6 +22,7 @@ mod notifications;
 mod outbound;
 #[cfg(target_os = "windows")]
 mod passive_window;
+mod pet_digimon;
 #[cfg(any(target_os = "windows", target_os = "linux", test))]
 mod pet_frames;
 mod pet_icons;

@@ -368,6 +368,9 @@ struct SettingsView: View {
                 PetTimingControl()
                 PetLibraryView(model: model)
             }
+            Section(L("数码兽桌宠（实验性）")) {
+                DigimonSettingsSection(model: model)
+            }
             Section(L("等待输入快捷交互")) {
                 PetInteractionSettingsView(store: model.interaction)
             }

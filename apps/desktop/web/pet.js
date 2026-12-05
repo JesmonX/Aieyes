@@ -1,10 +1,60 @@
 /* Sprite rendering only; the core owns agent-state priority and animation choice. */
 (() => {
   const sprite = document.querySelector('#pet-sprite'),ball = document.querySelector('#ball');
+  const ambientBar = document.querySelector('#digimon-ambient'),ambientFill = document.querySelector('#digimon-ambient-fill');
+  const hoverCard = document.querySelector('#digimon-hover-card');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-  let state = null,start = 0,timer = null,enabled = false,frames = [],assetKey = null,loading = null,scale = 1,painted = null,animationSignature = '';
+  let state = null,digimon = null,hovered = false,start = 0,timer = null,enabled = false,frames = [],assetKey = null,loading = null,scale = 1,painted = null,animationSignature = '';
   const context = sprite?.getContext('2d', { alpha: true });
   const frame = window.AieyesPetAnimation.frame;
+  function compactTokens(value) {
+    const abs = Math.max(0, Number(value) || 0);
+    if (abs >= 1e9) { const s = abs / 1e9; return (s >= 10 ? s.toFixed(1) : s.toFixed(2)) + 'B'; }
+    if (abs >= 1e6) { const s = abs / 1e6; return (s >= 100 ? s.toFixed(0) : s.toFixed(1)) + 'M'; }
+    if (abs >= 1e3) return (abs / 1e3).toFixed(1) + 'K';
+    return String(Math.round(abs));
+  }
+  function digimonSkill(d, behavior) {
+    if (!d?.skills) return '';
+    const en = AieyesI18n.locale === 'en';
+    if (behavior === 'running') return en ? (d.skills.workingEn || d.skills.working || '') : (d.skills.working || '');
+    if (behavior === 'working') return en ? (d.skills.toolEn || d.skills.tool || '') : (d.skills.tool || '');
+    if (behavior === 'thinking') return en ? (d.skills.thinkingEn || d.skills.thinking || '') : (d.skills.thinking || '');
+    return '';
+  }
+  function renderDigimonHud() {
+    if (!ambientBar || !hoverCard) return;
+    if (!digimon?.enabled) {
+      ambientBar.hidden = true;
+      hoverCard.hidden = true;
+      delete document.body.dataset.digimon;
+      return;
+    }
+    const esc = (v) => window.AieyesUI ? window.AieyesUI.escapeHTML(v) : String(v ?? '');
+    const en = AieyesI18n.locale === 'en';
+    const progress = Math.max(0, Math.min(1, Number(digimon.progress) || 0));
+    const accent = digimon.accentHex || '#f58a2a';
+    ball.style.setProperty('--digimon-accent', accent);
+    document.body.dataset.digimon = String(digimon.stageId || 'active');
+    if (ambientFill) ambientFill.style.height = Math.round(progress * 100) + '%';
+    ambientBar.hidden = hovered || !digimon.alwaysShowProgress;
+    hoverCard.hidden = !hovered;
+    if (hovered) {
+      const name = en ? (digimon.stageNameEn || digimon.stageName || '') : (digimon.stageName || '');
+      const level = en ? (digimon.stageLevelEn || digimon.stageLevel || '') : (digimon.stageLevel || '');
+      const pct = digimon.isMaxStage ? 'MAX' : Math.round(progress * 100) + '%';
+      const nextName = en ? (digimon.nextStageNameEn || digimon.nextStageName || '') : (digimon.nextStageName || '');
+      const rem = digimon.isMaxStage ? AieyesI18n.t("已达究极形态") : nextName ? AieyesI18n.t("距 {0} 还差 {1}", nextName, compactTokens(digimon.tokensToNext)) : '';
+      const total = compactTokens(digimon.lifetimeTokens);
+      const count = Array.isArray(digimon.stages) ? digimon.stages.length : 6;
+      const activeIdx = Number(digimon.activeStageIndex) || 0;
+      const pips = Array.from({ length: count }, (_, i) => `<span class="digimon-hud-pip" data-done="${i <= activeIdx}" data-active="${i === activeIdx}"></span>`).join('');
+      const skill = digimonSkill(digimon, state?.behavior);
+      hoverCard.innerHTML = `<div class="digimon-hud-head"><strong>${esc(level)} · ${esc(name)}</strong><span class="digimon-hud-pct">${esc(pct)}</span></div><div class="digimon-hud-track"><span class="digimon-hud-fill" style="width:${Math.round(progress * 100)}%"></span></div><div class="digimon-hud-pips">${pips}</div><div class="digimon-hud-meta">${esc(total)}${rem ? ' · ' + esc(rem) : ''}</div>${skill ? `<div class="digimon-hud-skill">${esc(AieyesI18n.t("技能"))} · ${esc(skill)}</div>` : ''}`;
+    }
+  }
+  ball?.addEventListener('pointerenter', () => { hovered = true; renderDigimonHud(); });
+  ball?.addEventListener('pointerleave', () => { hovered = false; renderDigimonHud(); });
   function paint(force = true) {
     if (!state || !sprite) return;
     const index = frame(state, Math.max(0, performance.now() - start), reduced.matches);
@@ -43,11 +93,12 @@
       const sheet = new Image();sheet.src = result.imageDataUrl;await sheet.decode();
       if (loading !== key) return;
       const { cellWidth, cellHeight, rows } = result.pet;
+      const cols = Math.max(1, Math.trunc(Number(result.pet.columns)) || 8);
       // Crop at native resolution before interpolation. Adjacent atlas frames and
       // invisible RGB pixels must not bleed into a scaled frame's transparent edge.
-      frames = Array.from({ length: rows * 8 }, (_, index) => {
+      frames = Array.from({ length: rows * cols }, (_, index) => {
         const frame = document.createElement('canvas');frame.width = cellWidth;frame.height = cellHeight;
-        frame.getContext('2d').drawImage(sheet, index % 8 * cellWidth, Math.floor(index / 8) * cellHeight, cellWidth, cellHeight, 0, 0, cellWidth, cellHeight);
+        frame.getContext('2d').drawImage(sheet, index % cols * cellWidth, Math.floor(index / cols) * cellHeight, cellWidth, cellHeight, 0, 0, cellWidth, cellHeight);
         return frame;
       });
       assetKey = result.pet.spritePath;start = performance.now();sprite.dataset.asset = assetKey;sprite.dataset.rows = String(rows);
@@ -62,6 +113,7 @@
   window.__TAURI__?.event?.listen('desktop:celebrate', celebrate).catch(() => {});
   function update(info) {
     const previousBehavior = state?.behavior;
+    digimon = info.digimon?.enabled ? info.digimon : null;
     if (!info.nativePet) void loadAsset(info.petAsset);
     enabled = !!info.petEnabled && !info.nativePet && !info.panelOpen;
     scale = Number.isFinite(info.petScale) ? Math.min(2, Math.max(0.5, info.petScale)) : 1;
@@ -80,9 +132,11 @@
       document.querySelector('#phase').textContent = label;
       const orbitAgents = Array.isArray(info.petOrbit) ? info.petOrbit : [];
       const padX = orbitAgents.length ? 44 : 0, padTop = orbitAgents.length ? 44 : 0;
-      ball.style.width = (144 + padX * 2) * scale + 'px';
+      const digimonPad = digimon?.alwaysShowProgress && !orbitAgents.length ? 14 : 0;
+      ball.style.width = (144 + padX * 2 + digimonPad) * scale + 'px';
       ball.style.height = (padTop + 168 + 18 * (label.split('\n').length - 1)) * scale + 'px';
       if (sprite) sprite.style.marginTop = padTop * scale + 'px';
+      renderDigimonHud();
       const orbitLayer = document.querySelector('#pet-orbit-layer');
       if (orbitLayer) {
         const anglesMap = { 1: [-90], 2: [-132, -48], 3: [-155, -90, -25], 4: [-168, -116, -64, -12], 5: [-176, -133, -90, -47, -4], 6: [-180, -144, -108, -72, -36, 0], 7: [-184, -153, -121, -90, -59, -27, 4] };

@@ -4,6 +4,8 @@ pub(crate) struct Sprite {
     pub(crate) frames: Vec<Vec<u8>>,
     pub(crate) cell_width: u32,
     pub(crate) cell_height: u32,
+    #[allow(dead_code)]
+    pub(crate) columns: u32,
 }
 impl Sprite {
     #[cfg(any(target_os = "windows", test))]
@@ -12,6 +14,7 @@ impl Sprite {
             frames: Vec::new(),
             cell_width: 0,
             cell_height: 0,
+            columns: 8,
         }
     }
     pub fn load(asset: &Value) -> Option<Self> {
@@ -24,11 +27,18 @@ impl Sprite {
             asset["cellWidth"].as_u64()? as u32,
             asset["cellHeight"].as_u64()? as u32,
         );
+        let columns = asset["columns"]
+            .as_u64()
+            .and_then(|c| u32::try_from(c).ok())
+            .filter(|&c| c > 0)
+            .unwrap_or(8);
+        let rows = asset["rows"].as_u64()? as u32;
         if cell_width == 0
             || cell_height == 0
+            || rows == 0
             || u64::from(width) * u64::from(height) > 16_000_000
-            || width != cell_width * 8
-            || height != cell_height * asset["rows"].as_u64()? as u32
+            || width != cell_width.checked_mul(columns)?
+            || height != cell_height.checked_mul(rows)?
         {
             return None;
         }
@@ -48,12 +58,12 @@ impl Sprite {
             }
         }
         // Isolate cells before resampling; the next animation frame is not an edge pixel.
-        let frames = (0..8 * height / cell_height)
+        let frames = (0..columns * rows)
             .map(|index| {
                 let mut frame = vec![0; (cell_width * cell_height * 4) as usize];
                 for y in 0..cell_height {
-                    let src = ((index / 8 * cell_height + y) * width + index % 8 * cell_width)
-                        as usize
+                    let src = ((index / columns * cell_height + y) * width
+                        + index % columns * cell_width) as usize
                         * 4;
                     let dst = (y * cell_width * 4) as usize;
                     frame[dst..dst + (cell_width * 4) as usize]
@@ -66,6 +76,7 @@ impl Sprite {
             frames,
             cell_width,
             cell_height,
+            columns,
         })
     }
 }
@@ -97,5 +108,26 @@ mod tests {
         assert!(Sprite::empty().frames.is_empty());
         asset["cellWidth"] = 0.into();
         assert!(Sprite::load(&asset).is_none());
+
+        let mut custom = tempfile::NamedTempFile::new().unwrap();
+        let mut encoder = png::Encoder::new(&mut custom, 6, 9);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let pixels = vec![255u8; 6 * 9 * 4];
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&pixels)
+            .unwrap();
+        let sprite = Sprite::load(&serde_json::json!({
+            "spritePath": custom.path(),
+            "cellWidth": 1,
+            "cellHeight": 1,
+            "columns": 6,
+            "rows": 9
+        }))
+        .unwrap();
+        assert_eq!(sprite.columns, 6);
+        assert_eq!(sprite.frames.len(), 54);
     }
 }

@@ -83,6 +83,11 @@ struct LabelSpec {
     /// Active-session count at the top right, when enabled: (text, fill, ink).
     badge: Option<(String, u32, u32)>,
     has_orbit: bool,
+    dark: bool,
+    contrast: bool,
+    digimon: Option<crate::pet_digimon::DigimonHudData>,
+    hovered: bool,
+    flip_left: bool,
 }
 #[derive(Default)]
 struct LabelCache {
@@ -100,6 +105,8 @@ pub(super) unsafe fn paint(
     orbit_agents: &[aieyes_core::pets::PetOrbitAgent],
     orbit_hover: Option<usize>,
     orbit_elapsed_ms: u64,
+    hovered: bool,
+    flip_left: bool,
     renderer: &mut Renderer,
 ) {
     let mut rect = RECT::default();
@@ -130,6 +137,8 @@ pub(super) unsafe fn paint(
         orbit_agents,
         orbit_hover,
         orbit_elapsed_ms,
+        hovered,
+        flip_left,
         &mut renderer.label,
     );
     let blend = BLENDFUNCTION {
@@ -170,11 +179,17 @@ unsafe fn draw_cached(
     orbit_agents: &[aieyes_core::pets::PetOrbitAgent],
     orbit_hover: Option<usize>,
     orbit_elapsed_ms: u64,
+    hovered: bool,
+    flip_left: bool,
     label_cache: &mut LabelCache,
 ) {
     let has_orbit = !orbit_agents.is_empty();
     let (pad_x, pad_top) = aieyes_core::pets::orbit_padding(has_orbit);
-    let logical_w = (aieyes_core::pets::BASE_WIDTH + pad_x * 2.0) as f32;
+    let digimon = crate::pet_digimon::parse_hud(info);
+    let (extra_left, extra_right) =
+        crate::pet_digimon::extra_padding(digimon.as_ref(), hovered, flip_left);
+    let origin_x = pad_x + extra_left;
+    let logical_w = (aieyes_core::pets::BASE_WIDTH + pad_x * 2.0 + extra_left + extra_right) as f32;
     let scale = width as f32 / logical_w;
     let dark = info["dark"] == true;
     let contrast = high_contrast();
@@ -209,7 +224,7 @@ unsafe fn draw_cached(
             GdipDrawImageRectRect(
                 graphics,
                 image.cast(),
-                pad_x as f32 + 6.0,
+                origin_x as f32 + 6.0,
                 pad_top as f32,
                 132.0,
                 143.0,
@@ -225,6 +240,7 @@ unsafe fn draw_cached(
             GdipDisposeImage(image.cast());
         }
         if has_orbit {
+            GdipTranslateWorldTransform(graphics, extra_left as f32, 0.0, MatrixOrderPrepend);
             draw_orbit_nodes(
                 graphics,
                 font,
@@ -290,6 +306,11 @@ unsafe fn draw_cached(
         dot,
         badge,
         has_orbit,
+        dark,
+        contrast,
+        digimon,
+        hovered,
+        flip_left,
     };
     if label_cache
         .key
@@ -741,12 +762,315 @@ unsafe fn draw_orbit_nodes(
     }
 }
 
+unsafe fn stroke_round_rect(
+    graphics: *mut GpGraphics,
+    color: u32,
+    line_width: f32,
+    rect: RectF,
+    diameter: f32,
+) {
+    let (mut pen, mut path) = (null_mut(), null_mut());
+    if GdipCreatePen1(color, line_width, UnitPixel, &mut pen) == GDI_OK {
+        if GdipCreatePath(FillModeWinding, &mut path) == GDI_OK {
+            let RectF {
+                X: x,
+                Y: y,
+                Width: w,
+                Height: h,
+            } = rect;
+            for (left, top, angle) in [
+                (x, y, 180.0),
+                (x + w - diameter, y, 270.0),
+                (x + w - diameter, y + h - diameter, 0.0),
+                (x, y + h - diameter, 90.0),
+            ] {
+                GdipAddPathArc(path, left, top, diameter, diameter, angle, 90.0);
+            }
+            GdipClosePathFigure(path);
+            GdipDrawPath(graphics, pen, path);
+            GdipDeletePath(path);
+        }
+        GdipDeletePen(pen);
+    }
+}
+
+unsafe fn draw_digimon_hud(
+    graphics: *mut GpGraphics,
+    font: *mut GpFont,
+    hud: &crate::pet_digimon::DigimonHudData,
+    origin_x: f32,
+    pad_top: f32,
+    spec: &LabelSpec,
+) {
+    let (dark, contrast, hovered, flip_left) =
+        (spec.dark, spec.contrast, spec.hovered, spec.flip_left);
+    let accent = if contrast {
+        system_argb(COLOR_HIGHLIGHT)
+    } else {
+        argb(255, hud.accent_rgb)
+    };
+    if !hovered {
+        if !hud.always_show_progress {
+            return;
+        }
+        // Ambient right-side whisper-thin vertical evolution gauge.
+        let bar_w = 3.5_f32;
+        let bar_h = 76.0_f32;
+        let x = origin_x + 144.0 + 4.5;
+        let y = pad_top + 32.0;
+        let track = if contrast {
+            system_argb(COLOR_GRAYTEXT)
+        } else if dark {
+            0x28ffffff
+        } else {
+            0x20182436
+        };
+        fill_round_rect(
+            graphics,
+            track,
+            RectF {
+                X: x,
+                Y: y,
+                Width: bar_w,
+                Height: bar_h,
+            },
+            bar_w,
+        );
+        let fill_h = (bar_h * hud.progress as f32).max(bar_w);
+        let fill_color = if contrast {
+            accent
+        } else {
+            argb(if hud.is_max_stage { 148 } else { 118 }, hud.accent_rgb)
+        };
+        fill_round_rect(
+            graphics,
+            fill_color,
+            RectF {
+                X: x,
+                Y: y + bar_h - fill_h,
+                Width: bar_w,
+                Height: fill_h,
+            },
+            bar_w,
+        );
+        if hud.progress > 0.04 && !hud.is_max_stage {
+            let mut brush = null_mut();
+            let tip = if contrast {
+                accent
+            } else {
+                argb(200, hud.accent_rgb)
+            };
+            GdipCreateSolidFill(tip, &mut brush);
+            GdipFillEllipse(graphics, brush.cast(), x, y + bar_h - fill_h, bar_w, bar_w);
+            GdipDeleteBrush(brush.cast());
+        }
+        return;
+    }
+
+    // Hover mode: rich evolution HUD card anchored to the right (or flipped left near monitor edge).
+    let card_w = crate::pet_digimon::HOVER_CARD_WIDTH as f32;
+    let card_h = crate::pet_digimon::HOVER_CARD_HEIGHT as f32;
+    let card_x = if flip_left {
+        0.0
+    } else {
+        origin_x + 144.0 + crate::pet_digimon::HOVER_CARD_GAP as f32
+    };
+    let card_y = pad_top + 16.0;
+    let bg = if contrast {
+        system_argb(COLOR_WINDOW)
+    } else if dark {
+        0xf21c2330
+    } else {
+        0xf5f8fafc
+    };
+    let border = if contrast {
+        system_argb(COLOR_WINDOWTEXT)
+    } else if dark {
+        0x449bb0d0
+    } else {
+        0x3364748b
+    };
+    let ink = if contrast {
+        system_argb(COLOR_WINDOWTEXT)
+    } else if dark {
+        0xfff1f5f9
+    } else {
+        0xff1e293b
+    };
+    let muted = if contrast {
+        system_argb(COLOR_WINDOWTEXT)
+    } else if dark {
+        0xff94a3b8
+    } else {
+        0xff64748b
+    };
+    let card = RectF {
+        X: card_x,
+        Y: card_y,
+        Width: card_w,
+        Height: card_h,
+    };
+    fill_round_rect(graphics, bg, card, 20.0);
+    stroke_round_rect(graphics, border, 1.0, card, 20.0);
+
+    let (mut left_fmt, mut right_fmt) = (null_mut(), null_mut());
+    GdipCreateStringFormat(0, 0, &mut left_fmt);
+    GdipSetStringFormatAlign(left_fmt, StringAlignmentNear);
+    GdipSetStringFormatLineAlign(left_fmt, StringAlignmentCenter);
+    GdipCreateStringFormat(0, 0, &mut right_fmt);
+    GdipSetStringFormatAlign(right_fmt, StringAlignmentFar);
+    GdipSetStringFormatLineAlign(right_fmt, StringAlignmentCenter);
+
+    let inner_x = card_x + 10.0;
+    let inner_w = card_w - 20.0;
+
+    // Row 1: Stage level · Name (left) & Progress % / MAX (right)
+    let title = format!("{} · {}", hud.stage_level, hud.stage_name);
+    let title_u16: Vec<u16> = title.encode_utf16().collect();
+    draw_text(
+        graphics,
+        font,
+        left_fmt,
+        &title_u16,
+        ink,
+        &RectF {
+            X: inner_x,
+            Y: card_y + 8.0,
+            Width: inner_w - 38.0,
+            Height: 18.0,
+        },
+    );
+    let pct_u16: Vec<u16> = hud.pct_text.encode_utf16().collect();
+    draw_text(
+        graphics,
+        font,
+        right_fmt,
+        &pct_u16,
+        accent,
+        &RectF {
+            X: inner_x + inner_w - 42.0,
+            Y: card_y + 8.0,
+            Width: 42.0,
+            Height: 18.0,
+        },
+    );
+
+    // Row 2: Horizontal evolution progress bar
+    let bar_y = card_y + 32.0;
+    let bar_h = 6.0;
+    let track = if dark { 0x33ffffff } else { 0x221e293b };
+    fill_round_rect(
+        graphics,
+        track,
+        RectF {
+            X: inner_x,
+            Y: bar_y,
+            Width: inner_w,
+            Height: bar_h,
+        },
+        bar_h,
+    );
+    let fill_w = (inner_w * hud.progress as f32).max(if hud.progress > 0.0 { bar_h } else { 0.0 });
+    if fill_w > 0.0 {
+        fill_round_rect(
+            graphics,
+            accent,
+            RectF {
+                X: inner_x,
+                Y: bar_y,
+                Width: fill_w,
+                Height: bar_h,
+            },
+            bar_h,
+        );
+    }
+
+    // Row 3: 6-stage evolution ladder pips
+    let pip_y = card_y + 44.0;
+    let count = hud.stage_count.max(1);
+    let step = if count > 1 {
+        (inner_w - 6.0) / (count - 1) as f32
+    } else {
+        0.0
+    };
+    for idx in 0..count {
+        let px = inner_x + idx as f32 * step;
+        let is_current = idx == hud.active_stage_index;
+        let is_done = idx <= hud.active_stage_index;
+        let r = if is_current { 6.0 } else { 4.5 };
+        let color = if is_done {
+            accent
+        } else if dark {
+            0x38ffffff
+        } else {
+            0x281e293b
+        };
+        let mut brush = null_mut();
+        GdipCreateSolidFill(color, &mut brush);
+        GdipFillEllipse(graphics, brush.cast(), px, pip_y + (6.0 - r) / 2.0, r, r);
+        GdipDeleteBrush(brush.cast());
+    }
+
+    // Row 4: Cumulative tokens & remaining to next evolution
+    let token_line = format!("{} · {}", hud.tokens_text, hud.remaining_text);
+    let token_u16: Vec<u16> = token_line.encode_utf16().collect();
+    draw_text(
+        graphics,
+        font,
+        left_fmt,
+        &token_u16,
+        muted,
+        &RectF {
+            X: inner_x,
+            Y: card_y + 58.0,
+            Width: inner_w,
+            Height: 18.0,
+        },
+    );
+
+    // Row 5: Active Digimon skill badge when working/tool/thinking
+    if let Some(skill) = &hud.skill_text {
+        let skill_u16: Vec<u16> = skill.encode_utf16().collect();
+        let pill = RectF {
+            X: inner_x,
+            Y: card_y + 82.0,
+            Width: inner_w,
+            Height: 22.0,
+        };
+        let pill_bg = if contrast {
+            system_argb(COLOR_WINDOW)
+        } else {
+            argb(if dark { 46 } else { 32 }, hud.accent_rgb)
+        };
+        fill_round_rect(graphics, pill_bg, pill, 10.0);
+        draw_text(
+            graphics,
+            font,
+            left_fmt,
+            &skill_u16,
+            accent,
+            &RectF {
+                X: inner_x + 6.0,
+                Y: card_y + 82.0,
+                Width: inner_w - 12.0,
+                Height: 22.0,
+            },
+        );
+    }
+
+    GdipDeleteStringFormat(left_fmt);
+    GdipDeleteStringFormat(right_fmt);
+}
+
 unsafe fn render_label(width: i32, height: i32, font: *mut GpFont, spec: &LabelSpec) -> Vec<u8> {
     let high = vec![0u8; (width * height * 4 * 9) as usize];
     let mut canvas = null_mut();
     let mut graphics = null_mut();
     let (pad_x, pad_top) = aieyes_core::pets::orbit_padding(spec.has_orbit);
-    let logical_w = (aieyes_core::pets::BASE_WIDTH + pad_x * 2.0) as f32;
+    let (extra_left, extra_right) =
+        crate::pet_digimon::extra_padding(spec.digimon.as_ref(), spec.hovered, spec.flip_left);
+    let origin_x = (pad_x + extra_left) as f32;
+    let logical_w = (aieyes_core::pets::BASE_WIDTH + pad_x * 2.0 + extra_left + extra_right) as f32;
     let scale = width as f32 / logical_w;
     if GdipCreateBitmapFromScan0(
         width * 3,
@@ -777,7 +1101,7 @@ unsafe fn render_label(width: i32, height: i32, font: *mut GpFont, spec: &LabelS
             (measured.ceil() + 28.0).clamp(30.0, 138.0)
         });
         let (x, y, h) = (
-            pad_x as f32 + (144.0 - w) / 2.0,
+            origin_x + (144.0 - w) / 2.0,
             pad_top as f32 + 145.0,
             area - 4.0,
         );
@@ -805,13 +1129,16 @@ unsafe fn render_label(width: i32, height: i32, font: *mut GpFont, spec: &LabelS
             let bw = measure_width(graphics, font, format, &count, &layout)
                 .map_or(20.0, |measured| (measured.ceil() + 10.0).max(20.0));
             let badge = RectF {
-                X: pad_x as f32 + 144.0 - bw,
+                X: origin_x + 144.0 - bw,
                 Y: pad_top as f32 + 18.0,
                 Width: bw,
                 Height: 20.0,
             };
             fill_round_rect(graphics, *fill, badge, 20.0);
             draw_text(graphics, font, format, &count, *ink, &badge);
+        }
+        if let Some(hud) = &spec.digimon {
+            draw_digimon_hud(graphics, font, hud, origin_x, pad_top as f32, spec);
         }
         GdipDeleteStringFormat(format);
         GdipDeleteGraphics(graphics);
@@ -863,6 +1190,8 @@ unsafe fn draw(
         &[],
         None,
         0,
+        false,
+        false,
         &mut LabelCache::default(),
     );
 }
@@ -948,6 +1277,11 @@ mod tests {
                         dot: 0xff7a879d,
                         badge,
                         has_orbit: false,
+                        dark: false,
+                        contrast: false,
+                        digimon: None,
+                        hovered: false,
+                        flip_left: false,
                     };
                     let pixels = render_label(
                         width,

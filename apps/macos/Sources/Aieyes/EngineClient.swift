@@ -532,6 +532,7 @@ struct AccountFlowResult {
         do {
             let selection: PetSelection = try await petEngine.call("pets.current")
             guard !stopped, revision == petSelectionRevision, !petImportBusy, petSelectionBusy == nil else { return }
+            if let digimon = selection.digimon { applyDigimonStatus(digimon, triggerEvolution: false) }
             if let error = selection.error {
                 if petImportError != error { petImportError = error }
                 if importedPet != nil { selectionLoaded = true; return }
@@ -556,6 +557,10 @@ struct AccountFlowResult {
     @Published var petLibraryError: String?
     @Published var petLibraryBusy = false
     @Published var petSelectionBusy: String?
+    @Published var digimonStatus: DigimonStatus? { didSet { if live.digimon != digimonStatus { live.digimon = digimonStatus } } }
+    @Published var digimonBusy = false
+    @Published var digimonError: String?
+    private var lastNaturalDigimonStage: Int?
     private let petEngine = EngineClient(configurationOnly: true)
     private var petSelectionRevision = 0
     private var petLibraryRevision = 0
@@ -571,8 +576,51 @@ struct AccountFlowResult {
             let result: PetSelection = try await petEngine.call("pets.import", params: ["input": input])
             if let error = result.error { throw ClientError.message(error) }
             if let pet = result.pet { importedPet = pet }
+            if let digimon = result.digimon { applyDigimonStatus(digimon, triggerEvolution: false) }
             await loadPetLibrary()
         } catch { petImportError = error.localizedDescription }
+    }
+    private func applyDigimonStatus(_ next: DigimonStatus, triggerEvolution: Bool) {
+        let previousStage = lastNaturalDigimonStage
+        if triggerEvolution, next.enabled, next.previewStage == nil,
+           let previousStage, next.naturalStageIndex > previousStage {
+            live.digimonEvolutions += 1
+        }
+        lastNaturalDigimonStage = next.naturalStageIndex
+        if digimonStatus != next { digimonStatus = next }
+    }
+    func loadDigimonStatus() async {
+        do {
+            let status: DigimonStatus = try await petEngine.call("pets.digimon.status")
+            guard !stopped else { return }
+            applyDigimonStatus(status, triggerEvolution: false)
+            digimonError = nil
+        } catch {
+            digimonError = error.localizedDescription
+        }
+    }
+    func configureDigimon(
+        enabled: Bool? = nil,
+        lineId: String? = nil,
+        alwaysShowProgress: Bool? = nil,
+        previewStage: Int? = nil,
+        updatePreview: Bool = false
+    ) async {
+        guard !digimonBusy else { return }
+        digimonBusy = true; digimonError = nil; petSelectionRevision += 1
+        defer { digimonBusy = false }
+        var params: [String: Any] = [:]
+        if let enabled { params["enabled"] = enabled }
+        if let lineId { params["lineId"] = lineId }
+        if let alwaysShowProgress { params["alwaysShowProgress"] = alwaysShowProgress }
+        if updatePreview { params["previewStage"] = previewStage as Any? ?? NSNull() }
+        do {
+            let result: DigimonConfigureResult = try await petEngine.call("pets.digimon.configure", params: params)
+            applyDigimonStatus(result.digimon, triggerEvolution: false)
+            if let pet = result.selection.pet { importedPet = pet }
+        } catch {
+            digimonError = error.localizedDescription
+        }
     }
     func loadPetLibrary() async {
         petLibraryRevision += 1
@@ -605,6 +653,7 @@ struct AccountFlowResult {
             let result: PetSelection = try await petEngine.call("pets.select", params: ["libraryId": pet.libraryKey])
             if let error = result.error { throw ClientError.message(error) }
             if let pet = result.pet { importedPet = pet }
+            if let digimon = result.digimon { applyDigimonStatus(digimon, triggerEvolution: false) }
             await loadPetLibrary()
         } catch { petImportError = error.localizedDescription }
     }
@@ -645,6 +694,13 @@ struct AccountFlowResult {
             guard !stopped, !installingUpdate, !Task.isCancelled else { return }
             sessionSounds.consume(result, preferences: settings.sessionSounds)
             sessions = result.sessions; sessionSources = result.sources ?? []; sessionsUnavailable = result.unavailable; petState = result.pet ?? .unknown; coreSessionSummary = result.summary
+            if let nextDigimon = result.digimon {
+                let stageChanged = nextDigimon.enabled && importedPet?.id != "digimon-\(nextDigimon.lineId)-\(nextDigimon.stageId)"
+                applyDigimonStatus(nextDigimon, triggerEvolution: true)
+                if stageChanged, !petImportBusy, petSelectionBusy == nil, !digimonBusy {
+                    Task { [weak self] in await self?.loadSelectedPet() }
+                }
+            }
             if !live.loaded { live.loaded = true }
         } catch {
             guard !stopped, !installingUpdate, !Task.isCancelled else { return }

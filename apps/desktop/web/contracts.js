@@ -978,6 +978,27 @@
       "refreshKey": null,
       "updateBehavior": "finish"
     },
+    "pets.digimon.status": {
+      "lane": "configuration",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "observe"
+    },
+    "pets.digimon.configure": {
+      "lane": "configuration",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "finish"
+    },
+    "pets.digimon.asset": {
+      "lane": "configuration",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "observe"
+    },
     "prices.list": {
       "lane": "main",
       "invalidates": [],
@@ -1918,7 +1939,7 @@
       "monochrome": false
     }
   },
-  "contractHash": "ee9efd8b15159559d5a67dde176dc58c2b54173bdefdd4c35d95b606e90bcccc",
+  "contractHash": "5aa71a78fa24fb02e005816db3bf6e5867fcc538d649e88f230bc137dedf2019",
   "petFrameDurations": [
     [
       280,

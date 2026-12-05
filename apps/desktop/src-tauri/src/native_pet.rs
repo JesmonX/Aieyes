@@ -115,6 +115,7 @@ struct Surface {
     press: Cell<Option<(POINT, RECT)>>,
     dragged: Cell<bool>,
     hover: Cell<bool>,
+    digimon_flip_left: Cell<bool>,
     dark: Cell<bool>,
     /// Requested by the app (pet mode, not hidden); `quiet` overrides it while set.
     wanted: Cell<bool>,
@@ -184,6 +185,7 @@ impl NativePet {
                     press: Cell::new(None),
                     dragged: Cell::new(false),
                     hover: Cell::new(false),
+                    digimon_flip_left: Cell::new(false),
                     dark: Cell::new(false),
                     wanted: Cell::new(false),
                     quiet: Cell::new(false),
@@ -505,7 +507,16 @@ unsafe fn pet_canvas_size(hwnd: HWND) -> (f64, f64, (f64, f64)) {
     let surface = &*pointer;
     let has_orbit = !surface.orbit_agents.borrow().is_empty();
     let (w, h) = aieyes_core::pets::canvas_size(&surface.pet_state.borrow(), has_orbit);
-    (w, h, aieyes_core::pets::orbit_padding(has_orbit))
+    let (orbit_x, orbit_top) = aieyes_core::pets::orbit_padding(has_orbit);
+    let hud = crate::pet_digimon::parse_hud(&surface.info.borrow());
+    let hovered = surface.hover.get() && !surface.dragged.get();
+    let (extra_left, extra_right) =
+        crate::pet_digimon::extra_padding(hud.as_ref(), hovered, surface.digimon_flip_left.get());
+    (
+        w + extra_left + extra_right,
+        h,
+        (orbit_x + extra_left, orbit_top),
+    )
 }
 unsafe fn pet_height(hwnd: HWND) -> f64 {
     pet_canvas_size(hwnd).1
@@ -910,7 +921,11 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
-            surface.hover.set(false);
+            let was_hover = surface.hover.replace(false);
+            surface.digimon_flip_left.set(false);
+            if was_hover && crate::pet_digimon::parse_hud(&surface.info.borrow()).is_some() {
+                reshape(hwnd);
+            }
             if surface.orbit_hover.replace(None).is_some() {
                 let title = format!(
                     "Aieyes · {} · 单击打开面板，右键菜单",
@@ -933,14 +948,36 @@ unsafe extern "system" fn window_proc(
                     dwHoverTime: 0,
                 };
                 let _ = TrackMouseEvent(&mut tracking);
-                let _ = InvalidateRect(Some(hwnd), None, false);
+                if crate::pet_digimon::parse_hud(&surface.info.borrow()).is_some()
+                    && !surface.dragged.get()
+                {
+                    let work = area(hwnd);
+                    let mut rect = RECT::default();
+                    let _ = GetWindowRect(hwnd, &mut rect);
+                    let scale = GetDpiForWindow(hwnd).max(96) as f64 / 96.0 * pet_scale(hwnd);
+                    let need = (crate::pet_digimon::HOVER_CARD_WIDTH
+                        + crate::pet_digimon::HOVER_CARD_GAP)
+                        * scale;
+                    surface
+                        .digimon_flip_left
+                        .set((rect.right as f64 + need) > work.right as f64);
+                    reshape(hwnd);
+                } else {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
             }
             let local_x = (lparam.0 & 0xffff) as i16 as f64;
             let local_y = ((lparam.0 >> 16) & 0xffff) as i16 as f64;
             let scale = GetDpiForWindow(hwnd).max(96) as f64 / 96.0 * pet_scale(hwnd);
+            let extra_left = crate::pet_digimon::extra_padding(
+                crate::pet_digimon::parse_hud(&surface.info.borrow()).as_ref(),
+                surface.hover.get() && !surface.dragged.get(),
+                surface.digimon_flip_left.get(),
+            )
+            .0;
             let hovered = {
                 let agents = surface.orbit_agents.borrow();
-                crate::pet_orbit::hit_test(local_x, local_y, scale, &agents)
+                crate::pet_orbit::hit_test(local_x - extra_left * scale, local_y, scale, &agents)
             };
             if surface.orbit_hover.replace(hovered) != hovered {
                 let tip = if let Some(index) = hovered {
@@ -999,10 +1036,21 @@ unsafe extern "system" fn window_proc(
                     let local_x = (lparam.0 & 0xffff) as i16 as f64;
                     let local_y = ((lparam.0 >> 16) & 0xffff) as i16 as f64;
                     let scale = GetDpiForWindow(hwnd).max(96) as f64 / 96.0 * pet_scale(hwnd);
+                    let extra_left = crate::pet_digimon::extra_padding(
+                        crate::pet_digimon::parse_hud(&surface.info.borrow()).as_ref(),
+                        surface.hover.get() && !surface.dragged.get(),
+                        surface.digimon_flip_left.get(),
+                    )
+                    .0;
                     let hit_provider = {
                         let agents = surface.orbit_agents.borrow();
-                        crate::pet_orbit::hit_test(local_x, local_y, scale, &agents)
-                            .and_then(|idx| agents.get(idx).map(|a| a.provider.clone()))
+                        crate::pet_orbit::hit_test(
+                            local_x - extra_left * scale,
+                            local_y,
+                            scale,
+                            &agents,
+                        )
+                        .and_then(|idx| agents.get(idx).map(|a| a.provider.clone()))
                     };
                     if let Some(provider) = hit_provider {
                         dispatch(surface, &format!("orbit-agent:{provider}"));
@@ -1111,6 +1159,8 @@ unsafe fn paint(hwnd: HWND, surface: &Surface) {
         &surface.orbit_agents.borrow(),
         surface.orbit_hover.get(),
         surface.orbit_start.get().elapsed().as_millis() as u64,
+        surface.hover.get() && !surface.dragged.get(),
+        surface.digimon_flip_left.get(),
         &mut surface.renderer.borrow_mut(),
     );
     surface.painted_frame.set(Some(frame));

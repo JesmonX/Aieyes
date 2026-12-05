@@ -100,6 +100,7 @@ pub(crate) fn setup(db: &Connection) -> Result<()> {
             ""
         };
         db.execute_batch(&format!("CREATE TRIGGER IF NOT EXISTS runtime_quota_order_{action} AFTER {action} ON kv WHEN {row}.key='quotaOrder'{changed} BEGIN UPDATE kv SET value=CAST(value AS INTEGER)+1 WHERE key='runtime.revision:quotas'; END;"))?;
+        db.execute_batch(&format!("CREATE TRIGGER IF NOT EXISTS runtime_digimon_{action} AFTER {action} ON kv WHEN {row}.key='pet.digimon.v1'{changed} BEGIN UPDATE kv SET value=CAST(value AS INTEGER)+1 WHERE key='runtime.revision:pets'; END;"))?;
     }
     crate::estimates::setup_display_indexes(db)?;
     // Reuse existing event revision triggers instead of adding another write per imported event.

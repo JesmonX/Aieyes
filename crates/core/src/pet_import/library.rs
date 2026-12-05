@@ -275,6 +275,8 @@ fn recover(store: &Store, directory: &Path, known: Option<ImportedPet>) -> Resul
             rows: if version == 2 { 11 } else { 9 },
             cell_width: width / 8,
             cell_height: height / if version == 2 { 11 } else { 9 },
+            row_frames: Vec::new(),
+            row_durations_ms: Vec::new(),
             source: None,
             creator: None,
             recovered: true,
@@ -492,6 +494,8 @@ pub(super) fn install(
         rows: if m.sprite_version_number == 2 { 11 } else { 9 },
         cell_width,
         cell_height,
+        row_frames: Vec::new(),
+        row_durations_ms: Vec::new(),
         source,
         creator,
         recovered: false,
@@ -536,6 +540,9 @@ fn value(store: &Store, pet: ImportedPet, include_image: bool) -> Result<Value> 
     Ok(result)
 }
 pub(super) fn current(store: &Store, include_image: bool) -> Result<Value> {
+    if let Ok(Some(selection)) = crate::digimon::current_selection(store, include_image) {
+        return Ok(selection);
+    }
     let result = (|| -> Result<Value> {
         ensure_library(store)?;
         let pet = match selected(store)? {
@@ -545,7 +552,11 @@ pub(super) fn current(store: &Store, include_image: bool) -> Result<Value> {
                 super::install(store, m, bytes, true, true)?
             }
         };
-        value(store, pet, include_image)
+        let mut out = value(store, pet, include_image)?;
+        if let Ok(digimon) = crate::digimon::status(store) {
+            out["digimon"] = serde_json::to_value(digimon)?;
+        }
+        Ok(out)
     })();
     Ok(result.unwrap_or_else(|error| json!({"pet":null,"error":format!("{error:#}")})))
 }

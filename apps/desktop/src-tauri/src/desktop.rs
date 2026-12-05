@@ -34,9 +34,18 @@ fn entry_size(app: &AppHandle) -> (f64, f64) {
         .and_then(|desktop| {
             desktop.state.lock().ok().map(|state| {
                 let scale = aieyes_core::pets::normalized_scale(state.preferences.pet_scale);
+                let pet = project_pet(&state);
+                let digimon_pad = if state.digimon_status["enabled"] == true
+                    && state.digimon_status["alwaysShowProgress"] == true
+                    && state.orbit_agents.is_empty()
+                {
+                    14.0
+                } else {
+                    0.0
+                };
                 (
-                    144.0 * scale,
-                    aieyes_core::pets::height(&aieyes_core::pets::project(&state.snapshot)) * scale,
+                    (144.0 + digimon_pad) * scale,
+                    aieyes_core::pets::height(&pet) * scale,
                 )
             })
         })
@@ -151,6 +160,7 @@ struct ShellState {
     /// Waiting requests that could not auto-open yet because another panel was in the way.
     pending_auto: Vec<AutoCandidate>,
     pet_asset: Value,
+    digimon_status: Value,
     floating: bool,
     visible: bool,
     hidden: bool,
@@ -191,6 +201,7 @@ impl ShellState {
             dismissed_waiting: std::collections::HashSet::new(),
             pending_auto: Vec::new(),
             pet_asset: Value::Null,
+            digimon_status: Value::Null,
             floating: false,
             visible: false,
             panel: false,
@@ -959,6 +970,9 @@ pub fn setup(app: &mut tauri::App, root: &Path) -> Result<(), Box<dyn std::error
         let mut tick = 0u32;
         let mut pet_revision = None;
         let mut pet_asset = Value::Null;
+        let mut digimon_revision: Option<(Option<String>, Option<String>)> = None;
+        let mut digimon_status = Value::Null;
+        let mut last_natural_digimon_stage: Option<u8> = None;
         let mut ring_revision = None;
         let mut quota_ring = None;
         let mut orbit_quotas: Option<Vec<aieyes_core::models::QuotaSnapshot>> = None;
@@ -1017,6 +1031,39 @@ pub fn setup(app: &mut tauri::App, root: &Path) -> Result<(), Box<dyn std::error
             };
             waiting_seeded = true;
             known_waiting = current_waiting_keys.clone();
+            let digimon_rev = store
+                .db
+                .query_row(
+                    "SELECT (SELECT value FROM kv WHERE key='runtime.revision:pets'),(SELECT value FROM kv WHERE key='runtime.revision:usage')",
+                    [],
+                    |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?)),
+                )
+                .ok();
+            let mut digimon_evolved = false;
+            let mut digimon_stage_changed = false;
+            if digimon_rev != digimon_revision
+                || digimon_status.is_null()
+                || tick.is_multiple_of(30)
+            {
+                if let Ok(status) = aieyes_core::digimon::status(&store) {
+                    if status.enabled
+                        && status.preview_stage.is_none()
+                        && last_natural_digimon_stage
+                            .is_some_and(|prev| status.natural_stage_index > prev)
+                    {
+                        digimon_evolved = true;
+                    }
+                    last_natural_digimon_stage = Some(status.natural_stage_index);
+                    let expected_id = format!("digimon:{}:{}", status.line_id, status.stage_id);
+                    if status.enabled
+                        && pet_asset["pet"]["libraryId"].as_str() != Some(expected_id.as_str())
+                    {
+                        digimon_stage_changed = true;
+                    }
+                    digimon_status = serde_json::to_value(&status).unwrap_or(Value::Null);
+                }
+                digimon_revision = digimon_rev;
+            }
             let current = store
                 .db
                 .query_row(
@@ -1025,7 +1072,7 @@ pub fn setup(app: &mut tauri::App, root: &Path) -> Result<(), Box<dyn std::error
                     |row| row.get::<_, String>(0),
                 )
                 .ok();
-            if current != pet_revision || pet_asset.is_null() {
+            if current != pet_revision || pet_asset.is_null() || digimon_stage_changed {
                 let mut next =
                     aieyes_core::pet_import::current(&store, false).unwrap_or(Value::Null);
                 if next["error"].is_string() && !pet_asset["pet"].is_null() {
@@ -1044,6 +1091,7 @@ pub fn setup(app: &mut tauri::App, root: &Path) -> Result<(), Box<dyn std::error
                     .ok();
             }
             let pet_asset = pet_asset.clone();
+            let digimon_status = digimon_status.clone();
             // The tray ring follows quota and settings writes; its reset label is relative time.
             let revision = store
                 .db
@@ -1095,6 +1143,8 @@ pub fn setup(app: &mut tauri::App, root: &Path) -> Result<(), Box<dyn std::error
                         &app,
                         snapshot,
                         pet_asset,
+                        digimon_status,
+                        digimon_evolved,
                         supported,
                         quota_ring,
                         orbit_agents,
@@ -2157,10 +2207,21 @@ fn semantic(snapshot: &Snapshot) -> Value {
     value
 }
 
+fn project_pet(state: &ShellState) -> aieyes_core::pets::PetState {
+    let imported: Option<aieyes_core::pet_import::ImportedPet> =
+        serde_json::from_value(state.pet_asset["pet"].clone()).ok();
+    let digimon: Option<aieyes_core::digimon::DigimonStatus> =
+        serde_json::from_value(state.digimon_status.clone()).ok();
+    aieyes_core::pets::project_for_pet(&state.snapshot, imported.as_ref(), digimon.as_ref())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn update(
     app: &AppHandle,
     snapshot: Snapshot,
     pet_asset: Value,
+    digimon_status: Value,
+    digimon_evolved: bool,
     supported: Option<bool>,
     quota_ring: Option<MenuRing>,
     orbit_agents: Vec<aieyes_core::pets::PetOrbitAgent>,
@@ -2186,11 +2247,13 @@ fn update(
         }
     }
     set_quota_ring(app, quota_ring.as_ref());
-    let unchanged = desktop.state.lock().is_ok_and(|state| {
-        state.pet_asset == pet_asset
-            && state.orbit_agents == orbit_agents
-            && semantic(&state.snapshot) == semantic(&snapshot)
-    });
+    let unchanged = !digimon_evolved
+        && desktop.state.lock().is_ok_and(|state| {
+            state.pet_asset == pet_asset
+                && state.digimon_status == digimon_status
+                && state.orbit_agents == orbit_agents
+                && semantic(&state.snapshot) == semantic(&snapshot)
+        });
     if unchanged && !new_tray && previous_tray == desktop.tray_available.load(Ordering::Relaxed) {
         return;
     }
@@ -2221,6 +2284,7 @@ fn update(
         state.snapshot = snapshot;
         state.orbit_agents = orbit_agents;
         state.pet_asset = pet_asset;
+        state.digimon_status = digimon_status;
         #[cfg(any(target_os = "windows", target_os = "linux"))]
         {
             orbit_resized = previous_orbit != open_orbit_size(&state);
@@ -2253,6 +2317,9 @@ fn update(
             pet_window.status(info.clone());
         }
         let _ = app.emit("desktop:status", info);
+    }
+    if digimon_evolved {
+        let _ = app.emit("desktop:celebrate", ());
     }
     save(app);
 }
@@ -2423,7 +2490,7 @@ pub fn desktop_info(app: AppHandle) -> Result<Value, String> {
     let helper_failed = false;
     let state = desktop.state.lock().map_err(|_| "显示状态不可用")?;
     let materials = desktop.materials.lock().map_err(|_| "材质状态不可用")?;
-    let mut pet = aieyes_core::pets::project(&state.snapshot);
+    let mut pet = project_pet(&state);
     if state.preferences.pet_uniform_timing {
         pet.frame_durations_ms = vec![100; usize::from(pet.frames)];
     }
@@ -2441,6 +2508,7 @@ pub fn desktop_info(app: AppHandle) -> Result<Value, String> {
         "petEnabled": state.floating,
         "petScale": aieyes_core::pets::normalized_scale(state.preferences.pet_scale),
         "petAsset": state.pet_asset["pet"], "petError": state.pet_asset["error"],
+        "digimon": state.digimon_status,
         "petUniformTiming": state.preferences.pet_uniform_timing,
         "pet": pet,
         "petOrbit": state.orbit_agents,

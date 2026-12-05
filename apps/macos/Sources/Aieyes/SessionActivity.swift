@@ -125,7 +125,7 @@ struct SessionUsageLine: View {
             .monospacedDigit().lineLimit(2).fixedSize(horizontal: false, vertical: true).help(session.usageHelp)
     }
 }
-struct SessionSnapshot: Decodable { var sessions: [LiveSession]; var unavailable: Bool; var pet: PetState? = nil; var summary: String? = nil; var phase: String? = nil; var sources: [SessionSourceHealth]? = nil }
+struct SessionSnapshot: Decodable { var sessions: [LiveSession]; var unavailable: Bool; var pet: PetState? = nil; var digimon: DigimonStatus? = nil; var summary: String? = nil; var phase: String? = nil; var sources: [SessionSourceHealth]? = nil }
 struct SessionSourceHealth: Decodable, Identifiable, Equatable {
     var sourceId: String, provider: String, machineId: String, state: String
     var error: String?
@@ -433,6 +433,8 @@ struct PetState: Decodable, Equatable {
     var frameDurationsMs: [Int]? = nil
     var activeCount: Int?
     var phaseCounts: [String: Int]?
+    var columns: Int? = nil
+    var skillName: String? = nil
     var height: CGFloat { 168 + CGFloat(max(0, label.components(separatedBy: "\n").count - 1)) * 18 }
     static var idle: PetState { PetState(behavior: "idle", label: L("空闲"), row: 0, frames: 6, frameMs: 100, key: "idle") }
     static var unknown: PetState { PetState(behavior: "unknown", label: L("状态不可用"), row: 6, frames: 6, frameMs: 100, key: "unknown") }
@@ -441,26 +443,31 @@ struct PetState: Decodable, Equatable {
         if frameDurationsMs?.isEmpty != false, CoreContract.petFrameDurations.indices.contains(row), CoreContract.petFrameDurations[row].count == frames { return CoreContract.petFrameDurations[row] }
         return Array(repeating: max(1, Int(frameMs.isFinite ? frameMs : 100)), count: max(1, frames))
     }
-    var animationIdentity: String { "\(row):\(frames):" + durations.map(String.init).joined(separator: ",") }
+    var animationIdentity: String { "\(row):\(frames):\(columns ?? 8):" + durations.map(String.init).joined(separator: ",") }
     func frame(elapsed: TimeInterval, reduced: Bool) -> Int {
-        if reduced { return row * 8 }
+        let cols = max(1, columns ?? 8)
+        if reduced { return row * cols }
         let values = durations, cycle = values.reduce(0, +)
         var position = max(0, elapsed.isFinite ? elapsed * 1000 : 0).truncatingRemainder(dividingBy: Double(cycle))
         for (index, duration) in values.enumerated() {
-            if position < Double(duration) { return row * 8 + index }
+            if position < Double(duration) { return row * cols + index }
             position -= Double(duration)
         }
-        return row * 8
+        return row * cols
     }
 }
 
 struct ImportedPet: Decodable, Equatable, Identifiable {
     var id: String, displayName: String, contentHash: String, spritePath: String
     var spriteVersionNumber: Int, rows: Int, cellWidth: Int, cellHeight: Int
+    var columns: Int? = nil
+    var rowFrames: [Int]? = nil
+    var rowDurationsMs: [[Int]]? = nil
     var libraryId: String? = nil, importedAt: String? = nil, source: String? = nil, creator: String? = nil
     var libraryKey: String { libraryId ?? contentHash }
+    var effectiveColumns: Int { max(1, columns ?? 8) }
 }
-struct PetSelection: Decodable { var pet: ImportedPet?; var error: String? }
+struct PetSelection: Decodable { var pet: ImportedPet?; var error: String?; var digimon: DigimonStatus? = nil }
 struct PetLibraryWarning: Decodable, Identifiable { var path: String, error: String; var id: String { path } }
 struct PetLibrary: Decodable { var pets: [ImportedPet]; var selectedLibraryId: String?; var warnings: [PetLibraryWarning] }
 
@@ -475,6 +482,8 @@ struct PetLibrary: Decodable { var pets: [ImportedPet]; var selectedLibraryId: S
     @Published var suspended = false
     @Published var asset: ImportedPet?
     @Published var pet = PetState.idle
+    @Published var digimon: DigimonStatus?
+    @Published var digimonEvolutions = 0
     @Published var summary: String?
 }
 

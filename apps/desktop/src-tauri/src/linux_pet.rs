@@ -34,6 +34,8 @@ struct Surface {
     orbit_hover: Option<usize>,
     orbit_start: Instant,
     applied_pad: (f64, f64),
+    hover: bool,
+    digimon_flip_left: bool,
     frames: Vec<cairo::ImageSurface>,
     asset: String,
     shapes: Vec<cairo::Region>,
@@ -150,6 +152,8 @@ impl NativePet {
             orbit_hover: None,
             orbit_start: Instant::now(),
             applied_pad: (0.0, 0.0),
+            hover: false,
+            digimon_flip_left: false,
             frames: vec![],
             asset: String::new(),
             shapes: vec![],
@@ -191,7 +195,16 @@ impl NativePet {
                 let mut s = s.borrow_mut();
                 let (lx, ly) = event.position();
                 let scale = normalized_scale(s.info["petScale"].as_f64().unwrap_or(1.0));
-                let hovered = crate::pet_orbit::hit_test(lx, ly, scale, &s.orbit_agents);
+                if !s.hover && !s.dragged {
+                    s.hover = true;
+                    if crate::pet_digimon::parse_hud(&s.info).is_some() {
+                        s.digimon_flip_left = should_flip_digimon_left(&s, scale);
+                        apply_surface_size(&mut s, false);
+                    }
+                }
+                let extra_left = digimon_extra_padding(&s).0;
+                let hovered =
+                    crate::pet_orbit::hit_test(lx - extra_left * scale, ly, scale, &s.orbit_agents);
                 if s.orbit_hover != hovered {
                     s.orbit_hover = hovered;
                     let tip = hovered
@@ -210,6 +223,11 @@ impl NativePet {
                     let (next_x, next_y) = event.root();
                     if !s.dragged && (next_x - x).hypot(next_y - y) >= 5.0 {
                         s.dragged = true;
+                        if s.hover {
+                            s.hover = false;
+                            s.digimon_flip_left = false;
+                            apply_surface_size(&mut s, false);
+                        }
                         s.window
                             .begin_move_drag(1, next_x as i32, next_y as i32, event.time());
                         glib::timeout_add_local(Duration::from_millis(60), move || {
@@ -252,12 +270,24 @@ impl NativePet {
         area.connect_leave_notify_event(move |_, _| {
             with_surface(|s| {
                 let mut s = s.borrow_mut();
+                let mut changed = false;
+                if s.hover {
+                    s.hover = false;
+                    s.digimon_flip_left = false;
+                    if crate::pet_digimon::parse_hud(&s.info).is_some() {
+                        apply_surface_size(&mut s, false);
+                        changed = true;
+                    }
+                }
                 if s.orbit_hover.take().is_some() {
                     s.area
                         .set_tooltip_text(Some(&crate::localization::text(&format!(
                             "Aieyes · {}\n单击打开面板 · 拖动移动 · 右键菜单",
                             crate::localization::text(&s.state.label)
                         ))));
+                    changed = true;
+                }
+                if changed {
                     s.area.queue_draw();
                 }
             });
@@ -274,8 +304,14 @@ impl NativePet {
                     let mut s = s.borrow_mut();
                     let pressed = s.press.take().is_some();
                     let scale = normalized_scale(s.info["petScale"].as_f64().unwrap_or(1.0));
-                    let hit = crate::pet_orbit::hit_test(lx, ly, scale, &s.orbit_agents)
-                        .and_then(|idx| s.orbit_agents.get(idx).map(|a| a.provider.clone()));
+                    let extra_left = digimon_extra_padding(&s).0;
+                    let hit = crate::pet_orbit::hit_test(
+                        lx - extra_left * scale,
+                        ly,
+                        scale,
+                        &s.orbit_agents,
+                    )
+                    .and_then(|idx| s.orbit_agents.get(idx).map(|a| a.provider.clone()));
                     (pressed, s.dragged, hit)
                 });
                 if let Some((true, false, hit)) = outcome {
@@ -351,27 +387,7 @@ impl NativePet {
                 }
                 s.orbit_agents = next_orbit;
                 s.info = info;
-                let scale = normalized_scale(s.info["petScale"].as_f64().unwrap_or(1.0));
-                let has_orbit = !s.orbit_agents.is_empty();
-                let (logical_w, logical_h) = canvas_size(&s.state, has_orbit);
-                let next_pad = orbit_padding(has_orbit);
-                let old_pad = s.applied_pad;
-                s.applied_pad = next_pad;
-                let size = (
-                    (logical_w * scale).round() as i32,
-                    (logical_h * scale).round() as i32,
-                );
-                if s.area.size_request() != size {
-                    s.area.set_size_request(size.0, size.1);
-                    s.window.resize(size.0, size.1);
-                    if old_pad != next_pad {
-                        let (wx, wy) = s.window.position();
-                        let dx = ((next_pad.0 - old_pad.0) * scale).round() as i32;
-                        let dy = ((next_pad.1 - old_pad.1) * scale).round() as i32;
-                        s.window.move_(wx - dx, wy - dy);
-                        position_surface(&s, None, false);
-                    }
-                }
+                apply_surface_size(&mut s, true);
                 s.window
                     .set_title(crate::localization::label("Aieyes 桌宠"));
                 s.area
@@ -544,6 +560,63 @@ fn rounded(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
     cr.arc(x + r, y + r, r, PI, PI + FRAC_PI_2);
     cr.close_path();
 }
+fn digimon_extra_padding(s: &Surface) -> (f64, f64) {
+    let hud = crate::pet_digimon::parse_hud(&s.info);
+    crate::pet_digimon::extra_padding(hud.as_ref(), s.hover && !s.dragged, s.digimon_flip_left)
+}
+
+fn should_flip_digimon_left(s: &Surface, scale: f64) -> bool {
+    let Some(display) = gdk::Display::default() else {
+        return false;
+    };
+    let monitor = s
+        .window
+        .window()
+        .and_then(|w| display.monitor_at_window(&w))
+        .or_else(|| display.primary_monitor())
+        .or_else(|| display.monitor(0));
+    let Some(monitor) = monitor else {
+        return false;
+    };
+    let work = monitor.workarea();
+    let (wx, _) = s.window.position();
+    let (ww, _) = s.area.size_request();
+    let need = ((crate::pet_digimon::HOVER_CARD_WIDTH + crate::pet_digimon::HOVER_CARD_GAP) * scale)
+        .ceil() as i32;
+    wx + ww + need > work.x() + work.width()
+}
+
+fn apply_surface_size(s: &mut Surface, clamp_on_pad_change: bool) {
+    let scale = normalized_scale(s.info["petScale"].as_f64().unwrap_or(1.0));
+    let has_orbit = !s.orbit_agents.is_empty();
+    let (base_w, logical_h) = canvas_size(&s.state, has_orbit);
+    let (orbit_x, orbit_top) = orbit_padding(has_orbit);
+    let (extra_left, extra_right) = digimon_extra_padding(s);
+    let logical_w = base_w + extra_left + extra_right;
+    let next_pad = (orbit_x + extra_left, orbit_top);
+    let old_pad = s.applied_pad;
+    s.applied_pad = next_pad;
+    let size = (
+        (logical_w * scale).round() as i32,
+        (logical_h * scale).round() as i32,
+    );
+    if s.area.size_request() != size {
+        s.area.set_size_request(size.0, size.1);
+        s.window.resize(size.0, size.1);
+        if old_pad != next_pad {
+            let (wx, wy) = s.window.position();
+            let dx = ((next_pad.0 - old_pad.0) * scale).round() as i32;
+            let dy = ((next_pad.1 - old_pad.1) * scale).round() as i32;
+            s.window.move_(wx - dx, wy - dy);
+            if clamp_on_pad_change {
+                position_surface(s, None, false);
+            }
+        }
+    }
+    s.shape_key.clear();
+    s.area.queue_draw();
+}
+
 fn paint(s: &Surface, cr: &cairo::Context) -> Result<(), cairo::Error> {
     cr.set_operator(cairo::Operator::Source);
     cr.set_source_rgba(0.0, 0.0, 0.0, 0.0);
@@ -552,7 +625,9 @@ fn paint(s: &Surface, cr: &cairo::Context) -> Result<(), cairo::Error> {
     let scale = normalized_scale(s.info["petScale"].as_f64().unwrap_or(1.0));
     cr.scale(scale, scale);
     let has_orbit = !s.orbit_agents.is_empty();
-    let (pad_x, pad_top) = orbit_padding(has_orbit);
+    let (orbit_x, pad_top) = orbit_padding(has_orbit);
+    let (extra_left, _) = digimon_extra_padding(s);
+    let pad_x = orbit_x + extra_left;
     let index = frame(&s.state, s.start.elapsed().as_millis() as u64, reduced()) as usize;
     if let Some(image) = s.frames.get(index) {
         cr.save()?;
@@ -592,7 +667,13 @@ fn paint(s: &Surface, cr: &cairo::Context) -> Result<(), cairo::Error> {
     }
     let dark = gtk::Settings::default().is_some_and(|s| s.is_gtk_application_prefer_dark_theme());
     if has_orbit {
+        cr.save()?;
+        cr.translate(extra_left, 0.0);
         paint_orbit_nodes(s, cr, dark)?;
+        cr.restore()?;
+    }
+    if let Some(hud) = crate::pet_digimon::parse_hud(&s.info) {
+        paint_digimon_hud(s, cr, &hud, pad_x, pad_top, dark)?;
     }
     let label = crate::localization::text(&s.state.label);
     let layout = s.area.create_pango_layout(Some(&label));
@@ -627,6 +708,176 @@ fn paint(s: &Surface, cr: &cairo::Context) -> Result<(), cairo::Error> {
     }
     cr.move_to(x + 16.0, y + 3.0);
     pangocairo::functions::show_layout(cr, &layout);
+    Ok(())
+}
+
+fn paint_digimon_hud(
+    s: &Surface,
+    cr: &cairo::Context,
+    hud: &crate::pet_digimon::DigimonHudData,
+    origin_x: f64,
+    pad_top: f64,
+    dark: bool,
+) -> Result<(), cairo::Error> {
+    let [ar, ag, ab] = hud.accent_rgb;
+    let (r, g, b) = (
+        f64::from(ar) / 255.0,
+        f64::from(ag) / 255.0,
+        f64::from(ab) / 255.0,
+    );
+    let hovered = s.hover && !s.dragged;
+    if !hovered {
+        if !hud.always_show_progress {
+            return Ok(());
+        }
+        let bar_w = 3.5;
+        let bar_h = 76.0;
+        let x = origin_x + 144.0 + 4.5;
+        let y = pad_top + 32.0;
+        rounded(cr, x, y, bar_w, bar_h, bar_w / 2.0);
+        if dark {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.15);
+        } else {
+            cr.set_source_rgba(0.10, 0.14, 0.22, 0.12);
+        }
+        cr.fill()?;
+        let fill_h = (bar_h * hud.progress).max(bar_w);
+        rounded(cr, x, y + bar_h - fill_h, bar_w, fill_h, bar_w / 2.0);
+        cr.set_source_rgba(r, g, b, if hud.is_max_stage { 0.58 } else { 0.45 });
+        cr.fill()?;
+        if hud.progress > 0.04 && !hud.is_max_stage {
+            cr.set_source_rgba(r, g, b, 0.78);
+            cr.arc(
+                x + bar_w / 2.0,
+                y + bar_h - fill_h + bar_w / 2.0,
+                bar_w / 2.0,
+                0.0,
+                std::f64::consts::TAU,
+            );
+            cr.fill()?;
+        }
+        return Ok(());
+    }
+
+    let card_w = crate::pet_digimon::HOVER_CARD_WIDTH;
+    let card_h = crate::pet_digimon::HOVER_CARD_HEIGHT;
+    let card_x = if s.digimon_flip_left {
+        0.0
+    } else {
+        origin_x + 144.0 + crate::pet_digimon::HOVER_CARD_GAP
+    };
+    let card_y = pad_top + 16.0;
+    rounded(cr, card_x, card_y, card_w, card_h, 11.0);
+    if dark {
+        cr.set_source_rgba(0.11, 0.14, 0.19, 0.95);
+    } else {
+        cr.set_source_rgba(0.97, 0.98, 0.99, 0.96);
+    }
+    cr.fill_preserve()?;
+    if dark {
+        cr.set_source_rgba(0.60, 0.69, 0.82, 0.26);
+    } else {
+        cr.set_source_rgba(0.39, 0.45, 0.55, 0.22);
+    }
+    cr.set_line_width(1.0);
+    cr.stroke()?;
+
+    let inner_x = card_x + 10.0;
+    let inner_w = card_w - 20.0;
+
+    // Header: stage level + name & %/MAX
+    let title = format!("{} · {}", hud.stage_level, hud.stage_name);
+    let title_layout = s.area.create_pango_layout(Some(&title));
+    title_layout.set_font_description(Some(&gtk::pango::FontDescription::from_string(
+        "HarmonyOS Sans SC Bold 8.5",
+    )));
+    if dark {
+        cr.set_source_rgb(0.95, 0.96, 0.99);
+    } else {
+        cr.set_source_rgb(0.12, 0.16, 0.23);
+    }
+    cr.move_to(inner_x, card_y + 10.0);
+    pangocairo::functions::show_layout(cr, &title_layout);
+
+    let pct_layout = s.area.create_pango_layout(Some(&hud.pct_text));
+    pct_layout.set_font_description(Some(&gtk::pango::FontDescription::from_string(
+        "HarmonyOS Sans SC Bold 8.5",
+    )));
+    let (pw, _) = pct_layout.pixel_size();
+    cr.set_source_rgb(r, g, b);
+    cr.move_to(inner_x + inner_w - f64::from(pw), card_y + 10.0);
+    pangocairo::functions::show_layout(cr, &pct_layout);
+
+    // Progress bar
+    let bar_y = card_y + 32.0;
+    let bar_h = 6.0;
+    rounded(cr, inner_x, bar_y, inner_w, bar_h, bar_h / 2.0);
+    if dark {
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.18);
+    } else {
+        cr.set_source_rgba(0.12, 0.16, 0.23, 0.13);
+    }
+    cr.fill()?;
+    let fill_w = (inner_w * hud.progress).max(if hud.progress > 0.0 { bar_h } else { 0.0 });
+    if fill_w > 0.0 {
+        rounded(cr, inner_x, bar_y, fill_w, bar_h, bar_h / 2.0);
+        cr.set_source_rgb(r, g, b);
+        cr.fill()?;
+    }
+
+    // 6-stage evolution pips
+    let pip_y = card_y + 47.0;
+    let count = hud.stage_count.max(1);
+    let step = if count > 1 {
+        (inner_w - 6.0) / (count - 1) as f64
+    } else {
+        0.0
+    };
+    for idx in 0..count {
+        let cx = inner_x + 3.0 + idx as f64 * step;
+        let radius = if idx == hud.active_stage_index {
+            3.2
+        } else {
+            2.2
+        };
+        if idx <= hud.active_stage_index {
+            cr.set_source_rgb(r, g, b);
+        } else if dark {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.22);
+        } else {
+            cr.set_source_rgba(0.12, 0.16, 0.23, 0.18);
+        }
+        cr.arc(cx, pip_y, radius, 0.0, std::f64::consts::TAU);
+        cr.fill()?;
+    }
+
+    // Token readout
+    let token_line = format!("{} · {}", hud.tokens_text, hud.remaining_text);
+    let token_layout = s.area.create_pango_layout(Some(&token_line));
+    token_layout.set_font_description(Some(&gtk::pango::FontDescription::from_string(
+        "HarmonyOS Sans SC 7.8",
+    )));
+    if dark {
+        cr.set_source_rgb(0.62, 0.69, 0.79);
+    } else {
+        cr.set_source_rgb(0.39, 0.45, 0.55);
+    }
+    cr.move_to(inner_x, card_y + 58.0);
+    pangocairo::functions::show_layout(cr, &token_layout);
+
+    // Active skill chip
+    if let Some(skill) = &hud.skill_text {
+        rounded(cr, inner_x, card_y + 82.0, inner_w, 22.0, 6.0);
+        cr.set_source_rgba(r, g, b, if dark { 0.18 } else { 0.12 });
+        cr.fill()?;
+        let skill_layout = s.area.create_pango_layout(Some(skill));
+        skill_layout.set_font_description(Some(&gtk::pango::FontDescription::from_string(
+            "HarmonyOS Sans SC Bold 8",
+        )));
+        cr.set_source_rgb(r, g, b);
+        cr.move_to(inner_x + 7.0, card_y + 86.0);
+        pangocairo::functions::show_layout(cr, &skill_layout);
+    }
     Ok(())
 }
 
@@ -1044,13 +1295,19 @@ fn update_shape(s: &mut Surface) {
     let composited =
         gtk::prelude::WidgetExt::screen(&s.window).is_some_and(|screen| screen.is_composited());
     let has_orbit = !s.orbit_agents.is_empty();
-    let (pad_x, pad_top) = orbit_padding(has_orbit);
+    let (orbit_x, pad_top) = orbit_padding(has_orbit);
+    let (extra_left, extra_right) = digimon_extra_padding(s);
+    let pad_x = orbit_x + extra_left;
+    let digimon_hovered = s.hover && !s.dragged && crate::pet_digimon::parse_hud(&s.info).is_some();
     let key = format!(
-        "{frame}:{composited}:{}:{}:{}:{}",
+        "{frame}:{composited}:{}:{}:{}:{}:{}:{}:{}",
         s.state.label,
         s.info["showCount"],
         s.info["activeCount"],
-        s.orbit_agents.len()
+        s.orbit_agents.len(),
+        digimon_hovered,
+        s.digimon_flip_left,
+        extra_right > 0.0
     );
     if key == s.shape_key {
         return;
@@ -1061,7 +1318,7 @@ fn update_shape(s: &mut Surface) {
         .get(frame)
         .map(cairo::Region::copy)
         .unwrap_or_else(cairo::Region::create);
-    if has_orbit {
+    if pad_x > 0.0 || pad_top > 0.0 {
         region.translate(
             (pad_x * scale).round() as i32,
             (pad_top * scale).round() as i32,
@@ -1093,10 +1350,31 @@ fn update_shape(s: &mut Surface) {
     for slot in orbit_slots(s.orbit_agents.len()) {
         let r = crate::pet_orbit::HIT_RADIUS;
         let _ = region.union_rectangle(&cairo::RectangleInt::new(
-            ((slot.cx - r) * scale).floor() as i32,
+            ((extra_left + slot.cx - r) * scale).floor() as i32,
             ((slot.cy - r) * scale).floor() as i32,
             (r * 2.0 * scale).ceil() as i32,
             (r * 2.0 * scale).ceil() as i32,
+        ));
+    }
+    if digimon_hovered {
+        let card_x = if s.digimon_flip_left {
+            0.0
+        } else {
+            pad_x + 144.0
+        };
+        let card_w = crate::pet_digimon::HOVER_CARD_WIDTH + crate::pet_digimon::HOVER_CARD_GAP;
+        let _ = region.union_rectangle(&cairo::RectangleInt::new(
+            (card_x * scale).floor() as i32,
+            ((pad_top + 12.0) * scale).floor() as i32,
+            (card_w * scale).ceil() as i32,
+            ((crate::pet_digimon::HOVER_CARD_HEIGHT + 8.0) * scale).ceil() as i32,
+        ));
+    } else if extra_right > 0.0 && !composited {
+        let _ = region.union_rectangle(&cairo::RectangleInt::new(
+            ((pad_x + 144.0) * scale).floor() as i32,
+            ((pad_top + 30.0) * scale).floor() as i32,
+            (extra_right * scale).ceil() as i32,
+            (82.0 * scale).ceil() as i32,
         ));
     }
     window.input_shape_combine_region(&region, 0, 0);
