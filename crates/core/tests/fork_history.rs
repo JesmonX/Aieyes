@@ -348,6 +348,15 @@ fn compare_remote_baseline(source: &Source, metadata: &str) {
     let _ssh_fixture = SSH_FIXTURE
         .lock()
         .unwrap_or_else(|error| error.into_inner());
+    // Warm up Node once outside codex_prefix's subprocess deadline so the initial
+    // Windows Defender scan and page-cache load do not cause spurious readError timeouts.
+    #[cfg(windows)]
+    {
+        static WARM_NODE: std::sync::Once = std::sync::Once::new();
+        WARM_NODE.call_once(|| {
+            let _ = std::process::Command::new("node").args(["-e", ""]).output();
+        });
+    }
     let python = if cfg!(windows) { "python" } else { "python3" };
     let output = std::process::Command::new(python).args(["-c", r#"
 import pathlib,json,sys

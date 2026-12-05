@@ -31,7 +31,7 @@
 
 ## 会话状态与桌宠
 
-- [桌面宠物与会话状态](desktop-pets.md) · [桌宠导入与选择](pets.md)
+- [桌面宠物与会话状态](desktop-pets.md) · [桌宠导入与选择](pets.md) · [数码兽桌宠动作制作指南](digimon-animation-guide.md)
 - [Codex 活动会话来源](codex-session-sources.md) · [Claude 会话状态来源](claude-session-sources.md)
 - [Headless 与内部会话排除规则](headless-rules.md)
 - [会话提示音](session-sounds.md)

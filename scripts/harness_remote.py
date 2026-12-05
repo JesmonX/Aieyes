@@ -388,7 +388,7 @@ def codex_prefix(path, limit=None):
     try:
         result = subprocess.run([node, '-e', NODE, '--', str(path), 'codex-prefix', json.dumps(options)],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, timeout=8)
+                                stderr=subprocess.DEVNULL, timeout=15)
     except subprocess.TimeoutExpired:
         return dict(reason='readError')
     if len(result.stdout) > 65536:
