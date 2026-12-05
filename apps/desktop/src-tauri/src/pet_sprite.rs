@@ -1366,6 +1366,8 @@ mod tests {
                     &[],
                     None,
                     0,
+                    false,
+                    false,
                     &mut cache,
                 );
                 let first = cache.pixels.clone();
@@ -1382,6 +1384,8 @@ mod tests {
                     &[],
                     None,
                     0,
+                    false,
+                    false,
                     &mut cache,
                 );
                 assert_eq!(
@@ -1402,6 +1406,8 @@ mod tests {
                     &[],
                     None,
                     0,
+                    false,
+                    false,
                     &mut cache,
                 );
                 assert_ne!(cache.pixels, first);
@@ -1418,6 +1424,8 @@ mod tests {
                     &[],
                     None,
                     0,
+                    false,
+                    false,
                     &mut cache,
                 );
                 assert_eq!(cache.pixels.len(), larger.len());
