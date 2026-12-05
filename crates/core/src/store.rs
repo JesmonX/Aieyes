@@ -20,7 +20,7 @@ pub struct Store {
     settings_memory: std::cell::RefCell<Option<(i64, Settings)>>,
     deleted_accounts_memory: std::cell::RefCell<Option<DeletedAccountsCache>>,
     prices_memory: std::cell::RefCell<Option<(i64, std::sync::Arc<Vec<ModelPrice>>)>>,
-    pub(crate) lifetime_tokens_memory: std::cell::RefCell<Option<(i64, u64)>>,
+    pub(crate) lifetime_tokens_memory: std::cell::RefCell<Option<(i64, i64, u64)>>,
     #[cfg(test)]
     pub(crate) billing_memory: std::cell::RefCell<crate::codex_api::usage::BillingCache>,
 }

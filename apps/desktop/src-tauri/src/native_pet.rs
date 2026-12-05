@@ -35,6 +35,8 @@ mod pet;
 const PET_TIMER: usize = 42;
 /// Polls whether a fullscreen game, video or presentation wants the desktop to itself.
 const QUIET_TIMER: usize = 43;
+/// Click-through 60fps Digimon VFX overlay tick (only active while VFX specs or bursts run).
+const VFX_TIMER: usize = 44;
 const WAKE: u32 = WM_APP + 41;
 pub const WIDTH: f64 = 144.0;
 pub const HEIGHT: f64 = 168.0;
@@ -116,6 +118,13 @@ struct Surface {
     dragged: Cell<bool>,
     hover: Cell<bool>,
     digimon_flip_left: Cell<bool>,
+    vfx_flip_left: Cell<bool>,
+    vfx_engine: RefCell<crate::digimon_vfx::VfxEngine>,
+    vfx_atlas: RefCell<Option<crate::digimon_vfx::VfxAtlas>>,
+    vfx_hwnd: Cell<Option<HWND>>,
+    vfx_renderer: RefCell<pet::VfxRenderer>,
+    vfx_clock: std::time::Instant,
+    vfx_timer_ms: Cell<Option<u32>>,
     dark: Cell<bool>,
     /// Requested by the app (pet mode, not hidden); `quiet` overrides it while set.
     wanted: Cell<bool>,
@@ -178,6 +187,13 @@ impl NativePet {
                     ..Default::default()
                 };
                 RegisterClassW(&class);
+                let vfx_class = WNDCLASSW {
+                    lpfnWndProc: Some(vfx_window_proc),
+                    hInstance: instance.into(),
+                    lpszClassName: w!("AieyesDigimonVfx"),
+                    ..Default::default()
+                };
+                RegisterClassW(&vfx_class);
                 let mut surface = Box::new(Surface {
                     app,
                     rx,
@@ -186,6 +202,13 @@ impl NativePet {
                     dragged: Cell::new(false),
                     hover: Cell::new(false),
                     digimon_flip_left: Cell::new(false),
+                    vfx_flip_left: Cell::new(false),
+                    vfx_engine: RefCell::new(crate::digimon_vfx::VfxEngine::default()),
+                    vfx_atlas: RefCell::new(None),
+                    vfx_hwnd: Cell::new(None),
+                    vfx_renderer: RefCell::new(pet::VfxRenderer::default()),
+                    vfx_clock: std::time::Instant::now(),
+                    vfx_timer_ms: Cell::new(None),
                     dark: Cell::new(false),
                     wanted: Cell::new(false),
                     quiet: Cell::new(false),
@@ -499,6 +522,252 @@ unsafe fn animate(hwnd: HWND) {
         let _ = KillTimer(Some(hwnd), PET_TIMER);
     }
 }
+unsafe extern "system" fn vfx_window_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_MOUSEACTIVATE {
+        return LRESULT(MA_NOACTIVATE as isize);
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+unsafe fn stop_vfx(hwnd: HWND, surface: &Surface) {
+    surface.vfx_engine.borrow_mut().clear();
+    if surface.vfx_timer_ms.take().is_some() {
+        let _ = KillTimer(Some(hwnd), VFX_TIMER);
+    }
+    if let Some(vfx) = surface.vfx_hwnd.get() {
+        let _ = ShowWindow(vfx, SW_HIDE);
+    }
+}
+unsafe fn ensure_vfx_window(surface: &Surface) -> Option<HWND> {
+    if let Some(existing) = surface.vfx_hwnd.get() {
+        return Some(existing);
+    }
+    let instance = GetModuleHandleW(None).unwrap_or_default();
+    let created = CreateWindowExW(
+        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        w!("AieyesDigimonVfx"),
+        w!("Aieyes VFX"),
+        WS_POPUP,
+        0,
+        0,
+        1,
+        1,
+        None,
+        None,
+        Some(instance.into()),
+        None,
+    )
+    .ok()?;
+    surface.vfx_hwnd.set(Some(created));
+    Some(created)
+}
+unsafe fn set_vfx_timer(hwnd: HWND, surface: &Surface, ms: Option<u32>) {
+    if surface.vfx_timer_ms.get() == ms {
+        return;
+    }
+    if surface.vfx_timer_ms.take().is_some() {
+        let _ = KillTimer(Some(hwnd), VFX_TIMER);
+    }
+    if let Some(delay) = ms
+        && SetTimer(Some(hwnd), VFX_TIMER, delay, None) != 0
+    {
+        surface.vfx_timer_ms.set(Some(delay));
+    }
+}
+unsafe fn sync_wide_window(hwnd: HWND, surface: &Surface) {
+    let sprite = surface.pet_sprite.borrow();
+    if !sprite.is_wide()
+        || !IsWindowVisible(hwnd).as_bool()
+        || surface.quiet.get()
+        || surface.dragged.get()
+    {
+        if let Some(vfx) = surface.vfx_hwnd.get() {
+            let _ = ShowWindow(vfx, SW_HIDE);
+        }
+        return;
+    }
+    let dpi_scale = GetDpiForWindow(hwnd).max(96) as f64 / 96.0;
+    let user_scale = pet_scale(hwnd);
+    let mut pet_rect = RECT::default();
+    if GetWindowRect(hwnd, &mut pet_rect).is_err() {
+        return;
+    }
+    let (_, _, pad) = pet_canvas_size(hwnd);
+    let body_x = pet_rect.left as f64 / dpi_scale + (pad.0 + 6.0) * user_scale;
+    let body_y = pet_rect.top as f64 / dpi_scale + pad.1 * user_scale;
+    let flip_left = surface.vfx_flip_left.get();
+    let (wx, wy, ww, wh) = sprite.wide_logical_rect(body_x, body_y, user_scale, flip_left);
+    let phys_x = (wx * dpi_scale).round() as i32;
+    let phys_y = (wy * dpi_scale).round() as i32;
+    let phys_w = (ww * dpi_scale).round() as i32;
+    let phys_h = (wh * dpi_scale).round() as i32;
+    let clear_x = ((body_x - wx) * dpi_scale).round() as i32;
+    let clear_y = ((body_y - wy) * dpi_scale).round() as i32;
+    let clear_w = (132.0 * user_scale * dpi_scale).round() as i32;
+    let clear_h = (143.0 * user_scale * dpi_scale).round() as i32;
+    let frame = aieyes_core::pets::frame(
+        &surface.pet_state.borrow(),
+        surface.pet_start.get().elapsed().as_millis() as u64,
+        pet::reduced_motion(),
+    );
+    if phys_w > 8
+        && phys_h > 8
+        && let Some(vfx_hwnd) = ensure_vfx_window(surface)
+    {
+        pet::paint_wide(
+            vfx_hwnd,
+            phys_x,
+            phys_y,
+            phys_w,
+            phys_h,
+            clear_x,
+            clear_y,
+            clear_w,
+            clear_h,
+            &sprite,
+            frame,
+            flip_left,
+            &mut surface.vfx_renderer.borrow_mut(),
+        );
+        let _ = SetWindowPos(
+            vfx_hwnd,
+            Some(hwnd),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
+        );
+    }
+}
+unsafe fn sync_vfx(hwnd: HWND, surface: &Surface) {
+    let digimon_enabled = surface.info.borrow()["digimon"]["enabled"] == true;
+    let dpi_scale = GetDpiForWindow(hwnd).max(96) as f64 / 96.0;
+    let user_scale = pet_scale(hwnd);
+    let mut pet_rect = RECT::default();
+    let _ = GetWindowRect(hwnd, &mut pet_rect);
+    let work = area(hwnd);
+    let wide_reach = surface.pet_sprite.borrow().wide_reach();
+    let max_reach =
+        crate::digimon_vfx::max_reach_for_state(&surface.pet_state.borrow()).max(wide_reach);
+    let flip_left = crate::digimon_vfx::should_flip_left(
+        digimon_enabled,
+        pet_rect.left as f64 / dpi_scale,
+        pet_rect.right as f64 / dpi_scale,
+        work.left as f64 / dpi_scale,
+        work.right as f64 / dpi_scale,
+        max_reach,
+        user_scale,
+    );
+    if surface.vfx_flip_left.replace(flip_left) != flip_left {
+        let _ = InvalidateRect(Some(hwnd), None, false);
+    }
+    if surface.pet_sprite.borrow().is_wide() {
+        surface.vfx_engine.borrow_mut().clear();
+        set_vfx_timer(hwnd, surface, None);
+        sync_wide_window(hwnd, surface);
+        return;
+    }
+    if !digimon_enabled
+        || !IsWindowVisible(hwnd).as_bool()
+        || surface.quiet.get()
+        || surface.dragged.get()
+        || pet::reduced_motion()
+    {
+        stop_vfx(hwnd, surface);
+        return;
+    }
+    let vfx_path = surface.info.borrow()["digimon"]["vfxSpritePath"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned();
+    if !vfx_path.is_empty()
+        && surface
+            .vfx_atlas
+            .borrow()
+            .as_ref()
+            .is_none_or(|a| a.path != vfx_path)
+    {
+        *surface.vfx_atlas.borrow_mut() = crate::digimon_vfx::VfxAtlas::load(&vfx_path);
+    }
+    let atlas_guard = surface.vfx_atlas.borrow();
+    let Some(atlas) = atlas_guard.as_ref() else {
+        stop_vfx(hwnd, surface);
+        return;
+    };
+    let (_, _, pad) = pet_canvas_size(hwnd);
+    let sprite_rect = crate::digimon_vfx::Rect {
+        x: pet_rect.left as f64 / dpi_scale + (pad.0 + 6.0) * user_scale,
+        y: pet_rect.top as f64 / dpi_scale + pad.1 * user_scale,
+        w: 132.0 * user_scale,
+        h: 143.0 * user_scale,
+    };
+    let work_rect = crate::digimon_vfx::Rect {
+        x: work.left as f64 / dpi_scale,
+        y: work.top as f64 / dpi_scale,
+        w: (work.right - work.left).max(0) as f64 / dpi_scale,
+        h: (work.bottom - work.top).max(0) as f64 / dpi_scale,
+    };
+    let now_ms = surface.vfx_clock.elapsed().as_millis() as u64;
+    let anim_elapsed_ms = surface.pet_start.get().elapsed().as_millis() as u64;
+    let state = surface.pet_state.borrow();
+    let mut engine = surface.vfx_engine.borrow_mut();
+    let active = engine.step(
+        now_ms,
+        true,
+        false,
+        &state,
+        anim_elapsed_ms,
+        sprite_rect,
+        user_scale,
+        flip_left,
+    );
+    if !active {
+        if let Some(vfx) = surface.vfx_hwnd.get() {
+            let _ = ShowWindow(vfx, SW_HIDE);
+        }
+        let next = crate::digimon_vfx::VfxEngine::has_vfx_spec(&state)
+            .then_some(crate::digimon_vfx::VFX_POLL_MS as u32);
+        set_vfx_timer(hwnd, surface, next);
+        return;
+    }
+    let overlay_rect = engine.corridor_rect(&state, sprite_rect, work_rect, user_scale, flip_left);
+    let cmds = engine.render_commands(now_ms, sprite_rect, overlay_rect);
+    let phys_x = (overlay_rect.x * dpi_scale).round() as i32;
+    let phys_y = (overlay_rect.y * dpi_scale).round() as i32;
+    let phys_w = (overlay_rect.w * dpi_scale).round() as i32;
+    let phys_h = (overlay_rect.h * dpi_scale).round() as i32;
+    if phys_w > 8
+        && phys_h > 8
+        && let Some(vfx_hwnd) = ensure_vfx_window(surface)
+    {
+        pet::paint_vfx(
+            vfx_hwnd,
+            phys_x,
+            phys_y,
+            phys_w,
+            phys_h,
+            dpi_scale,
+            &cmds,
+            atlas,
+            &mut surface.vfx_renderer.borrow_mut(),
+        );
+        let _ = SetWindowPos(
+            vfx_hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
+        );
+    }
+    set_vfx_timer(hwnd, surface, Some(crate::digimon_vfx::VFX_FRAME_MS as u32));
+}
 unsafe fn pet_canvas_size(hwnd: HWND) -> (f64, f64, (f64, f64)) {
     let pointer = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Surface;
     if pointer.is_null() {
@@ -808,6 +1077,7 @@ unsafe extern "system" fn window_proc(
                             surface.pet_start.set(std::time::Instant::now());
                         }
                         animate(hwnd);
+                        sync_vfx(hwnd, surface);
                         let title = format!(
                             "Aieyes · {} · 单击打开面板，右键菜单",
                             crate::localization::text(
@@ -828,11 +1098,13 @@ unsafe extern "system" fn window_proc(
                             let _ = ShowWindow(hwnd, SW_HIDE);
                         }
                         animate(hwnd);
+                        sync_vfx(hwnd, surface);
                     }
                     Command::Position(position) => {
                         place(hwnd, position, false);
                         reshape(hwnd);
                         save_position(hwnd, surface);
+                        sync_vfx(hwnd, surface);
                     }
                     Command::WatchPanel(panel) => {
                         surface
@@ -875,7 +1147,12 @@ unsafe extern "system" fn window_proc(
                     raise_pet(hwnd, surface, true);
                 }
                 animate(hwnd);
+                sync_vfx(hwnd, surface);
             }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == VFX_TIMER => {
+            sync_vfx(hwnd, surface);
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == PET_TIMER => {
@@ -898,6 +1175,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_SETTINGCHANGE | WM_THEMECHANGED => {
             animate(hwnd);
+            sync_vfx(hwnd, surface);
             crate::desktop::refresh_materials(&surface.app);
             crate::desktop::refresh_tray_icon(&surface.app);
             let _ = InvalidateRect(Some(hwnd), None, false);
@@ -1005,7 +1283,9 @@ unsafe extern "system" fn window_proc(
                 let dx = point.x - start.x;
                 let dy = point.y - start.y;
                 if surface.dragged.get() || dx.abs() + dy.abs() > 5 {
-                    surface.dragged.set(true);
+                    if !surface.dragged.replace(true) {
+                        stop_vfx(hwnd, surface);
+                    }
                     let _ = SetWindowPos(
                         hwnd,
                         None,
@@ -1032,6 +1312,7 @@ unsafe extern "system" fn window_proc(
                     let _ = GetWindowRect(hwnd, &mut rect);
                     place(hwnd, Some((rect.left, rect.top)), true);
                     save_position(hwnd, surface);
+                    sync_vfx(hwnd, surface);
                 } else {
                     let local_x = (lparam.0 & 0xffff) as i16 as f64;
                     let local_y = ((lparam.0 >> 16) & 0xffff) as i16 as f64;
@@ -1103,6 +1384,10 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            stop_vfx(hwnd, surface);
+            if let Some(vfx) = surface.vfx_hwnd.take() {
+                let _ = DestroyWindow(vfx);
+            }
             PostQuitMessage(0);
             LRESULT(0)
         }
@@ -1161,8 +1446,12 @@ unsafe fn paint(hwnd: HWND, surface: &Surface) {
         surface.orbit_start.get().elapsed().as_millis() as u64,
         surface.hover.get() && !surface.dragged.get(),
         surface.digimon_flip_left.get(),
+        surface.vfx_flip_left.get(),
         &mut surface.renderer.borrow_mut(),
     );
     surface.painted_frame.set(Some(frame));
+    if surface.pet_sprite.borrow().is_wide() {
+        sync_wide_window(hwnd, surface);
+    }
     let _ = EndPaint(hwnd, &ps);
 }

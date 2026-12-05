@@ -23,7 +23,7 @@ window.AieyesDigimonSettings = (() => {
           <span class="digimon-beta-badge">${AieyesI18n.t("实验性")}</span>
         </div>
       </div>
-      <p class="muted tiny">${AieyesI18n.t("消耗累计 Token 驱动进化（0 → 10B），工作中、执行工具与思考时释放数码兽招牌技能。")}</p>
+      <p class="muted tiny">${AieyesI18n.t("从启用时起累计 Token 驱动进化（0 → 10B），工作中与执行工具时释放数码兽招牌技能。")}</p>
       <div class="setting-item">
         <div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="digimon-enabled">${AieyesI18n.t("启用数码兽桌宠（亚古兽进化系）")}</label></div>
       </div>
@@ -61,26 +61,37 @@ window.AieyesDigimonSettings = (() => {
         ? AieyesI18n.t("距下一阶段还差 {0}", compactTokens(status.tokensToNext))
         : '';
     const skills = status.skills || {};
-    const workingSkill = localized(skills.workingEn, skills.working);
+    const workingBase = localized(skills.workingEn, skills.working);
+    const workingAlt = localized(skills.workingAltEn, skills.workingAlt);
+    const workingSkill = workingBase && workingAlt ? `${workingBase} / ${workingAlt}` : workingBase;
     const toolSkill = localized(skills.toolEn, skills.tool);
     const thinkingSkill = localized(skills.thinkingEn, skills.thinking);
     const stages = Array.isArray(status.stages) ? status.stages : [];
+    const lines = Array.isArray(status.availableLines) ? status.availableLines : [];
+    const devMode = !!status.devMode;
     const unlockedStages = stages.filter((stage) => stage && stage.unlocked);
+    const visibleStages = devMode ? stages : unlockedStages;
     const previewStage = status.previewStage ?? null;
+    const activeLine = lines.find((line) => line && line.id === status.lineId) || null;
+    const lineDesc = activeLine ? localized(activeLine.descriptionEn, activeLine.description) : '';
+    const lineSwitchHTML = status.enabled && lines.length > 1
+      ? `<div class="setting-item"><div class="setting-row between"><span>${AieyesI18n.t("数码兽版本")}</span><div class="digimon-line-pills" role="group" aria-label="${AieyesI18n.t("数码兽版本")}">${lines.map((line) => `<button type="button" class="digimon-auto-btn" data-digimon-line="${esc(line.id)}" data-active="${line.id === status.lineId}" aria-pressed="${line.id === status.lineId}" ${busy ? 'disabled' : ''}>${esc(localized(line.nameEn, line.name))}</button>`).join('')}</div></div>${lineDesc ? `<p class="muted tiny">${esc(lineDesc)}</p>` : ''}</div>`
+      : '';
 
-    const ladderHTML = unlockedStages.map((stage) => {
+    const ladderHTML = visibleStages.map((stage) => {
       const name = localized(stage.nameEn, stage.name);
       const level = localized(stage.levelEn, stage.level);
       const threshold = Number(stage.threshold) === 0 ? '0' : compactTokens(stage.threshold);
       const isPreview = previewStage === stage.index;
-      return `<button type="button" class="digimon-stage-pill" data-digimon-stage="${stage.index}" data-unlocked="true" data-active="${!!stage.active}" data-preview="${isPreview}" aria-pressed="${!!stage.active}" ${busy || !status.enabled ? 'disabled' : ''}>
-        <span class="digimon-stage-level">${esc(level)}</span>
+      return `<button type="button" class="digimon-stage-pill" data-digimon-stage="${stage.index}" data-unlocked="${!!stage.unlocked}" data-active="${!!stage.active}" data-preview="${isPreview}" aria-pressed="${!!stage.active}" ${busy || !status.enabled ? 'disabled' : ''}>
+        <span class="digimon-stage-level">${esc(level)}${!stage.unlocked && devMode ? ' · DEV' : ''}</span>
         <strong>${esc(name)}</strong>
         <small>${esc(threshold)}</small>
       </button>`;
     }).join('');
 
     details.innerHTML = `
+      ${lineSwitchHTML}
       ${status.enabled ? `<div class="setting-item"><div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="digimon-always-progress" ${status.alwaysShowProgress ? 'checked' : ''} ${busy ? 'disabled' : ''}>${AieyesI18n.t("右侧常态显示微弱进化进度条")}</label></div><p class="muted tiny">${AieyesI18n.t("常态保持极简弱化显示；鼠标悬停在桌宠上时展示完整进化进度与技能详情。")}</p></div>` : ''}
       <div class="digimon-progress-card">
         <div class="between">
@@ -99,11 +110,11 @@ window.AieyesDigimonSettings = (() => {
         <div class="digimon-skills-row tiny">
           <span>${AieyesI18n.t("工作中")}：<strong>${esc(workingSkill)}</strong></span>
           <span>${AieyesI18n.t("执行工具")}：<strong>${esc(toolSkill)}</strong></span>
-          <span>${AieyesI18n.t("思考中")}：<strong>${esc(thinkingSkill)}</strong></span>
+          ${thinkingSkill ? `<span>${AieyesI18n.t("思考中")}：<strong>${esc(thinkingSkill)}</strong></span>` : ''}
         </div>
       </div>
       <div class="digimon-ladder-head between">
-        <span class="muted tiny">${AieyesI18n.t("已解锁阶段（{0}/{1}，点击可切换外观）", unlockedStages.length, stages.length)}</span>
+        <span class="muted tiny">${devMode ? AieyesI18n.t("全部阶段（开发调试，点击可预览任意数码兽）") : AieyesI18n.t("已解锁阶段（{0}/{1}，点击可切换外观）", unlockedStages.length, stages.length)}</span>
         ${previewStage != null ? `<button type="button" id="digimon-clear-preview" class="digimon-auto-btn" ${busy ? 'disabled' : ''}>${AieyesI18n.t("恢复自动进化")}</button>` : ''}
       </div>
       <div class="digimon-stage-grid">${ladderHTML}</div>
@@ -116,6 +127,13 @@ window.AieyesDigimonSettings = (() => {
     const clearBtn = details.querySelector('#digimon-clear-preview');
     if (clearBtn) {
       clearBtn.onclick = () => void configure({ previewStage: null });
+    }
+    for (const btn of details.querySelectorAll('[data-digimon-line]')) {
+      btn.onclick = () => {
+        const nextLine = btn.dataset.digimonLine;
+        if (!nextLine || nextLine === status?.lineId) return;
+        void configure({ lineId: nextLine });
+      };
     }
     for (const btn of details.querySelectorAll('[data-digimon-stage]')) {
       btn.onclick = () => {

@@ -4,6 +4,7 @@ mod caption_hit;
 mod context_menu;
 mod desktop;
 mod desktop_clock;
+mod digimon_vfx;
 #[cfg(target_os = "linux")]
 mod linux_bridge;
 #[cfg(target_os = "linux")]

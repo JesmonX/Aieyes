@@ -72,6 +72,188 @@ pub(super) struct Renderer {
     surface: Option<Dib>,
     label: LabelCache,
 }
+#[derive(Default)]
+pub(super) struct VfxRenderer {
+    surface: Option<Dib>,
+}
+#[allow(clippy::too_many_arguments)]
+pub(super) unsafe fn paint_wide(
+    hwnd: HWND,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    body_clear_x: i32,
+    body_clear_y: i32,
+    body_clear_w: i32,
+    body_clear_h: i32,
+    sprite: &Sprite,
+    frame: u32,
+    sprite_flip_left: bool,
+    renderer: &mut VfxRenderer,
+) {
+    if width <= 0 || height <= 0 {
+        return;
+    }
+    if renderer
+        .surface
+        .as_ref()
+        .is_none_or(|s| s.width != width || s.height != height)
+    {
+        renderer.surface = Dib::new(width, height);
+    }
+    let Some(surface) = &renderer.surface else {
+        return;
+    };
+    std::ptr::write_bytes(surface.bits, 0, (width * height * 4) as usize);
+    let flipped_buf = if sprite_flip_left {
+        sprite.flipped_frame(frame as usize)
+    } else {
+        None
+    };
+    let frame_pixels = flipped_buf
+        .as_deref()
+        .or_else(|| sprite.frames.get(frame as usize).map(Vec::as_slice));
+    let mut canvas = null_mut();
+    let mut graphics = null_mut();
+    if let Some(pixels) = frame_pixels
+        && GdipCreateBitmapFromScan0(
+            width,
+            height,
+            width * 4,
+            0xe200b,
+            Some(surface.bits.cast()),
+            &mut canvas,
+        ) == GDI_OK
+        && GdipGetImageGraphicsContext(canvas.cast(), &mut graphics) == GDI_OK
+    {
+        GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
+        GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
+        GdipSetPixelOffsetMode(graphics, PixelOffsetModeHalf);
+        let mut image = null_mut();
+        if GdipCreateBitmapFromScan0(
+            sprite.cell_width as i32,
+            sprite.cell_height as i32,
+            (sprite.cell_width * 4) as i32,
+            0xe200b,
+            Some(pixels.as_ptr()),
+            &mut image,
+        ) == GDI_OK
+        {
+            GdipDrawImageRectRect(
+                graphics,
+                image.cast(),
+                0.0,
+                0.0,
+                width as f32,
+                height as f32,
+                0.0,
+                0.0,
+                sprite.cell_width as f32,
+                sprite.cell_height as f32,
+                UnitPixel,
+                std::ptr::null(),
+                0,
+                null_mut(),
+            );
+            GdipDisposeImage(image.cast());
+        }
+        GdipDeleteGraphics(graphics);
+    }
+    if !canvas.is_null() {
+        GdipDisposeImage(canvas.cast());
+    }
+    // Clear the body anchor slot rendered on the main interactive pet window so antialiased edges
+    // never double-composite across both layered windows.
+    let x0 = body_clear_x.clamp(0, width) as usize;
+    let y0 = body_clear_y.clamp(0, height) as usize;
+    let x1 = (body_clear_x + body_clear_w).clamp(0, width) as usize;
+    let y1 = (body_clear_y + body_clear_h).clamp(0, height) as usize;
+    if x1 > x0 && y1 > y0 {
+        let pixels = std::slice::from_raw_parts_mut(surface.bits, (width * height * 4) as usize);
+        for row in y0..y1 {
+            let start = (row * width as usize + x0) * 4;
+            let end = (row * width as usize + x1) * 4;
+            pixels[start..end].fill(0);
+        }
+    }
+    let blend = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        SourceConstantAlpha: 255,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+        BlendFlags: 0,
+    };
+    let _ = UpdateLayeredWindow(
+        hwnd,
+        None,
+        Some(&POINT { x, y }),
+        Some(&SIZE {
+            cx: width,
+            cy: height,
+        }),
+        Some(surface.dc),
+        Some(&POINT { x: 0, y: 0 }),
+        COLORREF(0),
+        Some(&blend),
+        ULW_ALPHA,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) unsafe fn paint_vfx(
+    hwnd: HWND,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    dpi_scale: f64,
+    cmds: &[crate::digimon_vfx::VfxDrawCmd],
+    atlas: &crate::digimon_vfx::VfxAtlas,
+    renderer: &mut VfxRenderer,
+) {
+    if width <= 0 || height <= 0 {
+        return;
+    }
+    if renderer
+        .surface
+        .as_ref()
+        .is_none_or(|s| s.width != width || s.height != height)
+    {
+        renderer.surface = Dib::new(width, height);
+    }
+    let Some(surface) = &renderer.surface else {
+        return;
+    };
+    let pixels = std::slice::from_raw_parts_mut(surface.bits, (width * height * 4) as usize);
+    crate::digimon_vfx::rasterize(
+        cmds,
+        atlas,
+        pixels,
+        width as usize,
+        height as usize,
+        dpi_scale,
+    );
+    let blend = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        SourceConstantAlpha: 255,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+        BlendFlags: 0,
+    };
+    let _ = UpdateLayeredWindow(
+        hwnd,
+        None,
+        Some(&POINT { x, y }),
+        Some(&SIZE {
+            cx: width,
+            cy: height,
+        }),
+        Some(surface.dc),
+        Some(&POINT { x: 0, y: 0 }),
+        COLORREF(0),
+        Some(&blend),
+        ULW_ALPHA,
+    );
+}
 /// What the status layer shows; an equal spec at the same size reuses the cached pixels.
 #[derive(Clone, PartialEq)]
 struct LabelSpec {
@@ -107,6 +289,7 @@ pub(super) unsafe fn paint(
     orbit_elapsed_ms: u64,
     hovered: bool,
     flip_left: bool,
+    sprite_flip_left: bool,
     renderer: &mut Renderer,
 ) {
     let mut rect = RECT::default();
@@ -139,6 +322,7 @@ pub(super) unsafe fn paint(
         orbit_elapsed_ms,
         hovered,
         flip_left,
+        sprite_flip_left,
         &mut renderer.label,
     );
     let blend = BLENDFUNCTION {
@@ -181,6 +365,7 @@ unsafe fn draw_cached(
     orbit_elapsed_ms: u64,
     hovered: bool,
     flip_left: bool,
+    sprite_flip_left: bool,
     label_cache: &mut LabelCache,
 ) {
     let has_orbit = !orbit_agents.is_empty();
@@ -211,7 +396,15 @@ unsafe fn draw_cached(
         GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
         GdipSetPixelOffsetMode(graphics, PixelOffsetModeHalf);
         let mut image = null_mut();
-        if let Some(pixels) = sprite.frames.get(frame as usize)
+        let flipped_buf = if sprite_flip_left {
+            sprite.flipped_frame(frame as usize)
+        } else {
+            None
+        };
+        let frame_pixels = flipped_buf
+            .as_deref()
+            .or_else(|| sprite.frames.get(frame as usize).map(Vec::as_slice));
+        if let Some(pixels) = frame_pixels
             && GdipCreateBitmapFromScan0(
                 sprite.cell_width as i32,
                 sprite.cell_height as i32,
@@ -221,6 +414,7 @@ unsafe fn draw_cached(
                 &mut image,
             ) == GDI_OK
         {
+            let (src_x, src_y, src_w, src_h) = sprite.body_src_rect(sprite_flip_left);
             GdipDrawImageRectRect(
                 graphics,
                 image.cast(),
@@ -228,10 +422,10 @@ unsafe fn draw_cached(
                 pad_top as f32,
                 132.0,
                 143.0,
-                0.0,
-                0.0,
-                sprite.cell_width as f32,
-                sprite.cell_height as f32,
+                src_x as f32,
+                src_y as f32,
+                src_w as f32,
+                src_h as f32,
                 UnitPixel,
                 std::ptr::null(),
                 0,
@@ -1192,6 +1386,7 @@ unsafe fn draw(
         0,
         false,
         false,
+        false,
         &mut LabelCache::default(),
     );
 }
@@ -1368,6 +1563,7 @@ mod tests {
                     0,
                     false,
                     false,
+                    false,
                     &mut cache,
                 );
                 let first = cache.pixels.clone();
@@ -1384,6 +1580,7 @@ mod tests {
                     &[],
                     None,
                     0,
+                    false,
                     false,
                     false,
                     &mut cache,
@@ -1408,6 +1605,7 @@ mod tests {
                     0,
                     false,
                     false,
+                    false,
                     &mut cache,
                 );
                 assert_ne!(cache.pixels, first);
@@ -1424,6 +1622,7 @@ mod tests {
                     &[],
                     None,
                     0,
+                    false,
                     false,
                     false,
                     &mut cache,

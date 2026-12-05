@@ -21,7 +21,7 @@ pub fn normalized_scale(value: f64) -> f64 {
         1.0
     }
 }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PetState {
     pub behavior: String,
@@ -39,7 +39,17 @@ pub struct PetState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub columns: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt_row: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt_frames: Option<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alt_frame_durations_ms: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vfx: Option<crate::digimon::DigimonVfxSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt_vfx: Option<crate::digimon::DigimonVfxSpec>,
 }
 pub fn project(snapshot: &Snapshot) -> PetState {
     project_for_pet(snapshot, None, None)
@@ -83,11 +93,38 @@ pub fn project_for_pet(
             vec![FRAME_MS; usize::from(frames)]
         }
     });
+    let (alt_row, alt_frames, alt_frame_durations_ms) = if phase == Some(Phase::Working)
+        && let Some(extra_row) = digimon.and_then(crate::digimon::working_alt_row)
+    {
+        let alt_idx = usize::from(extra_row);
+        let af = pet
+            .and_then(|p| p.row_frames.get(alt_idx).copied())
+            .filter(|&n| n > 0)
+            .unwrap_or(default_frames);
+        let ad = pet
+            .and_then(|p| p.row_durations_ms.get(alt_idx))
+            .filter(|d| d.len() == usize::from(af) && d.iter().all(|&ms| ms > 0))
+            .cloned()
+            .unwrap_or_else(|| {
+                let base = PET_FRAME_DURATIONS.get(alt_idx).copied().unwrap_or(&[]);
+                if base.len() == usize::from(af) {
+                    base.to_vec()
+                } else {
+                    vec![FRAME_MS; usize::from(af)]
+                }
+            });
+        (Some(extra_row), Some(af), ad)
+    } else {
+        (None, None, Vec::new())
+    };
     let columns = pet
         .map(|p| p.columns)
         .filter(|&c| c > 0 && c != 8)
         .and_then(|c| u8::try_from(c).ok());
     let skill_name = digimon.and_then(|d| crate::digimon::skill_for_phase(d, phase));
+    let (vfx, alt_vfx) = digimon
+        .map(|d| crate::digimon::vfx_for_phase(d, phase))
+        .unwrap_or((None, None));
     let key = format!(
         "{}:{}:{}",
         selected.map(|s| s.id.as_str()).unwrap_or(""),
@@ -118,25 +155,35 @@ pub fn project_for_pet(
         active_count: snapshot.active_count(),
         phase_counts: snapshot.phase_counts(),
         columns,
+        alt_row,
+        alt_frames,
+        alt_frame_durations_ms,
         skill_name,
+        vfx,
+        alt_vfx,
     }
 }
 pub fn same_animation(a: &PetState, b: &PetState) -> bool {
     a.row == b.row
         && a.frames == b.frames
         && a.columns == b.columns
+        && a.alt_row == b.alt_row
+        && a.alt_frames == b.alt_frames
         && effective_durations(a) == effective_durations(b)
+        && effective_alt_durations(a) == effective_alt_durations(b)
+        && a.vfx == b.vfx
+        && a.alt_vfx == b.alt_vfx
 }
-fn effective_durations(state: &PetState) -> Vec<u64> {
-    let values = if state.frame_durations_ms.is_empty() {
+fn row_durations(row: u8, frames: u8, supplied: &[u64], frame_ms: u64) -> Vec<u64> {
+    let values = if supplied.is_empty() {
         PET_FRAME_DURATIONS
-            .get(state.row as usize)
+            .get(row as usize)
             .copied()
             .unwrap_or(&[])
     } else {
-        &state.frame_durations_ms
+        supplied
     };
-    if values.len() == usize::from(state.frames)
+    if values.len() == usize::from(frames)
         && values.iter().all(|v| *v > 0)
         && values
             .iter()
@@ -146,8 +193,28 @@ fn effective_durations(state: &PetState) -> Vec<u64> {
     {
         values.to_vec()
     } else {
-        vec![state.frame_ms.max(1); usize::from(state.frames.max(1))]
+        vec![frame_ms.max(1); usize::from(frames.max(1))]
     }
+}
+fn effective_durations(state: &PetState) -> Vec<u64> {
+    row_durations(
+        state.row,
+        state.frames,
+        &state.frame_durations_ms,
+        state.frame_ms,
+    )
+}
+fn effective_alt_durations(state: &PetState) -> Vec<u64> {
+    let Some(alt_row) = state.alt_row else {
+        return Vec::new();
+    };
+    let alt_frames = state.alt_frames.unwrap_or(state.frames).max(1);
+    row_durations(
+        alt_row,
+        alt_frames,
+        &state.alt_frame_durations_ms,
+        state.frame_ms,
+    )
 }
 pub fn height(state: &PetState) -> f64 {
     168.0 + state.label.lines().count().saturating_sub(1) as f64 * 18.0
@@ -690,38 +757,80 @@ pub fn frame_for_columns(state: &PetState, columns: u32, elapsed_ms: u64, reduce
     if reduced {
         return u32::from(state.row) * cols;
     }
-    u32::from(state.row) * cols + frame_timing(state, elapsed_ms).0
+    let (row, col, _) = frame_step(state, elapsed_ms);
+    u32::from(row) * cols + col
 }
 /// Time to the next actual atlas frame; static/reduced states need no timer.
 pub fn next_frame_delay(state: &PetState, elapsed_ms: u64, reduced: bool) -> Option<u64> {
-    (!reduced && state.frames > 1).then(|| frame_timing(state, elapsed_ms).1)
+    let total_frames = usize::from(state.frames)
+        + usize::from(
+            state
+                .alt_row
+                .map_or(0, |_| state.alt_frames.unwrap_or(state.frames)),
+        );
+    (!reduced && total_frames > 1).then(|| frame_step(state, elapsed_ms).2)
 }
-fn frame_timing(state: &PetState, elapsed_ms: u64) -> (u32, u64) {
-    let durations = if state.frame_durations_ms.is_empty() {
-        PET_FRAME_DURATIONS
-            .get(state.row as usize)
-            .copied()
-            .unwrap_or(&[])
-    } else {
-        state.frame_durations_ms.as_slice()
-    };
-    if !durations.is_empty()
-        && durations.len() == usize::from(state.frames)
-        && durations.iter().all(|duration| *duration > 0)
-        && let Some(cycle) = durations
-            .iter()
-            .try_fold(0u64, |sum, d| sum.checked_add(*d))
+/// Returns `(cycle_index, is_alt_row, frame_in_row)` for synchronizing extended VFX bursts
+/// with the exact row and frame displayed on the character sprite.
+pub fn animation_cursor(state: &PetState, elapsed_ms: u64) -> (u64, bool, u8) {
+    let primary = effective_durations(state);
+    let alt = effective_alt_durations(state);
+    if let Some(cycle) = primary
+        .iter()
+        .chain(alt.iter())
+        .try_fold(0u64, |sum, d| sum.checked_add(*d))
+        && cycle > 0
+    {
+        let cycle_index = elapsed_ms / cycle;
+        let mut remainder = elapsed_ms % cycle;
+        for (index, duration) in primary.iter().enumerate() {
+            if remainder < *duration {
+                return (cycle_index, false, index as u8);
+            }
+            remainder -= *duration;
+        }
+        if state.alt_row.is_some() {
+            for (index, duration) in alt.iter().enumerate() {
+                if remainder < *duration {
+                    return (cycle_index, true, index as u8);
+                }
+                remainder -= *duration;
+            }
+        }
+    }
+    let duration = state.frame_ms.max(1);
+    let frames = u64::from(state.frames.max(1));
+    let total_steps = elapsed_ms / duration;
+    (total_steps / frames, false, (total_steps % frames) as u8)
+}
+fn frame_step(state: &PetState, elapsed_ms: u64) -> (u8, u32, u64) {
+    let primary = effective_durations(state);
+    let alt = effective_alt_durations(state);
+    if let Some(cycle) = primary
+        .iter()
+        .chain(alt.iter())
+        .try_fold(0u64, |sum, d| sum.checked_add(*d))
+        && cycle > 0
     {
         let mut remainder = elapsed_ms % cycle;
-        for (index, duration) in durations.iter().enumerate() {
+        for (index, duration) in primary.iter().enumerate() {
             if remainder < *duration {
-                return (index as u32, duration - remainder);
+                return (state.row, index as u32, duration - remainder);
             }
-            remainder -= duration;
+            remainder -= *duration;
+        }
+        if let Some(alt_row) = state.alt_row {
+            for (index, duration) in alt.iter().enumerate() {
+                if remainder < *duration {
+                    return (alt_row, index as u32, duration - remainder);
+                }
+                remainder -= *duration;
+            }
         }
     }
     let duration = state.frame_ms.max(1);
     (
+        state.row,
         (elapsed_ms / duration % u64::from(state.frames.max(1))) as u32,
         duration - elapsed_ms % duration,
     )
@@ -1398,5 +1507,39 @@ mod tests {
         assert_eq!(tail.overflow_providers.len(), 3);
         assert_eq!(tail.active_count, 3);
         assert_eq!(tail.phase, Phase::NeedsInput);
+    }
+
+    #[test]
+    fn dual_row_working_cycles_primary_then_alt_row_seamlessly() {
+        let state = PetState {
+            behavior: "running".into(),
+            label: "进行中".into(),
+            row: 1,
+            frames: 2,
+            frame_ms: 100,
+            frame_durations_ms: vec![100, 200],
+            key: "s1:t1:running".into(),
+            active_count: 1,
+            phase_counts: BTreeMap::new(),
+            columns: None,
+            alt_row: Some(2),
+            alt_frames: Some(2),
+            alt_frame_durations_ms: vec![150, 250],
+            skill_name: Some("盖亚能量炮 / 恐龙克星".into()),
+            vfx: None,
+            alt_vfx: None,
+        };
+        assert_eq!(frame(&state, 0, false), 8);
+        assert_eq!(frame(&state, 99, false), 8);
+        assert_eq!(frame(&state, 100, false), 9);
+        assert_eq!(frame(&state, 299, false), 9);
+        assert_eq!(frame(&state, 300, false), 16);
+        assert_eq!(frame(&state, 449, false), 16);
+        assert_eq!(frame(&state, 450, false), 17);
+        assert_eq!(frame(&state, 699, false), 17);
+        assert_eq!(frame(&state, 700, false), 8);
+        assert_eq!(next_frame_delay(&state, 350, false), Some(100));
+        assert_eq!(frame(&state, 450, true), 8);
+        assert_eq!(next_frame_delay(&state, 350, true), None);
     }
 }

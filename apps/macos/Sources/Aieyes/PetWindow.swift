@@ -51,7 +51,7 @@ private enum PetSprites {
     static func cached(_ asset: ImportedPet, row: Int) -> [CGImage]? {
         guard let value = cache.object(forKey: key(asset)), value.frames.indices.contains(row) else { return nil }; return value.frames[row]
     }
-    private static let cache: NSCache<NSString, Atlas> = { let cache = NSCache<NSString, Atlas>(); cache.totalCostLimit = 48 * 1024 * 1024; cache.countLimit = 8; return cache }()
+    private static let cache: NSCache<NSString, Atlas> = { let cache = NSCache<NSString, Atlas>(); cache.totalCostLimit = 96 * 1024 * 1024; cache.countLimit = 8; return cache }()
     static let queue = DispatchQueue(label: "app.aieyes.pet.decode", qos: .utility)
     static func frames(for asset: ImportedPet, row: Int) -> [CGImage] {
         guard row >= 0, row < asset.rows else { return [] }
@@ -65,27 +65,44 @@ private enum PetSprites {
         let cols = asset.effectiveColumns
         return cached(asset, row: row) ?? (0..<cols).compactMap { cg.cropping(to: CGRect(x: $0 * asset.cellWidth, y: row * asset.cellHeight, width: asset.cellWidth, height: asset.cellHeight)) }
     }
+    static func sequence(for asset: ImportedPet, row: Int, primaryCount: Int, altRow: Int?, altCount: Int) -> [CGImage] {
+        let primary = frames(for: asset, row: row)
+        guard !primary.isEmpty else { return [] }
+        guard let altRow else { return primary }
+        let secondary = frames(for: asset, row: altRow)
+        guard !secondary.isEmpty else { return primary }
+        return Array(primary.prefix(max(1, primaryCount))) + Array(secondary.prefix(max(1, altCount)))
+    }
+    static func cachedSequence(_ asset: ImportedPet, row: Int, primaryCount: Int, altRow: Int?, altCount: Int) -> [CGImage]? {
+        guard let primary = cached(asset, row: row) else { return nil }
+        guard let altRow else { return primary }
+        guard let secondary = cached(asset, row: altRow) else { return nil }
+        return Array(primary.prefix(max(1, primaryCount))) + Array(secondary.prefix(max(1, altCount)))
+    }
 }
 @MainActor private final class PetFrameStore: ObservableObject {
     @Published private(set) var images: [CGImage] = []
     private(set) var row = 0
+    private(set) var altRow: Int? = nil
     private(set) var assetIdentity = ""
     private var requested = ""
     @Published private(set) var failed = false
-    func load(_ asset: ImportedPet?, row: Int) {
-        let key = (asset?.contentHash ?? "") + ":" + String(row) + ":" + (asset?.spritePath ?? "")
+    func load(_ asset: ImportedPet?, row: Int, primaryCount: Int = 8, altRow: Int? = nil, altCount: Int = 0) {
+        let key = "\(asset?.contentHash ?? ""):\(row):\(primaryCount):\(altRow ?? -1):\(altCount):\(asset?.spritePath ?? "")"
         guard key != requested else { return }; requested = key
         guard let asset else { images = []; failed = false; return }
-        if let known = PetSprites.cached(asset, row: row) { self.row = row; assetIdentity = asset.contentHash; images = known; failed = false; return }
+        if let known = PetSprites.cachedSequence(asset, row: row, primaryCount: primaryCount, altRow: altRow, altCount: altCount) {
+            self.row = row; self.altRow = altRow; assetIdentity = asset.contentHash; images = known; failed = false; return
+        }
         PetSprites.queue.async { [weak self] in
-            let next = PetSprites.frames(for: asset, row: row)
-            DispatchQueue.main.async { [weak self] in guard let self, self.requested == key else { return }; if !next.isEmpty { self.row = row; self.assetIdentity = asset.contentHash; self.images = next; self.failed = false }
+            let next = PetSprites.sequence(for: asset, row: row, primaryCount: primaryCount, altRow: altRow, altCount: altCount)
+            DispatchQueue.main.async { [weak self] in guard let self, self.requested == key else { return }; if !next.isEmpty { self.row = row; self.altRow = altRow; self.assetIdentity = asset.contentHash; self.images = next; self.failed = false }
                 else {
                     // Allow a later retry. Frames of this pet can stay on screen; frames of a previous pet cannot,
                     // so a switched-to pet falls back to its own idle row before reporting failure.
                     self.requested = ""
                     if self.images.isEmpty || self.assetIdentity != asset.contentHash {
-                        if row != PetState.idle.row { self.load(asset, row: PetState.idle.row) } else { self.images = []; self.failed = true }
+                        if row != PetState.idle.row || altRow != nil { self.load(asset, row: PetState.idle.row) } else { self.images = []; self.failed = true }
                     }
                 } }
         }
@@ -94,11 +111,17 @@ private enum PetSprites {
 // Discrete contents keyframes retain the original sprite pixels and exact variable durations.
 final class PetLayerImage: NSView {
     private var images: [CGImage] = []
+    private var renderedImages: [CGImage] = []
     private var identity = "", imageIDs: [ObjectIdentifier] = []
+    private var mirrored = false
+    private var visualHidden = false
+    private var hitCropRect: CGRect? = nil
     private var masks: [[UInt8]] = []
+    private var maskSizes: [(width: Int, height: Int)] = []
     private var state = PetState.idle
     private var requested = false, reduced = false
     private var epoch = CACurrentMediaTime()
+    var currentEpoch: CFTimeInterval { epoch }
     private var visibility: AnyCancellable?
     private(set) var animationStarts = 0
     override init(frame: NSRect) {
@@ -112,24 +135,72 @@ final class PetLayerImage: NSView {
         if let window { visibility = NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification, object: window).sink { [weak self] _ in self?.sync() } }
         sync()
     }
-    func configure(images: [CGImage], state: PetState, identity: String, playing: Bool, reduced: Bool) {
+    private static func flipHorizontal(_ image: CGImage) -> CGImage {
+        let w = image.width, h = image.height
+        guard w > 0, h > 0,
+              let ctx = CGContext(
+                  data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                  space: CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return image }
+        ctx.translateBy(x: CGFloat(w), y: 0)
+        ctx.scaleBy(x: -1, y: 1)
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return ctx.makeImage() ?? image
+    }
+    private static func maskSampleImage(_ image: CGImage, crop: CGRect?, mirrored: Bool) -> CGImage {
+        guard let crop else { return image }
+        let w = CGFloat(image.width), h = CGFloat(image.height)
+        let cw = min(w, max(1, crop.width)), ch = min(h, max(1, crop.height))
+        let rx = mirrored ? max(0, min(w - cw, w - crop.origin.x - cw)) : max(0, min(w - cw, crop.origin.x))
+        let ry = max(0, min(h - ch, crop.origin.y))
+        return image.cropping(to: CGRect(x: rx, y: ry, width: cw, height: ch)) ?? image
+    }
+    func configure(
+        images: [CGImage],
+        state: PetState,
+        identity: String,
+        playing: Bool,
+        reduced: Bool,
+        mirrored: Bool = false,
+        visualHidden: Bool = false,
+        hitCropRect: CGRect? = nil,
+        externalEpoch: CFTimeInterval? = nil
+    ) {
         let ids = images.map(ObjectIdentifier.init)
-        if self.identity != identity || imageIDs != ids {
-            self.identity = identity; imageIDs = ids; self.images = images
-            masks = images.map { image in
-                var pixels = [UInt8](repeating:0,count:image.width * image.height * 4)
+        let contentChanged = self.identity != identity || imageIDs != ids
+        if contentChanged || self.mirrored != mirrored || self.hitCropRect != hitCropRect {
+            self.identity = identity; imageIDs = ids; self.images = images; self.mirrored = mirrored; self.hitCropRect = hitCropRect
+            let display = mirrored ? images.map(Self.flipHorizontal) : images
+            renderedImages = display
+            var nextMasks: [[UInt8]] = []
+            var nextSizes: [(width: Int, height: Int)] = []
+            nextMasks.reserveCapacity(display.count)
+            nextSizes.reserveCapacity(display.count)
+            for image in display {
+                let sample = Self.maskSampleImage(image, crop: hitCropRect, mirrored: mirrored)
+                var pixels = [UInt8](repeating: 0, count: sample.width * sample.height * 4)
                 pixels.withUnsafeMutableBytes { bytes in
-                    if let context = CGContext(data:bytes.baseAddress,width:image.width,height:image.height,bitsPerComponent:8,bytesPerRow:image.width * 4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) { context.draw(image,in:CGRect(x:0,y:0,width:image.width,height:image.height)) }
+                    if let context = CGContext(data: bytes.baseAddress, width: sample.width, height: sample.height, bitsPerComponent: 8, bytesPerRow: sample.width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                        context.draw(sample, in: CGRect(x: 0, y: 0, width: sample.width, height: sample.height))
+                    }
                 }
-                return stride(from:3,to:pixels.count,by:4).map { pixels[$0] }
+                nextMasks.append(stride(from: 3, to: pixels.count, by: 4).map { pixels[$0] })
+                nextSizes.append((sample.width, sample.height))
             }
-            epoch = CACurrentMediaTime(); layer?.removeAnimation(forKey: "pet.frames")
-            CATransaction.begin(); CATransaction.setDisableActions(true); layer?.contents = images.first; CATransaction.commit()
+            masks = nextMasks
+            maskSizes = nextSizes
+            if contentChanged { epoch = externalEpoch ?? CACurrentMediaTime() }
+            layer?.removeAnimation(forKey: "pet.frames")
+            CATransaction.begin(); CATransaction.setDisableActions(true); layer?.contents = visualHidden ? nil : display.first; layer?.opacity = visualHidden ? 0 : 1; CATransaction.commit()
+        } else if self.visualHidden != visualHidden {
+            CATransaction.begin(); CATransaction.setDisableActions(true); layer?.contents = visualHidden ? nil : renderedImages.first; layer?.opacity = visualHidden ? 0 : 1; CATransaction.commit()
         }
+        self.visualHidden = visualHidden
         self.state = state; requested = playing; self.reduced = reduced; sync()
     }
     func opaque(at point:NSPoint) -> Bool {
-        guard bounds.contains(point),!images.isEmpty,!masks.isEmpty,bounds.width > 0,bounds.height > 0 else { return false }
+        guard bounds.contains(point),!renderedImages.isEmpty,!masks.isEmpty,masks.count == maskSizes.count,bounds.width > 0,bounds.height > 0 else { return false }
         let durations = state.durations
         var frame = 0
         if requested && !reduced && !durations.isEmpty {
@@ -139,11 +210,12 @@ final class PetLayerImage: NSView {
                 for (index,duration) in durations.enumerated() { if remaining < duration { frame = index;break };remaining -= duration }
             }
         }
-        frame = min(frame,images.count-1)
-        let image = images[frame]
-        let x = min(image.width-1,max(0,Int(point.x / bounds.width * CGFloat(image.width))))
-        let y = min(image.height-1,max(0,Int((bounds.height-point.y) / bounds.height * CGFloat(image.height))))
-        return masks[frame][y * image.width + x] > 20
+        frame = min(frame,masks.count-1)
+        let size = maskSizes[frame]
+        guard size.width > 0, size.height > 0 else { return false }
+        let x = min(size.width-1,max(0,Int(point.x / bounds.width * CGFloat(size.width))))
+        let y = min(size.height-1,max(0,Int((bounds.height-point.y) / bounds.height * CGFloat(size.height))))
+        return masks[frame][y * size.width + x] > 20
     }
     static func keyframes(images: [CGImage], durations: [Int]) -> CAKeyframeAnimation? {
         guard !durations.isEmpty, images.count >= durations.count else { return nil }
@@ -160,7 +232,7 @@ final class PetLayerImage: NSView {
     }
     private func sync() {
         let visible = window?.isVisible == true && window?.occlusionState.contains(.visible) == true
-        guard requested, !reduced, visible, let layer, let animation = Self.keyframes(images: images, durations: state.durations) else { stop(); return }
+        guard !visualHidden, requested, !reduced, visible, let layer, let animation = Self.keyframes(images: renderedImages, durations: state.durations) else { stop(); return }
         guard layer.animation(forKey: "pet.frames") == nil else { return }
         animation.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) - (CACurrentMediaTime()-epoch).truncatingRemainder(dividingBy: animation.duration)
         layer.add(animation, forKey: "pet.frames"); animationStarts += 1
@@ -169,8 +241,11 @@ final class PetLayerImage: NSView {
 }
 private struct PetLayerSprite: NSViewRepresentable {
     let images: [CGImage], state: PetState, identity: String, playing: Bool, reduced: Bool
+    var mirrored: Bool = false
+    var visualHidden: Bool = false
+    var hitCropRect: CGRect? = nil
     func makeNSView(context: Context) -> PetLayerImage { PetLayerImage() }
-    func updateNSView(_ view: PetLayerImage, context: Context) { view.configure(images: images, state: state, identity: identity, playing: playing, reduced: reduced) }
+    func updateNSView(_ view: PetLayerImage, context: Context) { view.configure(images: images, state: state, identity: identity, playing: playing, reduced: reduced, mirrored: mirrored, visualHidden: visualHidden, hitCropRect: hitCropRect) }
     static func dismantleNSView(_ view: PetLayerImage, coordinator: ()) { view.stop() }
 }
 private struct PetSpriteView: View {
@@ -178,23 +253,29 @@ private struct PetSpriteView: View {
     let asset: ImportedPet?
     let scale: Double
     let enabled: Bool
+    var mirrored: Bool = false
+    var allowWideOverlay: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduced
     @StateObject private var frames = PetFrameStore()
     @AppStorage("aieyes.pet.uniformTiming") private var uniformTiming = false
     private var displayedState: PetState {
+        Self.resolveState(state, asset: asset, loadedRow: frames.row, loadedAltRow: frames.altRow, uniformTiming: uniformTiming)
+    }
+    static func resolveState(_ state: PetState, asset: ImportedPet?, loadedRow: Int, loadedAltRow: Int?, uniformTiming: Bool) -> PetState {
         var value = state
-        if value.row != frames.row {
-            value.row = frames.row
-            if let customFrames = asset?.rowFrames, customFrames.indices.contains(frames.row), customFrames[frames.row] > 0 {
-                value.frames = customFrames[frames.row]
-                if let customDurations = asset?.rowDurationsMs, customDurations.indices.contains(frames.row), customDurations[frames.row].count == value.frames {
-                    value.frameDurationsMs = customDurations[frames.row]
+        if value.row != loadedRow || value.altRow != loadedAltRow {
+            value.row = loadedRow
+            value.altRow = loadedAltRow
+            if let customFrames = asset?.rowFrames, customFrames.indices.contains(loadedRow), customFrames[loadedRow] > 0 {
+                value.frames = customFrames[loadedRow]
+                if let customDurations = asset?.rowDurationsMs, customDurations.indices.contains(loadedRow), customDurations[loadedRow].count == value.frames {
+                    value.frameDurationsMs = customDurations[loadedRow]
                 } else {
                     value.frameDurationsMs = Array(repeating: 100, count: value.frames)
                 }
             } else {
-                value.frames = CoreContract.petFrameDurations[frames.row].count
-                value.frameDurationsMs = CoreContract.petFrameDurations[frames.row]
+                value.frames = CoreContract.petFrameDurations[loadedRow].count
+                value.frameDurationsMs = CoreContract.petFrameDurations[loadedRow]
             }
         }
         if let customFrames = asset?.rowFrames, customFrames.indices.contains(value.row), customFrames[value.row] > 0 {
@@ -203,17 +284,55 @@ private struct PetSpriteView: View {
                 value.frameDurationsMs = customDurations[value.row]
             }
         }
+        if let alt = value.altRow {
+            if let customFrames = asset?.rowFrames, customFrames.indices.contains(alt), customFrames[alt] > 0 {
+                value.altFrames = customFrames[alt]
+                if let customDurations = asset?.rowDurationsMs, customDurations.indices.contains(alt), customDurations[alt].count == customFrames[alt] {
+                    value.altFrameDurationsMs = customDurations[alt]
+                } else {
+                    value.altFrameDurationsMs = Array(repeating: 100, count: customFrames[alt])
+                }
+            } else if CoreContract.petFrameDurations.indices.contains(alt) {
+                value.altFrames = CoreContract.petFrameDurations[alt].count
+                value.altFrameDurationsMs = CoreContract.petFrameDurations[alt]
+            }
+        } else {
+            value.altFrames = nil
+            value.altFrameDurationsMs = nil
+        }
         if let cols = asset?.columns, cols > 0 { value.columns = cols }
-        if uniformTiming { value.frameDurationsMs = Array(repeating: 100, count: value.frames) }
+        if uniformTiming {
+            value.frameDurationsMs = Array(repeating: 100, count: value.frames)
+            if let altCount = value.altFrames {
+                value.altFrameDurationsMs = Array(repeating: 100, count: altCount)
+            }
+        }
         return value
     }
-    private func configure() { frames.load(asset, row: state.row) }
+    private func configure() {
+        let primaryCount: Int = {
+            if let custom = asset?.rowFrames, custom.indices.contains(state.row), custom[state.row] > 0 { return custom[state.row] }
+            return state.frames
+        }()
+        let altCount: Int = {
+            guard let alt = state.altRow else { return 0 }
+            if let custom = asset?.rowFrames, custom.indices.contains(alt), custom[alt] > 0 { return custom[alt] }
+            return state.altFrames ?? state.frames
+        }()
+        frames.load(asset, row: state.row, primaryCount: primaryCount, altRow: state.altRow, altCount: altCount)
+    }
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
         let _ = interfaceLanguage;
+        let isWide = asset?.isWideSprite == true
+        let wideBodyHidden = allowWideOverlay && isWide
+        let cropRect: CGRect? = asset.flatMap { pet in
+            guard pet.isWideSprite else { return nil }
+            return CGRect(x: pet.effectiveAnchorX, y: pet.effectiveAnchorY, width: pet.effectiveAnchorWidth, height: pet.effectiveAnchorHeight)
+        }
         Group {
             if !frames.images.isEmpty {
-                PetLayerSprite(images: frames.images, state: displayedState, identity: frames.assetIdentity + ":" + displayedState.animationIdentity, playing: enabled, reduced: reduced)
+                PetLayerSprite(images: frames.images, state: displayedState, identity: frames.assetIdentity + ":" + displayedState.animationIdentity, playing: enabled, reduced: reduced, mirrored: mirrored, visualHidden: wideBodyHidden, hitCropRect: cropRect)
             } else if asset == nil { Text(L("请导入桌宠")).font(.system(size: 13 * scale)) }
             else if frames.failed { Text(L("桌宠图片加载失败，请重新导入或选择其他桌宠")).font(.system(size: 12 * scale)).multilineTextAlignment(.center).foregroundStyle(Palette.warn) }
             // Empty layer while decoding: transparent and click-through, unlike an opaque Color.clear area.
@@ -221,6 +340,7 @@ private struct PetSpriteView: View {
         }.frame(width: 132 * scale, height: 143 * scale)
             .onAppear { configure() }
             .onChange(of: state.row) { _, _ in configure() }
+            .onChange(of: state.altRow) { _, _ in configure() }
             .onChange(of: asset) { _, _ in configure() }
     }
 }
@@ -256,7 +376,7 @@ private struct PetView: View {
         let slots = PetOrbitLayout.slots(count: agents.count, scale: scale)
         ZStack(alignment: .topLeading) {
             VStack(spacing: 0) {
-                PetSpriteView(state: state, asset: live.asset, scale: scale, enabled: playing)
+                PetSpriteView(state: state, asset: live.asset, scale: scale, enabled: playing, mirrored: digimon != nil && live.digimonFlippedLeft, allowWideOverlay: true)
                     .overlay { PetCelebration(trigger: celebrations, scale: scale) }
                     // A session that just finished, a quota reset, or a Digimon evolution gets a burst.
                     .onChange(of: state) { old, new in if new.behavior == "success", old.behavior != "success" { celebrate(playing) } }
@@ -416,11 +536,24 @@ private final class PetHost: NSHostingView<PetView> {
         }
     }
 
+    func spriteLayerImage() -> PetLayerImage? {
+        func image(in view: NSView) -> PetLayerImage? {
+            if let image = view as? PetLayerImage { return image }
+            return view.subviews.compactMap { image(in: $0) }.first
+        }
+        return image(in: self)
+    }
+
+    func spriteScreenRect() -> NSRect? {
+        guard let window, let sprite = spriteLayerImage() else { return nil }
+        let inWindow = sprite.convert(sprite.bounds, to: nil)
+        return window.convertToScreen(inWindow)
+    }
+
     func opaque(at point:NSPoint) -> Bool {
         guard bounds.contains(point) else { return false }
         if hitOrbitAgent(at: point) != nil { return true }
-        func image(in view:NSView) -> PetLayerImage? { if let image = view as? PetLayerImage { return image };return view.subviews.compactMap { image(in:$0) }.first }
-        if let sprite = image(in:self) {
+        if let sprite = spriteLayerImage() {
             let local = sprite.convert(point,from:self)
             if sprite.bounds.contains(local) { return sprite.opaque(at:local) }
             // The measured status label is independently clickable, bounded to the base sprite column.
@@ -499,6 +632,14 @@ private final class PetHost: NSHostingView<PetView> {
 @MainActor final class PetWindowController {
     private let panel: NSPanel
     private var hoverPanel: NSPanel?
+    private var widePanel: NSPanel?
+    private var wideLayerView: PetLayerImage?
+    private var wideRequestKey = ""
+    private var wideLoadedRow = 0
+    private var wideLoadedAltRow: Int? = nil
+    private var wideLoadedImages: [CGImage] = []
+    private var wideLoadedAssetHash = ""
+    private var digimonVfx: DigimonVfxController?
     private var hoveringPet = false
     private weak var model: AppModel?
     let orbit: PetOrbitStore
@@ -523,7 +664,7 @@ private final class PetHost: NSHostingView<PetView> {
     private var hasOrbit = false
     private var appliedPreferences: Preferences?
     private var appliedPadding: (x: CGFloat, top: CGFloat) = (0, 0)
-    private struct Preferences: Equatable { var enabled: Bool; var scale: Double; var language:String; var hideInFullscreen:Bool }
+    private struct Preferences: Equatable { var enabled: Bool; var scale: Double; var language:String; var hideInFullscreen:Bool; var uniformTiming:Bool }
     private var mouseLocal:Any?, mouseGlobal:Any?, hitTimer:Timer?
     private var fullscreen = false
 
@@ -541,7 +682,7 @@ private final class PetHost: NSHostingView<PetView> {
         panel = PetPanel(contentRect: NSRect(x: 0,y: 0,width: 144,height: 168), styleMask: [.borderless,.nonactivatingPanel], backing: .buffered, defer: false)
         panel.title=L("Aieyes 宠物"); panel.isOpaque=false; panel.backgroundColor = .clear; panel.hasShadow=false
         panel.level = .floating; panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary]; panel.hidesOnDeactivate=false
-        let host=PetHost(rootView: PetView(model:model, orbit: orbit)); host.sizingOptions=[]; host.open=open; host.openOrbit=openOrbit; host.onDragStart={ [weak self] in self?.hideDigimonHover(); onDragStart?() }; host.onDragEnd=onDragEnd; host.orbit=orbit; panel.contentView=host
+        let host=PetHost(rootView: PetView(model:model, orbit: orbit)); host.sizingOptions=[]; host.open=open; host.openOrbit=openOrbit; host.onDragStart={ [weak self] in self?.hideDigimonHover(); self?.digimonVfx?.stop(); onDragStart?() }; host.onDragEnd={ [weak self] in self?.syncDigimonVfx(); onDragEnd?() }; host.orbit=orbit; panel.contentView=host
         host.onHoverChanged = { [weak self] hovering in
             guard let self else { return }
             self.hoveringPet = hovering
@@ -562,11 +703,20 @@ private final class PetHost: NSHostingView<PetView> {
             self.petState = state
             self.resize()
             self.syncDigimonHover()
+            self.syncDigimonVfx()
         }.store(in: &subscriptions)
         model.live.$digimon.sink { [weak self] _ in
             guard let self else { return }
             self.resize()
             self.syncDigimonHover()
+            self.syncDigimonVfx()
+        }.store(in: &subscriptions)
+        model.live.$asset.sink { [weak self] _ in
+            guard let self else { return }
+            self.syncDigimonVfx()
+        }.store(in: &subscriptions)
+        model.live.$suspended.sink { [weak self] _ in
+            self?.syncDigimonVfx()
         }.store(in: &subscriptions)
         hasOrbit = !orbit.agents.isEmpty
         orbit.$agents.sink { [weak self] agents in
@@ -599,7 +749,7 @@ private final class PetHost: NSHostingView<PetView> {
         }.store(in: &subscriptions)
         Self.clamp(panel); sync()
         NotificationCenter.default.publisher(for:UserDefaults.didChangeNotification).sink { [weak self] _ in self?.sync() }.store(in:&subscriptions)
-        NotificationCenter.default.publisher(for:NSApplication.didChangeScreenParametersNotification).sink { [weak self] _ in if let self { Self.clamp(self.panel); self.scheduleFullscreenCheck() } }.store(in:&subscriptions)
+        NotificationCenter.default.publisher(for:NSApplication.didChangeScreenParametersNotification).sink { [weak self] _ in if let self { Self.clamp(self.panel); self.scheduleFullscreenCheck(); self.syncDigimonVfx() } }.store(in:&subscriptions)
     }
     private var fullscreenRecheck: DispatchWorkItem?
     private var fullscreenPolling = false
@@ -629,16 +779,19 @@ private final class PetHost: NSHostingView<PetView> {
         appliedPadding = nextPad
         panel.setFrame(frame, display: true)
         Self.clamp(panel)
+        syncDigimonVfx()
     }
     private func publishVisibility() {
         let visible = panel.isVisible && panel.occlusionState.contains(.visible)
         if let model, model.live.petVisible != visible { model.live.petVisible = visible }
+        syncDigimonVfx()
     }
     private func sync() {
         let preferences = Preferences(enabled: UserDefaults.standard.bool(forKey: "aieyes.pet.enabled"),
                                       scale: Double(PetAppearance.scale(UserDefaults.standard.double(forKey: "aieyes.pet.scale"))),
                                       language:UserDefaults.standard.string(forKey:"aieyes.language") ?? "zh-CN",
-                                      hideInFullscreen:UserDefaults.standard.bool(forKey:"aieyes.pet.hideInFullscreen"))
+                                      hideInFullscreen:UserDefaults.standard.bool(forKey:"aieyes.pet.hideInFullscreen"),
+                                      uniformTiming:UserDefaults.standard.bool(forKey:"aieyes.pet.uniformTiming"))
         guard appliedPreferences != preferences else { return }
         appliedPreferences = preferences
         resize()
@@ -649,6 +802,7 @@ private final class PetHost: NSHostingView<PetView> {
         if preferences.enabled && !fullscreen { showPanel() }
         else if (!preferences.enabled || fullscreen) && panel.isVisible { hidePanel(animated: false) }
         publishVisibility()
+        syncWideSprite()
     }
     private func updateHit() {
         guard let host = panel.contentView as? PetHost,panel.isVisible else { hitTimer?.invalidate();hitTimer = nil;return }
@@ -707,9 +861,22 @@ private final class PetHost: NSHostingView<PetView> {
         visibilityGeneration += 1
         let reduced = Motion.reduced
         if !panel.isVisible { panel.alphaValue = reduced ? 1 : 0; panel.orderFrontRegardless() }
-        guard panel.alphaValue < 1 else { return }
-        if reduced { panel.alphaValue = 1; return }
-        NSAnimationContext.runAnimationGroup { context in context.duration = Self.fadeDuration; panel.animator().alphaValue = 1 }
+        syncWideSprite()
+        guard panel.alphaValue < 1 else {
+            widePanel?.alphaValue = 1
+            return
+        }
+        if reduced {
+            panel.alphaValue = 1
+            widePanel?.alphaValue = 1
+            return
+        }
+        widePanel?.alphaValue = panel.alphaValue
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = Self.fadeDuration
+            panel.animator().alphaValue = 1
+            widePanel?.animator().alphaValue = 1
+        }
     }
     private func hideDigimonHover() {
         hoveringPet = false
@@ -770,15 +937,189 @@ private final class PetHost: NSHostingView<PetView> {
             cardPanel.orderFrontRegardless()
         }
     }
+    private func hideWideSprite() {
+        wideLayerView?.stop()
+        wideRequestKey = ""
+        if let wp = widePanel {
+            if wp.parent === panel { panel.removeChildWindow(wp) }
+            wp.orderOut(nil)
+        }
+    }
+    private func bodyScreenRect(scale: Double) -> NSRect {
+        if let host = panel.contentView as? PetHost, let rect = host.spriteScreenRect() {
+            return rect
+        }
+        let fallbackPad = PetOrbitLayout.padding(hasOrbit: hasOrbit, scale: scale)
+        return NSRect(
+            x: panel.frame.minX + fallbackPad.x + 6 * scale,
+            y: panel.frame.maxY - fallbackPad.top - 143 * scale,
+            width: 132 * scale,
+            height: 143 * scale
+        )
+    }
+    private func syncWideSprite() {
+        guard let asset = model?.live.asset, asset.isWideSprite,
+              appliedPreferences?.enabled == true, !fullscreen, panel.isVisible else {
+            hideWideSprite()
+            return
+        }
+        let scale = PetAppearance.scale(UserDefaults.standard.double(forKey: "aieyes.pet.scale"))
+        let flipLeft = model?.live.digimonFlippedLeft == true
+        let targetFrame = PetWideGeometry.frame(asset: asset, bodyScreenRect: bodyScreenRect(scale: scale), flippedLeft: flipLeft)
+        let wp: NSPanel
+        let layerView: PetLayerImage
+        if let existing = widePanel, let existingView = wideLayerView {
+            wp = existing
+            layerView = existingView
+        } else {
+            let created = PetPanel(
+                contentRect: targetFrame,
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            created.isOpaque = false
+            created.backgroundColor = .clear
+            created.hasShadow = false
+            created.ignoresMouseEvents = true
+            created.level = .floating
+            created.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            created.hidesOnDeactivate = false
+            let view = PetLayerImage(frame: NSRect(origin: .zero, size: targetFrame.size))
+            created.contentView = view
+            widePanel = created
+            wideLayerView = view
+            wp = created
+            layerView = view
+        }
+        if wp.frame != targetFrame {
+            wp.setFrame(targetFrame, display: true)
+            layerView.frame = NSRect(origin: .zero, size: targetFrame.size)
+        }
+        wp.alphaValue = panel.alphaValue
+        if wp.parent !== panel {
+            panel.addChildWindow(wp, ordered: .below)
+        }
+        if !wp.isVisible {
+            wp.orderFrontRegardless()
+        }
+
+        let primaryCount: Int = {
+            if let custom = asset.rowFrames, custom.indices.contains(petState.row), custom[petState.row] > 0 { return custom[petState.row] }
+            return petState.frames
+        }()
+        let altCount: Int = {
+            guard let alt = petState.altRow else { return 0 }
+            if let custom = asset.rowFrames, custom.indices.contains(alt), custom[alt] > 0 { return custom[alt] }
+            return petState.altFrames ?? petState.frames
+        }()
+        let requestKey = "\(asset.contentHash):\(petState.row):\(primaryCount):\(petState.altRow ?? -1):\(altCount):\(asset.spritePath)"
+        let playing = appliedPreferences?.enabled == true && model?.live.petVisible == true && model?.live.suspended != true
+        let uniform = UserDefaults.standard.bool(forKey: "aieyes.pet.uniformTiming")
+        let hostEpoch = (panel.contentView as? PetHost)?.spriteLayerImage()?.currentEpoch
+
+        let applyImages: ([CGImage], Int, Int?, String) -> Void = { [weak self] images, loadedRow, loadedAltRow, assetHash in
+            guard let self, let layerView = self.wideLayerView else { return }
+            self.wideLoadedImages = images
+            self.wideLoadedRow = loadedRow
+            self.wideLoadedAltRow = loadedAltRow
+            self.wideLoadedAssetHash = assetHash
+            let resolved = PetSpriteView.resolveState(self.petState, asset: asset, loadedRow: loadedRow, loadedAltRow: loadedAltRow, uniformTiming: uniform)
+            layerView.configure(
+                images: images,
+                state: resolved,
+                identity: assetHash + ":" + resolved.animationIdentity,
+                playing: playing,
+                reduced: Motion.reduced,
+                mirrored: self.model?.live.digimonFlippedLeft == true,
+                externalEpoch: hostEpoch
+            )
+        }
+
+        if requestKey == wideRequestKey, !wideLoadedImages.isEmpty {
+            applyImages(wideLoadedImages, wideLoadedRow, wideLoadedAltRow, wideLoadedAssetHash)
+            return
+        }
+        wideRequestKey = requestKey
+        if let cached = PetSprites.cachedSequence(asset, row: petState.row, primaryCount: primaryCount, altRow: petState.altRow, altCount: altCount) {
+            applyImages(cached, petState.row, petState.altRow, asset.contentHash)
+            return
+        }
+        let targetRow = petState.row
+        let targetAltRow = petState.altRow
+        PetSprites.queue.async { [weak self] in
+            let loaded = PetSprites.sequence(for: asset, row: targetRow, primaryCount: primaryCount, altRow: targetAltRow, altCount: altCount)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.wideRequestKey == requestKey, !loaded.isEmpty else { return }
+                applyImages(loaded, targetRow, targetAltRow, asset.contentHash)
+            }
+        }
+    }
+    private func syncDigimonVfx() {
+        let digimon = model?.live.digimon
+        let digimonEnabled = digimon?.enabled == true
+        let scale = PetAppearance.scale(UserDefaults.standard.double(forKey: "aieyes.pet.scale"))
+        let screenFrame = NSScreen.screens.first(where: { $0.frame.intersects(panel.frame) })?.visibleFrame
+            ?? NSScreen.main?.visibleFrame ?? .zero
+        let wideReach = model?.live.asset?.wideForwardReach ?? 0
+        let maxReach = max(wideReach, max(CGFloat(petState.vfx?.reach ?? 0), CGFloat(petState.altVfx?.reach ?? 0)))
+        let flipLeft = DigimonVfxDirection.shouldFlipLeft(
+            digimonEnabled: digimonEnabled,
+            petFrame: panel.frame,
+            screenVisibleFrame: screenFrame,
+            maxReach: maxReach,
+            scale: CGFloat(scale)
+        )
+        if let live = model?.live, live.digimonFlippedLeft != flipLeft {
+            live.digimonFlippedLeft = flipLeft
+        }
+        syncWideSprite()
+        let active = digimonEnabled && isVisibleOnDesktop && !isDraggingPet && model?.live.suspended != true && !Motion.reduced
+        guard active, let digimon else {
+            digimonVfx?.stop()
+            return
+        }
+        let controller = digimonVfx ?? {
+            let created = DigimonVfxController()
+            digimonVfx = created
+            return created
+        }()
+        controller.update(
+            enabled: true,
+            vfxSpritePath: digimon.vfxSpritePath,
+            state: petState,
+            scale: scale,
+            flippedLeft: flipLeft,
+            spriteRectProvider: { [weak self] in
+                guard let self else { return .zero }
+                return self.bodyScreenRect(scale: scale)
+            },
+            screenFrame: screenFrame,
+            petWindow: panel,
+            epochProvider: { [weak self] in
+                (self?.panel.contentView as? PetHost)?.spriteLayerImage()?.currentEpoch ?? CACurrentMediaTime()
+            }
+        )
+    }
     private func hidePanel(animated: Bool) {
         hideDigimonHover()
+        digimonVfx?.stop()
         visibilityGeneration += 1
-        guard panel.isVisible else { return }
-        guard animated && !Motion.reduced else { panel.orderOut(nil); panel.alphaValue = 1; return }
+        guard panel.isVisible else { hideWideSprite(); return }
+        guard animated && !Motion.reduced else {
+            hideWideSprite()
+            panel.orderOut(nil); panel.alphaValue = 1
+            return
+        }
         let generation = visibilityGeneration
-        NSAnimationContext.runAnimationGroup({ context in context.duration = Self.fadeDuration; panel.animator().alphaValue = 0 }) { [weak self] in
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = Self.fadeDuration
+            panel.animator().alphaValue = 0
+            widePanel?.animator().alphaValue = 0
+        }) { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.visibilityGeneration == generation else { return }
+                self.hideWideSprite()
                 self.panel.orderOut(nil); self.panel.alphaValue = 1; self.publishVisibility()
             }
         }
@@ -800,6 +1141,30 @@ private final class PetHost: NSHostingView<PetView> {
             window.animator().setFrame(NSRect(origin: origin, size: window.frame.size), display: true)
         }
         return origin
+    }
+}
+
+enum PetWideGeometry {
+    /// Aligns a wide direct-generated sprite cell (e.g. 640x240 with a 192x208 body anchor)
+    /// onto the pet's exact 132x143 body screen rect in macOS bottom-up screen coordinates.
+    static func frame(asset: ImportedPet, bodyScreenRect: NSRect, flippedLeft: Bool) -> NSRect {
+        let aw = CGFloat(max(1, asset.effectiveAnchorWidth))
+        let ah = CGFloat(max(1, asset.effectiveAnchorHeight))
+        let sx = bodyScreenRect.width / aw
+        let sy = bodyScreenRect.height / ah
+        let fullW = CGFloat(asset.cellWidth) * sx
+        let fullH = CGFloat(asset.cellHeight) * sy
+        let ax = CGFloat(asset.effectiveAnchorX)
+        let bottomPadPx = CGFloat(max(0, asset.cellHeight - asset.effectiveAnchorY - asset.effectiveAnchorHeight))
+        let srcLeftPx = flippedLeft
+            ? CGFloat(max(0, asset.cellWidth - asset.effectiveAnchorX - asset.effectiveAnchorWidth))
+            : ax
+        return NSRect(
+            x: bodyScreenRect.minX - srcLeftPx * sx,
+            y: bodyScreenRect.minY - bottomPadPx * sy,
+            width: fullW,
+            height: fullH
+        )
     }
 }
 

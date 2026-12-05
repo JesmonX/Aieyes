@@ -10,26 +10,29 @@ const { revealControl, serveWebRoot } = require('./ui-test-helpers.cjs');
 function digimonFixture(data) {
   const listeners = new Map();
   const stages = [
-    { index: 0, stageId: 'botamon', name: '黑球兽', nameEn: 'Botamon', level: '幼年期Ⅰ', levelEn: 'Baby I', threshold: 0, accentHex: '#6366f1', unlocked: true, active: false, skills: { working: '酸性泡泡', workingEn: 'Acid Bubbles', tool: '酸性泡泡连吐', toolEn: 'Bubble Barrage', thinking: '蓄泡思考', thinkingEn: 'Bubble Puff' } },
-    { index: 1, stageId: 'koromon', name: '滚球兽', nameEn: 'Koromon', level: '幼年期Ⅱ', levelEn: 'Baby II', threshold: 20_000_000, accentHex: '#f472b6', unlocked: true, active: false, skills: { working: '泡泡', workingEn: 'Bubble Blow', tool: '滚球撞击', toolEn: 'Koromon Tackle', thinking: '泡泡思索', thinkingEn: 'Bubble Focus' } },
-    { index: 2, stageId: 'agumon', name: '亚古兽', nameEn: 'Agumon', level: '成长期', levelEn: 'Rookie', threshold: 150_000_000, accentHex: '#f59e0b', unlocked: true, active: true, skills: { working: '小型火焰', workingEn: 'Baby Flame', tool: '利爪斩击', toolEn: 'Sharp Claw', thinking: '火息蓄力', thinkingEn: 'Flame Charge' } },
-    { index: 3, stageId: 'greymon', name: '暴龙兽', nameEn: 'Greymon', level: '成熟期', levelEn: 'Champion', threshold: 800_000_000, accentHex: '#ea580c', unlocked: false, active: false, skills: { working: '超级火焰', workingEn: 'Mega Flame', tool: '巨角冲撞', toolEn: 'Great Antler', thinking: '烈焰蓄能', thinkingEn: 'Flame Gathering' } },
-    { index: 4, stageId: 'metalgreymon', name: '机械暴龙兽', nameEn: 'MetalGreymon', level: '完全体', levelEn: 'Ultimate', threshold: 3_000_000_000, accentHex: '#dc2626', unlocked: false, active: false, skills: { working: '千兆破坏炮', workingEn: 'Giga Destroyer', tool: '三叉戟臂', toolEn: 'Trident Arm', thinking: '千兆风暴', thinkingEn: 'Giga Storm' } },
-    { index: 5, stageId: 'wargreymon', name: '战斗暴龙兽', nameEn: 'WarGreymon', level: '究极体', levelEn: 'Mega', threshold: 10_000_000_000, accentHex: '#d97706', unlocked: false, active: false, skills: { working: '盖亚能量炮', workingEn: 'Gaia Force', tool: '战斗龙卷风', toolEn: 'Brave Tornado', thinking: '勇气之盾', thinkingEn: 'Brave Shield' } },
+    { index: 0, stageId: 'botamon', name: '黑球兽', nameEn: 'Botamon', level: '幼年期Ⅰ', levelEn: 'Baby I', threshold: 0, accentHex: '#6366f1', unlocked: true, active: false, skills: { working: '酸性泡泡', workingEn: 'Acid Bubbles', tool: '酸性泡泡连吐', toolEn: 'Bubble Barrage', thinking: '', thinkingEn: '' } },
+    { index: 1, stageId: 'koromon', name: '滚球兽', nameEn: 'Koromon', level: '幼年期Ⅱ', levelEn: 'Baby II', threshold: 300_000_000, accentHex: '#f472b6', unlocked: true, active: false, skills: { working: '泡泡', workingEn: 'Bubble Blow', tool: '滚球撞击', toolEn: 'Koromon Tackle', thinking: '', thinkingEn: '' } },
+    { index: 2, stageId: 'agumon', name: '亚古兽', nameEn: 'Agumon', level: '成长期', levelEn: 'Rookie', threshold: 1_000_000_000, accentHex: '#f59e0b', unlocked: true, active: true, skills: { working: '小型火焰', workingEn: 'Baby Flame', tool: '利爪斩击', toolEn: 'Sharp Claw', thinking: '', thinkingEn: '' } },
+    { index: 3, stageId: 'greymon', name: '暴龙兽', nameEn: 'Greymon', level: '成熟期', levelEn: 'Champion', threshold: 2_500_000_000, accentHex: '#ea580c', unlocked: false, active: false, skills: { working: '超级火焰', workingEn: 'Mega Flame', tool: '巨角冲撞', toolEn: 'Great Antler', thinking: '', thinkingEn: '' } },
+    { index: 4, stageId: 'metalgreymon', name: '机械暴龙兽', nameEn: 'MetalGreymon', level: '完全体', levelEn: 'Ultimate', threshold: 5_500_000_000, accentHex: '#dc2626', unlocked: false, active: false, skills: { working: '千兆破坏炮', workingEn: 'Giga Destroyer', workingAlt: '千兆风暴', workingAltEn: 'Giga Storm', tool: '三叉戟臂', toolEn: 'Trident Arm', thinking: '', thinkingEn: '' } },
+    { index: 5, stageId: 'wargreymon', name: '战斗暴龙兽', nameEn: 'WarGreymon', level: '究极体', levelEn: 'Mega', threshold: 10_000_000_000, accentHex: '#d97706', unlocked: false, active: false, skills: { working: '盖亚能量炮', workingEn: 'Gaia Force', workingAlt: '恐龙克星', workingAltEn: 'Dramon Killer', tool: '战斗龙卷风', toolEn: 'Brave Tornado', thinking: '', thinkingEn: '' } },
   ];
-  const makeStatus = (enabled, alwaysShowProgress, previewStage = null, stageIdx = 2) => {
+  const makeStatus = (enabled, alwaysShowProgress, previewStage = null, stageIdx = 2, lineId = 'agumon') => {
     const active = previewStage ?? stageIdx;
     const st = stages[active];
     const next = stages[stageIdx + 1] || null;
     const isMax = stageIdx === 5;
     return {
       enabled,
-      lineId: 'agumon',
+      lineId,
       lineName: '亚古兽进化系',
       lineNameEn: 'Agumon Line',
+      availableLines: [
+        { id: 'agumon', name: '亚古兽', nameEn: 'Agumon', description: '原生宽画幅整帧直出加长动作（无特效拼接）', descriptionEn: 'Direct wide-canvas extended animations (no VFX stitching)' },
+      ],
       alwaysShowProgress,
       previewStage,
-      lifetimeTokens: isMax ? 10_500_000_000 : 475_000_000,
+      lifetimeTokens: isMax ? 10_500_000_000 : 1_750_000_000,
       naturalStageIndex: stageIdx,
       activeStageIndex: active,
       stageId: st.stageId,
@@ -44,8 +47,8 @@ function digimonFixture(data) {
       nextStageNameEn: next ? next.nameEn : null,
       nextStageLevel: next ? next.level : null,
       nextStageLevelEn: next ? next.levelEn : null,
-      tokensInStage: isMax ? 0 : 325_000_000,
-      tokensToNext: isMax ? 0 : 325_000_000,
+      tokensInStage: isMax ? 0 : 750_000_000,
+      tokensToNext: isMax ? 0 : 750_000_000,
       progress: isMax ? 1 : 0.5,
       isMaxStage: isMax,
       skills: st.skills,
@@ -80,8 +83,8 @@ function digimonFixture(data) {
       info.digimon = digimon;
       for (const fn of listeners.get('desktop:status') || []) fn({ payload: { ...info } });
     },
-    setBehavior(behavior, label, row) {
-      info.pet = { ...info.pet, behavior, label, row };
+    setBehavior(behavior, label, row, vfx = null, altVfx = null) {
+      info.pet = { ...info.pet, behavior, label, row, vfx, altVfx };
       for (const fn of listeners.get('desktop:status') || []) fn({ payload: { ...info } });
     },
     makeStatus,
@@ -113,7 +116,8 @@ function digimonFixture(data) {
           const enabled = args.params.enabled ?? digimon.enabled;
           const always = args.params.alwaysShowProgress ?? digimon.alwaysShowProgress;
           const preview = Object.hasOwn(args.params, 'previewStage') ? args.params.previewStage : digimon.previewStage;
-          digimon = makeStatus(enabled, always, preview, 2);
+          const lineId = args.params.lineId ?? digimon.lineId;
+          digimon = makeStatus(enabled, always, preview, 2, lineId);
           info.digimon = digimon;
           return { digimon, selection: data.pet };
         }
@@ -153,9 +157,10 @@ function digimonFixture(data) {
     await page.goto(`http://127.0.0.1:${server.address().port}/floating.html`);
     await page.waitForFunction(() => window.AieyesPet && document.body.dataset.pet === 'true');
 
-    // Disabled Digimon preserves exact 144x168 bounds and hides Digimon HUD
+    // Disabled Digimon preserves exact 144x168 bounds and hides Digimon HUD & VFX canvas
     assert.equal(await page.locator('#digimon-ambient').isHidden(), true);
     assert.equal(await page.locator('#digimon-hover-card').isHidden(), true);
+    assert.equal(await page.locator('#digimon-vfx').isHidden(), true);
     const disabledBox = await page.locator('#ball').boundingBox();
     assert.equal(disabledBox.width, 144);
     assert.equal(disabledBox.height, 168);
@@ -177,21 +182,51 @@ function digimonFixture(data) {
     const hoverText = await page.locator('#digimon-hover-card').textContent();
     assert.match(hoverText, /成长期 · 亚古兽/);
     assert.match(hoverText, /50%/);
-    assert.match(hoverText, /475M/);
+    assert.match(hoverText, /1\.75B/);
     assert.match(hoverText, /暴龙兽/);
     assert.match(hoverText, /小型火焰/);
 
-    // Switch behavior to thinking -> skill updates to Flame Charge (火息蓄力)
+    // Switch behavior to thinking -> pure non-skill thinking hides skill pill & VFX canvas
     await page.evaluate(() => digimonTest.setBehavior('thinking', '思考中', 8));
-    assert.match(await page.locator('#digimon-hover-card').textContent(), /火息蓄力/);
+    assert.equal(await page.locator('#digimon-hover-card .digimon-hud-skill').count(), 0);
+    assert.equal(await page.locator('#digimon-vfx').isHidden(), true);
 
-    // Switch to Mega stage -> shows MAX + 已达究极形态
-    await page.evaluate(() => digimonTest.setDigimon(digimonTest.makeStatus(true, true, 5, 5)));
+    // Ranged Digimon skill activates click-through VFX canvas; disabling clears & hides it
+    await page.evaluate(() => {
+      digimonTest.setDigimon(digimonTest.makeStatus(true, true, 4, 4));
+      digimonTest.setBehavior('running', '进行中', 1, {
+        kind: 'missile_salvo',
+        triggerFrame: 0,
+        originX: 0.68,
+        originY: 0.64,
+        reach: 360,
+        durationMs: 2150,
+        scale: 1.12,
+        accentHex: '#EF4444',
+      });
+    });
+    await page.waitForFunction(() => document.querySelector('#digimon-vfx')?.dataset.active === 'true');
+    assert.equal(await page.locator('#digimon-vfx').getAttribute('data-kind'), 'missile_salvo');
+    const vfxPointerEvents = await page.locator('#digimon-vfx').evaluate((el) => getComputedStyle(el).pointerEvents);
+    assert.equal(vfxPointerEvents, 'none');
+
+    // Switch to Mega stage Working -> shows MAX + 已达究极形态 + dual Working skills (盖亚能量炮 / 恐龙克星)
+    await page.evaluate(() => {
+      digimonTest.setDigimon(digimonTest.makeStatus(true, true, 5, 5));
+      digimonTest.setBehavior('running', '进行中', 1);
+    });
     const megaText = await page.locator('#digimon-hover-card').textContent();
     assert.match(megaText, /战斗暴龙兽/);
     assert.match(megaText, /MAX/);
     assert.match(megaText, /已达究极形态/);
-    assert.match(megaText, /勇气之盾/);
+    assert.match(megaText, /盖亚能量炮 \/ 恐龙克星/);
+
+    // Verify AieyesPetAnimation cycles Row 1 + Row 2 seamlessly when altRow is set
+    const dualFrames = await page.evaluate(() => {
+      const st = { row: 1, frames: 2, frameDurationsMs: [100, 100], altRow: 2, altFrames: 2, altFrameDurationsMs: [100, 100] };
+      return [0, 150, 250, 350, 450].map((t) => window.AieyesPetAnimation.frame(st, t, false));
+    });
+    assert.deepEqual(dualFrames, [8, 9, 16, 17, 8]);
 
     // Leaving hover restores subtle ambient bar; turning off alwaysShowProgress hides ambient bar at rest
     await page.mouse.move(400, 400);
@@ -220,6 +255,7 @@ function digimonFixture(data) {
     await revealControl(settingsPage, '#digimon-enabled');
     await enableBox.check();
     await settingsPage.waitForSelector('#digimon-always-progress');
+    assert.equal(await settingsPage.locator('[data-digimon-line]').count(), 0);
     const stage1 = settingsPage.locator('[data-digimon-stage="1"]');
     await stage1.click();
     await settingsPage.waitForSelector('#digimon-clear-preview');
@@ -232,6 +268,13 @@ function digimonFixture(data) {
     });
     assert.equal(await settingsPage.locator('#digimon-settings .digimon-stage-pill').count(), 6);
     assert.match(await settingsPage.locator('#digimon-settings').textContent(), /战斗暴龙兽/);
+
+    // In devMode, all 6 stages are selectable even when only stages 0..2 are unlocked
+    await settingsPage.evaluate(() => {
+      window.AieyesDigimonSettings.update({ ...digimonTest.makeStatus(true, true, null, 2), devMode: true });
+    });
+    assert.equal(await settingsPage.locator('#digimon-settings .digimon-stage-pill').count(), 6);
+    assert.equal(await settingsPage.locator('[data-digimon-stage="5"]').count(), 1);
 
     assert.deepEqual(errors, [], 'no runtime page errors in Digimon UI');
     console.log('Digimon UI: ambient gauge, hover evolution HUD, active skills, Mega MAX state, and unlocked-only settings passed');

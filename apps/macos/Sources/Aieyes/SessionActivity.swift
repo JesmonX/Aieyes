@@ -427,6 +427,17 @@ struct SurfaceTimeline<Content: View>: View {
     }
 }
 
+struct DigimonVfxSpec: Decodable, Equatable {
+    var kind: String
+    var triggerFrame: Int
+    var originX: Double
+    var originY: Double
+    var reach: Double
+    var durationMs: Double
+    var scale: Double
+    var accentHex: String
+}
+
 // Core-selected activity and shared sprite timing; no client-side priority rules.
 struct PetState: Decodable, Equatable {
     var behavior: String, label: String, row: Int, frames: Int, frameMs: Double, key: String
@@ -434,38 +445,111 @@ struct PetState: Decodable, Equatable {
     var activeCount: Int?
     var phaseCounts: [String: Int]?
     var columns: Int? = nil
+    var altRow: Int? = nil
+    var altFrames: Int? = nil
+    var altFrameDurationsMs: [Int]? = nil
     var skillName: String? = nil
+    var vfx: DigimonVfxSpec? = nil
+    var altVfx: DigimonVfxSpec? = nil
     var height: CGFloat { 168 + CGFloat(max(0, label.components(separatedBy: "\n").count - 1)) * 18 }
     static var idle: PetState { PetState(behavior: "idle", label: L("空闲"), row: 0, frames: 6, frameMs: 100, key: "idle") }
     static var unknown: PetState { PetState(behavior: "unknown", label: L("状态不可用"), row: 6, frames: 6, frameMs: 100, key: "unknown") }
-    var durations: [Int] {
-        if let frameDurationsMs, frameDurationsMs.count == frames, frameDurationsMs.allSatisfy({ $0 > 0 }) { return frameDurationsMs }
-        if frameDurationsMs?.isEmpty != false, CoreContract.petFrameDurations.indices.contains(row), CoreContract.petFrameDurations[row].count == frames { return CoreContract.petFrameDurations[row] }
-        return Array(repeating: max(1, Int(frameMs.isFinite ? frameMs : 100)), count: max(1, frames))
+    private func rowDurations(row: Int, count: Int, supplied: [Int]?) -> [Int] {
+        if let supplied, supplied.count == count, supplied.allSatisfy({ $0 > 0 }) { return supplied }
+        if supplied?.isEmpty != false, CoreContract.petFrameDurations.indices.contains(row), CoreContract.petFrameDurations[row].count == count { return CoreContract.petFrameDurations[row] }
+        return Array(repeating: max(1, Int(frameMs.isFinite ? frameMs : 100)), count: max(1, count))
     }
-    var animationIdentity: String { "\(row):\(frames):\(columns ?? 8):" + durations.map(String.init).joined(separator: ",") }
+    var primaryDurations: [Int] { rowDurations(row: row, count: frames, supplied: frameDurationsMs) }
+    var altDurations: [Int] {
+        guard let altRow else { return [] }
+        let count = max(1, altFrames ?? frames)
+        return rowDurations(row: altRow, count: count, supplied: altFrameDurationsMs)
+    }
+    var durations: [Int] { primaryDurations + altDurations }
+    var animationIdentity: String {
+        let base = "\(row):\(frames):\(columns ?? 8)"
+        let extra = altRow.map { "+\($0):\(altFrames ?? frames)" } ?? ""
+        return "\(base)\(extra):" + durations.map(String.init).joined(separator: ",")
+    }
     func frame(elapsed: TimeInterval, reduced: Bool) -> Int {
         let cols = max(1, columns ?? 8)
         if reduced { return row * cols }
-        let values = durations, cycle = values.reduce(0, +)
+        let primary = primaryDurations, alt = altDurations
+        let cycle = primary.reduce(0, +) + alt.reduce(0, +)
+        guard cycle > 0 else { return row * cols }
         var position = max(0, elapsed.isFinite ? elapsed * 1000 : 0).truncatingRemainder(dividingBy: Double(cycle))
-        for (index, duration) in values.enumerated() {
+        for (index, duration) in primary.enumerated() {
             if position < Double(duration) { return row * cols + index }
             position -= Double(duration)
         }
+        if let altRow {
+            for (index, duration) in alt.enumerated() {
+                if position < Double(duration) { return altRow * cols + index }
+                position -= Double(duration)
+            }
+        }
         return row * cols
+    }
+    func animationCursor(elapsed: TimeInterval) -> (cycle: Int, isAlt: Bool, frameInRow: Int) {
+        let primary = primaryDurations, alt = altDurations
+        let cycleMs = primary.reduce(0, +) + alt.reduce(0, +)
+        guard cycleMs > 0 else { return (0, false, 0) }
+        let totalMs = max(0, elapsed.isFinite ? elapsed * 1000 : 0)
+        let cycle = Int(totalMs / Double(cycleMs))
+        var position = totalMs.truncatingRemainder(dividingBy: Double(cycleMs))
+        for (index, duration) in primary.enumerated() {
+            if position < Double(duration) { return (cycle, false, index) }
+            position -= Double(duration)
+        }
+        if altRow != nil {
+            for (index, duration) in alt.enumerated() {
+                if position < Double(duration) { return (cycle, true, index) }
+                position -= Double(duration)
+            }
+        }
+        return (cycle, false, 0)
     }
 }
 
 struct ImportedPet: Decodable, Equatable, Identifiable {
     var id: String, displayName: String, contentHash: String, spritePath: String
     var spriteVersionNumber: Int, rows: Int, cellWidth: Int, cellHeight: Int
+    var anchorWidth: Int? = nil
+    var anchorHeight: Int? = nil
+    var anchorX: Int? = nil
+    var anchorY: Int? = nil
     var columns: Int? = nil
     var rowFrames: [Int]? = nil
     var rowDurationsMs: [[Int]]? = nil
     var libraryId: String? = nil, importedAt: String? = nil, source: String? = nil, creator: String? = nil
     var libraryKey: String { libraryId ?? contentHash }
     var effectiveColumns: Int { max(1, columns ?? 8) }
+    var effectiveAnchorWidth: Int {
+        guard let w = anchorWidth, w > 0, w <= cellWidth else { return cellWidth }
+        return w
+    }
+    var effectiveAnchorHeight: Int {
+        guard let h = anchorHeight, h > 0, h <= cellHeight else { return cellHeight }
+        return h
+    }
+    var effectiveAnchorX: Int {
+        let maxX = max(0, cellWidth - effectiveAnchorWidth)
+        return min(max(0, anchorX ?? 0), maxX)
+    }
+    var effectiveAnchorY: Int {
+        let maxY = max(0, cellHeight - effectiveAnchorHeight)
+        return min(max(0, anchorY ?? 0), maxY)
+    }
+    var isWideSprite: Bool {
+        effectiveAnchorWidth < cellWidth || effectiveAnchorHeight < cellHeight
+    }
+    /// Logical extension reach beyond the standard 132x143 body box at scale 1.0 (for auto-flip detection).
+    var wideForwardReach: CGFloat {
+        guard isWideSprite, effectiveAnchorWidth > 0 else { return 0 }
+        let rightPx = max(0, cellWidth - effectiveAnchorX - effectiveAnchorWidth)
+        let leftPx = max(0, effectiveAnchorX)
+        return CGFloat(max(rightPx, leftPx)) * (132.0 / CGFloat(effectiveAnchorWidth))
+    }
 }
 struct PetSelection: Decodable { var pet: ImportedPet?; var error: String?; var digimon: DigimonStatus? = nil }
 struct PetLibraryWarning: Decodable, Identifiable { var path: String, error: String; var id: String { path } }
@@ -484,6 +568,7 @@ struct PetLibrary: Decodable { var pets: [ImportedPet]; var selectedLibraryId: S
     @Published var pet = PetState.idle
     @Published var digimon: DigimonStatus?
     @Published var digimonEvolutions = 0
+    @Published var digimonFlippedLeft = false
     @Published var summary: String?
 }
 

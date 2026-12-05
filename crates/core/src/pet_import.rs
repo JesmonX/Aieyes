@@ -57,6 +57,14 @@ pub struct ImportedPet {
     pub rows: u32,
     pub cell_width: u32,
     pub cell_height: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_x: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_y: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub row_frames: Vec<u8>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

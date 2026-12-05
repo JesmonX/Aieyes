@@ -210,17 +210,17 @@
           stageLevelEn: 'Baby I',
           accentHex: '#6366F1',
           currentThreshold: 0,
-          nextThreshold: 20_000_000,
+          nextThreshold: 300_000_000,
           nextStageName: '滚球兽',
           nextStageNameEn: 'Koromon',
           nextStageLevel: '幼年期Ⅱ',
           nextStageLevelEn: 'Baby II',
           tokensInStage: 0,
-          tokensToNext: 20_000_000,
+          tokensToNext: 300_000_000,
           progress: 0,
           isMaxStage: false,
-          skills: { working: '酸性泡泡', workingEn: 'Acid Bubbles', tool: '酸性泡泡连吐', toolEn: 'Bubble Barrage', thinking: '蓄泡思考', thinkingEn: 'Bubble Puff' },
-          stages: [{ index: 0, stageId: 'botamon', name: '黑球兽', nameEn: 'Botamon', level: '幼年期Ⅰ', levelEn: 'Baby I', threshold: 0, accentHex: '#6366F1', unlocked: true, active: true, skills: { working: '酸性泡泡', workingEn: 'Acid Bubbles', tool: '酸性泡泡连吐', toolEn: 'Bubble Barrage', thinking: '蓄泡思考', thinkingEn: 'Bubble Puff' } }],
+          skills: { working: '酸性泡泡', workingEn: 'Acid Bubbles', tool: '酸性泡泡连吐', toolEn: 'Bubble Barrage', thinking: '', thinkingEn: '' },
+          stages: [{ index: 0, stageId: 'botamon', name: '黑球兽', nameEn: 'Botamon', level: '幼年期Ⅰ', levelEn: 'Baby I', threshold: 0, accentHex: '#6366F1', unlocked: true, active: true, skills: { working: '酸性泡泡', workingEn: 'Acid Bubbles', tool: '酸性泡泡连吐', toolEn: 'Bubble Barrage', thinking: '', thinkingEn: '' } }],
         };
         case 'pets.digimon.configure': {
           const cur = this.engine('pets.digimon.status');

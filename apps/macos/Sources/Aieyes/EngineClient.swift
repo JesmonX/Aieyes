@@ -548,7 +548,14 @@ struct AccountFlowResult {
     var sessions: [LiveSession] { get { live.sessions } set { if live.sessions != newValue { live.sessions = newValue } } }
     var sessionSources: [SessionSourceHealth] { get { live.sources } set { if live.sources != newValue { live.sources = newValue } } }
     var sessionsUnavailable: Bool { get { live.unavailable } set { if live.unavailable != newValue { live.unavailable = newValue } } }
-    var petState: PetState { get { live.pet } set { if live.pet != newValue { live.pet = newValue } } }
+    private var latestLivePetState = PetState.idle
+    var petState: PetState {
+        get { live.pet }
+        set {
+            latestLivePetState = newValue
+            syncEffectivePetState()
+        }
+    }
     @Published var importedPet: ImportedPet? { didSet { if live.asset != importedPet { live.asset = importedPet } } }
     @Published var petImportError: String?
     @Published var petImportBusy = false
@@ -560,6 +567,10 @@ struct AccountFlowResult {
     @Published var digimonStatus: DigimonStatus? { didSet { if live.digimon != digimonStatus { live.digimon = digimonStatus } } }
     @Published var digimonBusy = false
     @Published var digimonError: String?
+    @Published var digimonDevLoopAll = false
+    @Published var digimonDevCycleStages = false
+    @Published var digimonDevAnimIndex: Int? = nil
+    private var digimonDevTimer: Timer?
     private var lastNaturalDigimonStage: Int?
     private let petEngine = EngineClient(configurationOnly: true)
     private var petSelectionRevision = 0
@@ -580,6 +591,93 @@ struct AccountFlowResult {
             await loadPetLibrary()
         } catch { petImportError = error.localizedDescription }
     }
+    private func activeDevDigimonAnimation() -> PetState? {
+        guard let status = digimonStatus, status.enabled, status.devMode == true,
+              let idx = digimonDevAnimIndex,
+              let list = status.devAnimations, list.indices.contains(idx) else { return nil }
+        return list[idx]
+    }
+    private func syncEffectivePetState() {
+        let effective = activeDevDigimonAnimation() ?? latestLivePetState
+        if live.pet != effective { live.pet = effective }
+    }
+    func stopDigimonDevPreview() {
+        digimonDevTimer?.invalidate(); digimonDevTimer = nil
+        if digimonDevLoopAll { digimonDevLoopAll = false }
+        if digimonDevCycleStages { digimonDevCycleStages = false }
+        if digimonDevAnimIndex != nil { digimonDevAnimIndex = nil }
+        syncEffectivePetState()
+    }
+    func setDigimonDevLoop(_ enabled: Bool) {
+        guard let status = digimonStatus, status.enabled, status.devMode == true,
+              let list = status.devAnimations, !list.isEmpty else {
+            stopDigimonDevPreview()
+            return
+        }
+        digimonDevLoopAll = enabled
+        if enabled {
+            if digimonDevAnimIndex == nil || !(list.indices.contains(digimonDevAnimIndex!)) {
+                digimonDevAnimIndex = 0
+            }
+            syncEffectivePetState()
+            scheduleNextDigimonDevStep()
+        } else {
+            digimonDevTimer?.invalidate(); digimonDevTimer = nil
+            digimonDevCycleStages = false
+            digimonDevAnimIndex = nil
+            syncEffectivePetState()
+        }
+    }
+    func selectDigimonDevAnimation(_ index: Int?) {
+        digimonDevTimer?.invalidate(); digimonDevTimer = nil
+        if digimonDevLoopAll { digimonDevLoopAll = false }
+        if digimonDevCycleStages { digimonDevCycleStages = false }
+        digimonDevAnimIndex = index
+        syncEffectivePetState()
+    }
+    private func scheduleNextDigimonDevStep() {
+        digimonDevTimer?.invalidate(); digimonDevTimer = nil
+        guard !stopped, digimonDevLoopAll,
+              let status = digimonStatus, status.enabled, status.devMode == true,
+              let list = status.devAnimations, !list.isEmpty else { return }
+        let idx = min(max(0, digimonDevAnimIndex ?? 0), list.count - 1)
+        let anim = list[idx]
+        let cycleSec = Double(anim.durations.reduce(0, +)) / 1000.0
+        let vfxSec = (anim.vfx?.durationMs ?? 0) / 1000.0
+        let dwell = max(2.6, max(cycleSec * 2.0, vfxSec + 1.1))
+        let nextTimer = Timer(timeInterval: dwell, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.advanceDigimonDevLoop() }
+        }
+        RunLoop.main.add(nextTimer, forMode: .common)
+        digimonDevTimer = nextTimer
+    }
+    private func advanceDigimonDevLoop() {
+        guard !stopped, digimonDevLoopAll,
+              let status = digimonStatus, status.enabled, status.devMode == true,
+              let list = status.devAnimations, !list.isEmpty else {
+            stopDigimonDevPreview()
+            return
+        }
+        let nextIdx = (digimonDevAnimIndex ?? -1) + 1
+        if nextIdx < list.count {
+            digimonDevAnimIndex = nextIdx
+            syncEffectivePetState()
+            scheduleNextDigimonDevStep()
+        } else if digimonDevCycleStages && !status.stages.isEmpty {
+            let nextStage = (status.activeStageIndex + 1) % status.stages.count
+            digimonDevAnimIndex = 0
+            Task { [weak self] in
+                guard let self else { return }
+                await self.configureDigimon(previewStage: nextStage, updatePreview: true)
+                self.syncEffectivePetState()
+                self.scheduleNextDigimonDevStep()
+            }
+        } else {
+            digimonDevAnimIndex = 0
+            syncEffectivePetState()
+            scheduleNextDigimonDevStep()
+        }
+    }
     private func applyDigimonStatus(_ next: DigimonStatus, triggerEvolution: Bool) {
         let previousStage = lastNaturalDigimonStage
         if triggerEvolution, next.enabled, next.previewStage == nil,
@@ -588,6 +686,12 @@ struct AccountFlowResult {
         }
         lastNaturalDigimonStage = next.naturalStageIndex
         if digimonStatus != next { digimonStatus = next }
+        if !next.enabled || next.devMode != true {
+            if digimonDevLoopAll || digimonDevAnimIndex != nil { stopDigimonDevPreview() }
+        } else if let idx = digimonDevAnimIndex, let list = next.devAnimations, !list.isEmpty {
+            if !list.indices.contains(idx) { digimonDevAnimIndex = 0 }
+            syncEffectivePetState()
+        }
     }
     func loadDigimonStatus() async {
         do {
@@ -1589,6 +1693,7 @@ struct AccountFlowResult {
     }
     func stop() {
         stopped = true; schedulingEnabled = false; timer?.invalidate(); timer = nil
+        digimonDevTimer?.invalidate(); digimonDevTimer = nil
         hostMonitorTask?.cancel(); hostMonitorTask = nil
         if let hostMonitorObserver { NotificationCenter.default.removeObserver(hostMonitorObserver) }
         sessionTask?.cancel(); sessionTask = nil

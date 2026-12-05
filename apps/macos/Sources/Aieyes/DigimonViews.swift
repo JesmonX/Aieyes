@@ -4,14 +4,24 @@ import SwiftUI
 struct DigimonStageSkills: Decodable, Equatable {
     var working: String
     var workingEn: String
+    var workingAlt: String? = nil
+    var workingAltEn: String? = nil
     var tool: String
     var toolEn: String
-    var thinking: String
-    var thinkingEn: String
+    var thinking: String = ""
+    var thinkingEn: String = ""
 
-    func localizedWorking(_ lang: String) -> String { lang == "en" ? workingEn : working }
+    func localizedWorking(_ lang: String) -> String {
+        let primary = lang == "en" ? workingEn : working
+        let alt = lang == "en" ? workingAltEn : workingAlt
+        if let alt, !alt.isEmpty { return "\(primary) / \(alt)" }
+        return primary
+    }
     func localizedTool(_ lang: String) -> String { lang == "en" ? toolEn : tool }
-    func localizedThinking(_ lang: String) -> String { lang == "en" ? thinkingEn : thinking }
+    func localizedThinking(_ lang: String) -> String? {
+        let value = lang == "en" ? thinkingEn : thinking
+        return value.isEmpty ? nil : value
+    }
 }
 
 struct DigimonStageSummary: Decodable, Equatable, Identifiable {
@@ -32,13 +42,28 @@ struct DigimonStageSummary: Decodable, Equatable, Identifiable {
     func localizedLevel(_ lang: String) -> String { lang == "en" ? levelEn : level }
 }
 
+struct DigimonLineSummary: Decodable, Equatable, Identifiable {
+    var id: String
+    var name: String
+    var nameEn: String
+    var description: String = ""
+    var descriptionEn: String = ""
+
+    func localizedName(_ lang: String) -> String { lang == "en" ? nameEn : name }
+    func localizedDescription(_ lang: String) -> String { lang == "en" ? descriptionEn : description }
+}
+
 struct DigimonStatus: Decodable, Equatable {
     var enabled: Bool
     var lineId: String
     var lineName: String
     var lineNameEn: String
+    var availableLines: [DigimonLineSummary]? = nil
     var alwaysShowProgress: Bool
     var previewStage: Int? = nil
+    var vfxSpritePath: String? = nil
+    var devMode: Bool? = nil
+    var devAnimations: [PetState]? = nil
     var lifetimeTokens: Double
     var naturalStageIndex: Int
     var activeStageIndex: Int
@@ -278,7 +303,7 @@ struct DigimonSettingsSection: View {
                 .disabled(model.digimonBusy)
                 HelpNote(
                     title: L("数码兽桌宠"),
-                    text: L("实验性功能：将桌宠替换为可随累计 Token 消耗进化的数码兽（亚古兽进化系，随累计 Token 逐步解锁各进化阶段，累计 10B Token 达成究极体）。关闭后恢复原桌宠。")
+                    text: L("实验性功能：将桌宠替换为可随 Token 消耗进化的数码兽（亚古兽进化系，从启用时起累计 Token 逐步解锁各进化阶段，累计 10B Token 达成究极体）。关闭后恢复原桌宠。")
                 )
             }
 
@@ -301,6 +326,43 @@ struct DigimonSettingsSection: View {
 
                 let accent = DigimonVisual.accentColor(status.accentHex)
                 VStack(alignment: .leading, spacing: 8) {
+                    if let lines = status.availableLines, lines.count > 1 {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 8) {
+                                Text(L("数码兽版本"))
+                                    .font(.system(size: 12, weight: .medium))
+                                Spacer()
+                                Picker(
+                                    L("数码兽版本"),
+                                    selection: Binding(
+                                        get: { status.lineId },
+                                        set: { next in
+                                            guard next != status.lineId else { return }
+                                            Task { await model.configureDigimon(lineId: next) }
+                                        }
+                                    )
+                                ) {
+                                    ForEach(lines) { line in
+                                        Text(line.localizedName(lang)).tag(line.id)
+                                    }
+                                }
+                                .labelsHidden()
+                                .pickerStyle(.segmented)
+                                .frame(maxWidth: 200)
+                                .disabled(model.digimonBusy)
+                            }
+                            if let currentLine = lines.first(where: { $0.id == status.lineId }) {
+                                let desc = currentLine.localizedDescription(lang)
+                                if !desc.isEmpty {
+                                    Text(desc)
+                                        .font(AppFont.secondary)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        Divider().padding(.vertical, 1)
+                    }
+
                     HStack {
                         Text(status.localizedLineName(lang))
                             .font(.system(size: 13, weight: .semibold))
@@ -331,12 +393,14 @@ struct DigimonSettingsSection: View {
                             .foregroundStyle(accent)
                     }
 
+                    let devMode = status.devMode == true
                     let unlockedStages = status.stages.filter(\.unlocked)
+                    let selectableStages = devMode ? status.stages : unlockedStages
                     Picker(
                         L("形态展示"),
                         selection: Binding(
                             get: {
-                                if let preview = status.previewStage, unlockedStages.contains(where: { $0.index == preview }) {
+                                if let preview = status.previewStage, selectableStages.contains(where: { $0.index == preview }) {
                                     return preview
                                 }
                                 return -1
@@ -347,51 +411,150 @@ struct DigimonSettingsSection: View {
                         )
                     ) {
                         Text(L("跟随 Token 自动进化")).tag(-1)
-                        ForEach(unlockedStages) { stage in
-                            Text("\(stage.localizedLevel(lang)) · \(stage.localizedName(lang))（\(DigimonVisual.compactTokens(stage.threshold))）")
+                        ForEach(selectableStages) { stage in
+                            let suffix = !stage.unlocked && devMode ? " · " + L("调试预览") : ""
+                            Text("\(stage.localizedLevel(lang)) · \(stage.localizedName(lang))（\(DigimonVisual.compactTokens(stage.threshold))\(suffix)）")
                                 .tag(stage.index)
                         }
                     }
                     .disabled(model.digimonBusy)
 
-                    Text(L("已解锁阶段（{0}/{1}）", unlockedStages.count, status.stages.count))
-                        .font(AppFont.secondary)
-                        .foregroundStyle(.secondary)
+                    Text(
+                        devMode
+                            ? L("全部阶段（调试预览 · {0}/{1} 已解锁）", unlockedStages.count, status.stages.count)
+                            : L("已解锁阶段（{0}/{1}）", unlockedStages.count, status.stages.count)
+                    )
+                    .font(AppFont.secondary)
+                    .foregroundStyle(.secondary)
 
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 148), spacing: 8)], spacing: 8) {
-                        ForEach(unlockedStages) { stage in
+                        ForEach(selectableStages) { stage in
                             let stageAccent = DigimonVisual.accentColor(stage.accentHex)
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 4) {
-                                    Text(stage.localizedLevel(lang))
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(stage.unlocked ? stageAccent : .secondary)
-                                    Spacer()
-                                    Text(stage.threshold == 0 ? L("初始") : DigimonVisual.compactTokens(stage.threshold))
+                            Button {
+                                let target: Int? = stage.index == status.naturalStageIndex ? nil : stage.index
+                                Task { await model.configureDigimon(previewStage: target, updatePreview: true) }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 4) {
+                                        Text(stage.localizedLevel(lang))
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundStyle(stage.unlocked || stage.active ? stageAccent : .secondary)
+                                        if !stage.unlocked && devMode {
+                                            Text("DEV")
+                                                .font(.system(size: 8.5, weight: .bold))
+                                                .foregroundStyle(Palette.accent)
+                                                .padding(.horizontal, 4)
+                                                .padding(.vertical, 1)
+                                                .background(Palette.accent.opacity(0.14), in: Capsule())
+                                        }
+                                        Spacer()
+                                        Text(stage.threshold == 0 ? L("初始") : DigimonVisual.compactTokens(stage.threshold))
+                                            .font(.system(size: 10))
+                                            .monospacedDigit()
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Text(stage.localizedName(lang))
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(stage.unlocked || stage.active ? .primary : .secondary)
+                                    Text("\(stage.skills.localizedWorking(lang)) · \(stage.skills.localizedTool(lang))")
                                         .font(.system(size: 10))
-                                        .monospacedDigit()
                                         .foregroundStyle(.secondary)
+                                        .lineLimit(1)
                                 }
-                                Text(stage.localizedName(lang))
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(stage.unlocked || stage.active ? .primary : .secondary)
-                                Text("\(stage.skills.localizedWorking(lang)) · \(stage.skills.localizedTool(lang))")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                                .padding(8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    stage.active
+                                        ? stageAccent.opacity(0.11)
+                                        : Color.primary.opacity(stage.unlocked ? 0.035 : 0.015),
+                                    in: RoundedRectangle(cornerRadius: DesignTokens.radiusControl)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: DesignTokens.radiusControl)
+                                        .strokeBorder(stage.active ? stageAccent.opacity(0.45) : Palette.cardBorder.opacity(0.35))
+                                )
                             }
-                            .padding(8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(
-                                stage.active
-                                    ? stageAccent.opacity(0.11)
-                                    : Color.primary.opacity(stage.unlocked ? 0.035 : 0.015),
-                                in: RoundedRectangle(cornerRadius: DesignTokens.radiusControl)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: DesignTokens.radiusControl)
-                                    .strokeBorder(stage.active ? stageAccent.opacity(0.45) : Palette.cardBorder.opacity(0.35))
-                            )
+                            .buttonStyle(.plain)
+                            .disabled(model.digimonBusy)
+                        }
+                    }
+
+                    if devMode, let devAnims = status.devAnimations, !devAnims.isEmpty {
+                        Divider().padding(.vertical, 2)
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 6) {
+                                Text("DEV")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundStyle(Palette.accent)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .background(Palette.accent.opacity(0.14), in: Capsule())
+                                Text(L("开发调试 · 动画预览"))
+                                    .font(.system(size: 12, weight: .semibold))
+                                Spacer()
+                                if let idx = model.digimonDevAnimIndex, devAnims.indices.contains(idx) {
+                                    Text("\(L(devAnims[idx].label)) (\(idx + 1)/\(devAnims.count))")
+                                        .font(AppFont.secondary)
+                                        .monospacedDigit()
+                                        .foregroundStyle(accent)
+                                }
+                            }
+
+                            HStack(spacing: 12) {
+                                Toggle(
+                                    L("循环播放全部动画"),
+                                    isOn: Binding(
+                                        get: { model.digimonDevLoopAll },
+                                        set: { model.setDigimonDevLoop($0) }
+                                    )
+                                )
+                                if model.digimonDevLoopAll {
+                                    Toggle(
+                                        L("同时自动轮换全部数码兽"),
+                                        isOn: $model.digimonDevCycleStages
+                                    )
+                                }
+                                Spacer(minLength: 0)
+                                if model.digimonDevAnimIndex != nil {
+                                    Button(L("恢复真实状态")) {
+                                        model.stopDigimonDevPreview()
+                                    }
+                                    .controlSize(.small)
+                                }
+                            }
+
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 118), spacing: 6)], spacing: 6) {
+                                ForEach(Array(devAnims.enumerated()), id: \.offset) { idx, anim in
+                                    let selected = model.digimonDevAnimIndex == idx
+                                    Button {
+                                        model.selectDigimonDevAnimation(selected ? nil : idx)
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            if anim.vfx != nil {
+                                                Image(systemName: "sparkles")
+                                                    .font(.system(size: 9.5, weight: .semibold))
+                                                    .foregroundStyle(selected ? accent : .secondary)
+                                            }
+                                            Text(L(anim.label))
+                                                .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                                                .lineLimit(1)
+                                            Spacer(minLength: 0)
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 5)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(
+                                            selected ? accent.opacity(0.14) : Color.primary.opacity(0.035),
+                                            in: RoundedRectangle(cornerRadius: DesignTokens.radiusControl)
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: DesignTokens.radiusControl)
+                                                .strokeBorder(selected ? accent.opacity(0.5) : Palette.cardBorder.opacity(0.3))
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
                         }
                     }
                 }

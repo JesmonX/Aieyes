@@ -117,39 +117,52 @@ pub fn parse_hud(info: &Value) -> Option<DigimonHudData> {
         String::new()
     };
     let behavior = info["pet"]["behavior"].as_str().unwrap_or("");
-    let skill_raw = match behavior {
+    let skill_owned: Option<String> = match behavior {
         "running" => {
-            if en {
+            let primary = if en {
                 d["skills"]["workingEn"]
                     .as_str()
                     .or_else(|| d["skills"]["working"].as_str())
             } else {
                 d["skills"]["working"].as_str()
+            };
+            let alt = if en {
+                d["skills"]["workingAltEn"]
+                    .as_str()
+                    .or_else(|| d["skills"]["workingAlt"].as_str())
+            } else {
+                d["skills"]["workingAlt"].as_str()
             }
+            .filter(|s| !s.is_empty());
+            primary.filter(|s| !s.is_empty()).map(|p| match alt {
+                Some(a) => format!("{p} / {a}"),
+                None => p.to_owned(),
+            })
         }
         "working" => {
-            if en {
+            let tool = if en {
                 d["skills"]["toolEn"]
                     .as_str()
                     .or_else(|| d["skills"]["tool"].as_str())
             } else {
                 d["skills"]["tool"].as_str()
-            }
+            };
+            tool.filter(|s| !s.is_empty()).map(str::to_owned)
         }
         "thinking" => {
-            if en {
+            let thinking = if en {
                 d["skills"]["thinkingEn"]
                     .as_str()
                     .or_else(|| d["skills"]["thinking"].as_str())
             } else {
                 d["skills"]["thinking"].as_str()
-            }
+            };
+            thinking.filter(|s| !s.is_empty()).map(str::to_owned)
         }
         _ => None,
     };
-    let skill_text = skill_raw
-        .filter(|s| !s.is_empty())
-        .map(|name| format!("{} · {name}", crate::localization::label("技能")));
+    let skill_text =
+        skill_owned.map(|name| format!("{} · {name}", crate::localization::label("技能")));
     Some(DigimonHudData {
         enabled: true,
         always_show_progress: d["alwaysShowProgress"].as_bool().unwrap_or(true),

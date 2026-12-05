@@ -36,7 +36,19 @@ struct Surface {
     applied_pad: (f64, f64),
     hover: bool,
     digimon_flip_left: bool,
+    vfx_flip_left: bool,
+    shape_flipped: bool,
+    vfx_engine: crate::digimon_vfx::VfxEngine,
+    vfx_atlas: Option<crate::digimon_vfx::VfxAtlas>,
+    vfx_window: Option<gtk::ApplicationWindow>,
+    vfx_area: Option<gtk::DrawingArea>,
+    vfx_surface: Option<cairo::ImageSurface>,
+    vfx_scale_factor: i32,
+    vfx_timer: Option<glib::SourceId>,
+    vfx_clock: Instant,
     frames: Vec<cairo::ImageSurface>,
+    sprite_cell: (u32, u32),
+    sprite_anchor: (u32, u32, u32, u32),
     asset: String,
     shapes: Vec<cairo::Region>,
     shape_scale: f64,
@@ -154,7 +166,19 @@ impl NativePet {
             applied_pad: (0.0, 0.0),
             hover: false,
             digimon_flip_left: false,
+            vfx_flip_left: false,
+            shape_flipped: false,
+            vfx_engine: crate::digimon_vfx::VfxEngine::default(),
+            vfx_atlas: None,
+            vfx_window: None,
+            vfx_area: None,
+            vfx_surface: None,
+            vfx_scale_factor: 1,
+            vfx_timer: None,
+            vfx_clock: Instant::now(),
             frames: vec![],
+            sprite_cell: (0, 0),
+            sprite_anchor: (0, 0, 0, 0),
             asset: String::new(),
             shapes: vec![],
             shape_scale: 0.0,
@@ -223,6 +247,7 @@ impl NativePet {
                     let (next_x, next_y) = event.root();
                     if !s.dragged && (next_x - x).hypot(next_y - y) >= 5.0 {
                         s.dragged = true;
+                        stop_vfx(&mut s);
                         if s.hover {
                             s.hover = false;
                             s.digimon_flip_left = false;
@@ -256,7 +281,10 @@ impl NativePet {
                                     glib::ControlFlow::Continue
                                 } else {
                                     s.press = None;
+                                    s.dragged = false;
                                     position_surface(&s, None, true);
+                                    drop(s);
+                                    sync_vfx(surface);
                                     glib::ControlFlow::Break
                                 }
                             })
@@ -321,7 +349,14 @@ impl NativePet {
                         dispatch(&handle, "toggle-panel");
                     }
                 } else if let Some((true, true, _)) = outcome {
-                    with_surface(|s| position_surface(&s.borrow(), None, true));
+                    with_surface(|s| {
+                        {
+                            let mut inner = s.borrow_mut();
+                            inner.dragged = false;
+                            position_surface(&inner, None, true);
+                        }
+                        sync_vfx(s);
+                    });
                 }
             }
             glib::Propagation::Stop
@@ -371,8 +406,17 @@ impl NativePet {
                             )
                         })
                         .collect::<Result<Vec<_>, _>>();
+                    let cell = (sprite.cell_width, sprite.cell_height);
+                    let anchor = (
+                        sprite.anchor_x,
+                        sprite.anchor_y,
+                        sprite.anchor_width,
+                        sprite.anchor_height,
+                    );
                     if let Ok(frames) = decoded {
                         s.frames = frames;
+                        s.sprite_cell = cell;
+                        s.sprite_anchor = anchor;
                         s.asset = asset.into();
                         s.shapes.clear();
                         s.shape_key.clear();
@@ -398,6 +442,7 @@ impl NativePet {
                 s.area.queue_draw();
                 drop(s);
                 schedule(surface);
+                sync_vfx(surface);
             });
         });
     }
@@ -410,21 +455,29 @@ impl NativePet {
                     if visible {
                         s.window.show_all();
                     } else {
+                        stop_vfx(&mut s);
                         s.window.hide();
                     }
                 }
                 schedule(surface);
+                sync_vfx(surface);
             });
         });
     }
     pub fn position(&self, position: Option<(i32, i32)>) {
         let _ = self.app.run_on_main_thread(move || {
-            with_surface(|s| position_surface(&s.borrow(), position, false));
+            with_surface(|s| {
+                position_surface(&s.borrow(), position, false);
+                sync_vfx(s);
+            });
         });
     }
     pub fn snap(&self) {
         let _ = self.app.run_on_main_thread(|| {
-            with_surface(|s| position_surface(&s.borrow(), None, true));
+            with_surface(|s| {
+                position_surface(&s.borrow(), None, true);
+                sync_vfx(s);
+            });
         });
     }
     pub fn geometry(&self) -> Result<(i32, i32, u32, u32, f64), String> {
@@ -459,6 +512,10 @@ impl NativePet {
                     let mut s = s.borrow_mut();
                     if let Some(timer) = s.timer.take() {
                         timer.remove();
+                    }
+                    stop_vfx(&mut s);
+                    if let Some(vfx_win) = s.vfx_window.take() {
+                        vfx_win.close();
                     }
                     s.window.close();
                 }
@@ -545,12 +602,377 @@ fn schedule(surface: &Rc<RefCell<Surface>>) {
                         s.timer = None;
                         s.area.queue_draw();
                     }
+                    sync_vfx(&surface);
                     schedule(&surface);
                 }
             },
         ));
     }
 }
+fn stop_vfx(s: &mut Surface) {
+    s.vfx_engine.clear();
+    if let Some(timer) = s.vfx_timer.take() {
+        timer.remove();
+    }
+    s.vfx_surface = None;
+    if let Some(win) = &s.vfx_window {
+        win.hide();
+    }
+}
+
+fn ensure_vfx_window(surface: &Rc<RefCell<Surface>>) -> bool {
+    if surface.borrow().vfx_window.is_some() {
+        return true;
+    }
+    let Some(application) = surface.borrow().window.application() else {
+        return false;
+    };
+    let win = gtk::ApplicationWindow::new(&application);
+    win.set_title("Aieyes VFX");
+    win.set_decorated(false);
+    win.set_resizable(false);
+    win.set_skip_taskbar_hint(true);
+    win.set_skip_pager_hint(true);
+    win.set_keep_above(true);
+    win.set_accept_focus(false);
+    win.set_focus_on_map(false);
+    win.set_app_paintable(true);
+    if let Some(screen) = gtk::prelude::WidgetExt::screen(&win)
+        && let Some(visual) = screen.rgba_visual()
+    {
+        win.set_visual(Some(&visual));
+    }
+    let css = gtk::CssProvider::new();
+    if css
+        .load_from_data(b"window { background-color: transparent; box-shadow: none; }")
+        .is_ok()
+    {
+        win.style_context()
+            .add_provider(&css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+    let area = gtk::DrawingArea::new();
+    win.add(&area);
+    let weak = Rc::downgrade(surface);
+    area.connect_draw(move |_, cr| {
+        if let Some(surface) = weak.upgrade() {
+            let s = surface.borrow();
+            if let Some(gdk_win) = s.vfx_window.as_ref().and_then(|w| w.window()) {
+                let empty = cairo::Region::create();
+                gdk_win.input_shape_combine_region(&empty, 0, 0);
+            }
+            cr.set_operator(cairo::Operator::Source);
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.0);
+            let _ = cr.paint();
+            if let Some(img) = &s.vfx_surface {
+                let sf = f64::from(s.vfx_scale_factor.max(1));
+                cr.set_operator(cairo::Operator::Over);
+                let _ = cr.save();
+                cr.scale(1.0 / sf, 1.0 / sf);
+                if cr.set_source_surface(img, 0.0, 0.0).is_ok() {
+                    let _ = cr.paint();
+                }
+                let _ = cr.restore();
+            }
+        }
+        glib::Propagation::Stop
+    });
+    let mut s = surface.borrow_mut();
+    s.vfx_window = Some(win);
+    s.vfx_area = Some(area);
+    true
+}
+
+fn work_rect_for(s: &Surface) -> crate::digimon_vfx::Rect {
+    let Some(display) = gdk::Display::default() else {
+        return crate::digimon_vfx::Rect::default();
+    };
+    let monitor = s
+        .window
+        .window()
+        .and_then(|w| display.monitor_at_window(&w))
+        .or_else(|| display.primary_monitor())
+        .or_else(|| display.monitor(0));
+    let Some(monitor) = monitor else {
+        return crate::digimon_vfx::Rect::default();
+    };
+    let a = monitor.workarea();
+    crate::digimon_vfx::Rect {
+        x: f64::from(a.x()),
+        y: f64::from(a.y()),
+        w: f64::from(a.width()),
+        h: f64::from(a.height()),
+    }
+}
+
+fn sprite_is_wide(s: &Surface) -> bool {
+    let (cw, ch) = s.sprite_cell;
+    let (_, _, aw, ah) = s.sprite_anchor;
+    cw > 0 && ch > 0 && aw > 0 && ah > 0 && (aw < cw || ah < ch)
+}
+
+fn sprite_wide_reach(s: &Surface) -> f64 {
+    if !sprite_is_wide(s) {
+        return 0.0;
+    }
+    let (cw, _) = s.sprite_cell;
+    let (ax, _, aw, _) = s.sprite_anchor;
+    let right = cw.saturating_sub(ax.saturating_add(aw));
+    f64::from(right.max(ax)) * (132.0 / f64::from(aw.max(1)))
+}
+
+fn sprite_body_src(s: &Surface, flipped_left: bool) -> (f64, f64, f64, f64) {
+    let (cw, ch) = s.sprite_cell;
+    let (ax, ay, aw, ah) = s.sprite_anchor;
+    let w = if aw > 0 && aw <= cw { aw } else { cw.max(1) };
+    let h = if ah > 0 && ah <= ch { ah } else { ch.max(1) };
+    let x = if flipped_left {
+        cw.saturating_sub(ax.saturating_add(w))
+    } else {
+        ax.min(cw.saturating_sub(w))
+    };
+    let y = ay.min(ch.saturating_sub(h));
+    (f64::from(x), f64::from(y), f64::from(w), f64::from(h))
+}
+
+fn sync_vfx(surface: &Rc<RefCell<Surface>>) {
+    let next_delay: Option<u64> = {
+        let mut s = surface.borrow_mut();
+        if let Some(timer) = s.vfx_timer.take() {
+            timer.remove();
+        }
+        let digimon_enabled = s.info["digimon"]["enabled"] == true;
+        let user_scale = normalized_scale(s.info["petScale"].as_f64().unwrap_or(1.0));
+        let (wx, wy) = s.window.position();
+        let (ww, _) = s.area.size_request();
+        let work_rect = work_rect_for(&s);
+        let max_reach =
+            crate::digimon_vfx::max_reach_for_state(&s.state).max(sprite_wide_reach(&s));
+        let flip_left = crate::digimon_vfx::should_flip_left(
+            digimon_enabled,
+            f64::from(wx),
+            f64::from(wx + ww),
+            work_rect.x,
+            work_rect.x + work_rect.w,
+            max_reach,
+            user_scale,
+        );
+        if s.vfx_flip_left != flip_left {
+            s.vfx_flip_left = flip_left;
+            s.shape_key.clear();
+            s.area.queue_draw();
+        }
+        if sprite_is_wide(&s) {
+            s.vfx_engine.clear();
+            if !s.visible || s.dragged {
+                s.vfx_surface = None;
+                if let Some(win) = &s.vfx_window {
+                    win.hide();
+                }
+                None
+            } else {
+                let has_orbit = !s.orbit_agents.is_empty();
+                let (orbit_x, pad_top) = orbit_padding(has_orbit);
+                let (extra_left, _) = digimon_extra_padding(&s);
+                let pad_x = orbit_x + extra_left;
+                let body_x = f64::from(wx) + (pad_x + 6.0) * user_scale;
+                let body_y = f64::from(wy) + pad_top * user_scale;
+                let (cw, ch) = s.sprite_cell;
+                let (src_x, src_y, aw, ah) = sprite_body_src(&s, flip_left);
+                let sx = 132.0 * user_scale / aw;
+                let sy = 143.0 * user_scale / ah;
+                let log_w = (f64::from(cw) * sx).round() as i32;
+                let log_h = (f64::from(ch) * sy).round() as i32;
+                let win_x = (body_x - src_x * sx).round() as i32;
+                let win_y = (body_y - src_y * sy).round() as i32;
+                let sf = s.window.scale_factor().max(1);
+                let phys_w = log_w * sf;
+                let phys_h = log_h * sf;
+                let index =
+                    frame(&s.state, s.start.elapsed().as_millis() as u64, reduced()) as usize;
+                let rendered = if phys_w > 8
+                    && phys_h > 8
+                    && let Some(src_img) = s.frames.get(index)
+                    && let Ok(out) =
+                        cairo::ImageSurface::create(cairo::Format::ARgb32, phys_w, phys_h)
+                {
+                    if let Ok(cr) = cairo::Context::new(&out) {
+                        let _ = cr.save();
+                        cr.scale(f64::from(sf), f64::from(sf));
+                        if flip_left {
+                            cr.translate(f64::from(log_w), 0.0);
+                            cr.scale(-sx, sy);
+                        } else {
+                            cr.scale(sx, sy);
+                        }
+                        if cr.set_source_surface(src_img, 0.0, 0.0).is_ok() {
+                            cr.source().set_filter(cairo::Filter::Best);
+                            let _ = cr.paint();
+                        }
+                        let _ = cr.restore();
+                        // Clear body box rendered on main window to prevent double-alpha edges.
+                        cr.set_operator(cairo::Operator::Clear);
+                        cr.rectangle(
+                            (body_x - f64::from(win_x)) * f64::from(sf),
+                            (body_y - f64::from(win_y)) * f64::from(sf),
+                            132.0 * user_scale * f64::from(sf),
+                            143.0 * user_scale * f64::from(sf),
+                        );
+                        let _ = cr.fill();
+                    }
+                    Some(out)
+                } else {
+                    None
+                };
+                drop(s);
+                if let Some(img) = rendered
+                    && ensure_vfx_window(surface)
+                {
+                    let mut s = surface.borrow_mut();
+                    s.vfx_surface = Some(img);
+                    s.vfx_scale_factor = sf;
+                    if let (Some(win), Some(area)) = (&s.vfx_window, &s.vfx_area) {
+                        if area.size_request() != (log_w, log_h) {
+                            area.set_size_request(log_w, log_h);
+                            win.resize(log_w, log_h);
+                        }
+                        win.move_(win_x, win_y);
+                        if !win.is_visible() {
+                            win.show_all();
+                        }
+                        if let Some(gdk_win) = win.window() {
+                            let empty = cairo::Region::create();
+                            gdk_win.input_shape_combine_region(&empty, 0, 0);
+                        }
+                        area.queue_draw();
+                    }
+                }
+                None
+            }
+        } else if !digimon_enabled || !s.visible || s.dragged || reduced() {
+            stop_vfx(&mut s);
+            None
+        } else {
+            let vfx_path = s.info["digimon"]["vfxSpritePath"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned();
+            if !vfx_path.is_empty() && s.vfx_atlas.as_ref().is_none_or(|a| a.path != vfx_path) {
+                s.vfx_atlas = crate::digimon_vfx::VfxAtlas::load(&vfx_path);
+            }
+            if s.vfx_atlas.is_none() {
+                stop_vfx(&mut s);
+                None
+            } else {
+                let has_orbit = !s.orbit_agents.is_empty();
+                let (orbit_x, pad_top) = orbit_padding(has_orbit);
+                let (extra_left, _) = digimon_extra_padding(&s);
+                let pad_x = orbit_x + extra_left;
+                let sprite_rect = crate::digimon_vfx::Rect {
+                    x: f64::from(wx) + (pad_x + 6.0) * user_scale,
+                    y: f64::from(wy) + pad_top * user_scale,
+                    w: 132.0 * user_scale,
+                    h: 143.0 * user_scale,
+                };
+                let now_ms = s.vfx_clock.elapsed().as_millis() as u64;
+                let anim_elapsed_ms = s.start.elapsed().as_millis() as u64;
+                let state_clone = s.state.clone();
+                let active = s.vfx_engine.step(
+                    now_ms,
+                    true,
+                    false,
+                    &state_clone,
+                    anim_elapsed_ms,
+                    sprite_rect,
+                    user_scale,
+                    flip_left,
+                );
+                if !active {
+                    s.vfx_surface = None;
+                    if let Some(win) = &s.vfx_window {
+                        win.hide();
+                    }
+                    crate::digimon_vfx::VfxEngine::has_vfx_spec(&state_clone)
+                        .then_some(crate::digimon_vfx::VFX_POLL_MS)
+                } else {
+                    let overlay = s.vfx_engine.corridor_rect(
+                        &state_clone,
+                        sprite_rect,
+                        work_rect,
+                        user_scale,
+                        flip_left,
+                    );
+                    let cmds = s.vfx_engine.render_commands(now_ms, sprite_rect, overlay);
+                    let sf = s.window.scale_factor().max(1);
+                    let log_w = overlay.w.round() as i32;
+                    let log_h = overlay.h.round() as i32;
+                    let phys_w = log_w * sf;
+                    let phys_h = log_h * sf;
+                    let rendered = if phys_w > 8
+                        && phys_h > 8
+                        && let Some(atlas) = s.vfx_atlas.as_ref()
+                    {
+                        let mut buf = vec![0u8; (phys_w * phys_h * 4) as usize];
+                        crate::digimon_vfx::rasterize(
+                            &cmds,
+                            atlas,
+                            &mut buf,
+                            phys_w as usize,
+                            phys_h as usize,
+                            f64::from(sf),
+                        );
+                        cairo::ImageSurface::create_for_data(
+                            buf,
+                            cairo::Format::ARgb32,
+                            phys_w,
+                            phys_h,
+                            phys_w * 4,
+                        )
+                        .ok()
+                    } else {
+                        None
+                    };
+                    drop(s);
+                    if let Some(img) = rendered
+                        && ensure_vfx_window(surface)
+                    {
+                        let mut s = surface.borrow_mut();
+                        s.vfx_surface = Some(img);
+                        s.vfx_scale_factor = sf;
+                        if let (Some(win), Some(area)) = (&s.vfx_window, &s.vfx_area) {
+                            if area.size_request() != (log_w, log_h) {
+                                area.set_size_request(log_w, log_h);
+                                win.resize(log_w, log_h);
+                            }
+                            win.move_(overlay.x.round() as i32, overlay.y.round() as i32);
+                            if !win.is_visible() {
+                                win.show_all();
+                            }
+                            if let Some(gdk_win) = win.window() {
+                                let empty = cairo::Region::create();
+                                gdk_win.input_shape_combine_region(&empty, 0, 0);
+                            }
+                            area.queue_draw();
+                        }
+                    }
+                    Some(crate::digimon_vfx::VFX_FRAME_MS)
+                }
+            }
+        }
+    };
+    if let Some(delay) = next_delay {
+        let weak = Rc::downgrade(surface);
+        surface.borrow_mut().vfx_timer = Some(glib::timeout_add_local_once(
+            Duration::from_millis(delay.max(1)),
+            move || {
+                if let Some(surface) = weak.upgrade() {
+                    surface.borrow_mut().vfx_timer = None;
+                    sync_vfx(&surface);
+                }
+            },
+        ));
+    }
+}
+
 fn rounded(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
     use std::f64::consts::{FRAC_PI_2, PI};
     cr.new_sub_path();
@@ -631,11 +1053,28 @@ fn paint(s: &Surface, cr: &cairo::Context) -> Result<(), cairo::Error> {
     let index = frame(&s.state, s.start.elapsed().as_millis() as u64, reduced()) as usize;
     if let Some(image) = s.frames.get(index) {
         cr.save()?;
-        cr.translate(pad_x + 6.0, pad_top);
-        cr.scale(
-            132.0 / f64::from(image.width()),
-            143.0 / f64::from(image.height()),
-        );
+        cr.rectangle(pad_x + 6.0, pad_top, 132.0, 143.0);
+        cr.clip();
+        let (ax, ay, aw, ah) = if sprite_is_wide(s) {
+            let (ax, ay, aw, ah) = s.sprite_anchor;
+            (f64::from(ax), f64::from(ay), f64::from(aw), f64::from(ah))
+        } else {
+            (
+                0.0,
+                0.0,
+                f64::from(image.width()),
+                f64::from(image.height()),
+            )
+        };
+        if s.vfx_flip_left {
+            cr.translate(pad_x + 6.0 + 132.0, pad_top);
+            cr.scale(-132.0 / aw, 143.0 / ah);
+            cr.translate(-ax, -ay);
+        } else {
+            cr.translate(pad_x + 6.0, pad_top);
+            cr.scale(132.0 / aw, 143.0 / ah);
+            cr.translate(-ax, -ay);
+        }
         cr.set_source_surface(image, 0.0, 0.0)?;
         cr.source().set_filter(cairo::Filter::Best);
         cr.paint()?;
@@ -1249,9 +1688,16 @@ fn update_shape(s: &mut Surface) {
         return;
     };
     let scale = normalized_scale(s.info["petScale"].as_f64().unwrap_or(1.0));
-    if s.shapes.len() != s.frames.len() || s.shape_scale != scale {
+    if s.shapes.len() != s.frames.len()
+        || s.shape_scale != scale
+        || s.shape_flipped != s.vfx_flip_left
+    {
         s.shape_scale = scale;
+        s.shape_flipped = s.vfx_flip_left;
         s.shape_key.clear();
+        let flipped = s.vfx_flip_left;
+        let wide = sprite_is_wide(s);
+        let (ax, ay, aw, ah) = s.sprite_anchor;
         s.shapes = s
             .frames
             .iter()
@@ -1259,13 +1705,22 @@ fn update_shape(s: &mut Surface) {
                 let mut rectangles = Vec::new();
                 let width = (132.0 * scale).round() as i32;
                 let height = (143.0 * scale).round() as i32;
+                let src_w = if wide { aw as i32 } else { image.width() };
+                let src_h = if wide { ah as i32 } else { image.height() };
+                let src_x = if wide { ax as i32 } else { 0 };
+                let src_y = if wide { ay as i32 } else { 0 };
                 let _ = image.with_data(|bytes| {
                     for y in 0..height {
                         let mut start = None;
                         for x in 0..=width {
                             let opaque = x < width && {
-                                let sx = x * image.width() / width;
-                                let sy = y * image.height() / height;
+                                let rel_x = x * src_w / width;
+                                let sx = if flipped {
+                                    (src_x + src_w - 1 - rel_x).clamp(0, image.width() - 1)
+                                } else {
+                                    (src_x + rel_x).clamp(0, image.width() - 1)
+                                };
+                                let sy = (src_y + y * src_h / height).clamp(0, image.height() - 1);
                                 let offset = (sy * image.stride() + sx * 4) as usize;
                                 bytes
                                     .get(

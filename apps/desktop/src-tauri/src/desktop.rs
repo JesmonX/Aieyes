@@ -2493,6 +2493,10 @@ pub fn desktop_info(app: AppHandle) -> Result<Value, String> {
     let mut pet = project_pet(&state);
     if state.preferences.pet_uniform_timing {
         pet.frame_durations_ms = vec![100; usize::from(pet.frames)];
+        if pet.alt_row.is_some() {
+            pet.alt_frame_durations_ms =
+                vec![100; usize::from(pet.alt_frames.unwrap_or(pet.frames))];
+        }
     }
     Ok(json!({
         "materials": {"main": materials.main.kind, "floating": materials.floating.kind},

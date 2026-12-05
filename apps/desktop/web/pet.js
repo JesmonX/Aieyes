@@ -4,7 +4,7 @@
   const ambientBar = document.querySelector('#digimon-ambient'),ambientFill = document.querySelector('#digimon-ambient-fill');
   const hoverCard = document.querySelector('#digimon-hover-card');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-  let state = null,digimon = null,hovered = false,start = 0,timer = null,enabled = false,frames = [],assetKey = null,loading = null,scale = 1,painted = null,animationSignature = '';
+  let state = null,digimon = null,hovered = false,start = 0,timer = null,enabled = false,frames = [],assetMeta = null,assetKey = null,loading = null,scale = 1,painted = null,animationSignature = '';
   const context = sprite?.getContext('2d', { alpha: true });
   const frame = window.AieyesPetAnimation.frame;
   function compactTokens(value) {
@@ -17,7 +17,11 @@
   function digimonSkill(d, behavior) {
     if (!d?.skills) return '';
     const en = AieyesI18n.locale === 'en';
-    if (behavior === 'running') return en ? (d.skills.workingEn || d.skills.working || '') : (d.skills.working || '');
+    if (behavior === 'running') {
+      const primary = en ? (d.skills.workingEn || d.skills.working || '') : (d.skills.working || '');
+      const alt = en ? (d.skills.workingAltEn || d.skills.workingAlt || '') : (d.skills.workingAlt || '');
+      return primary && alt ? `${primary} / ${alt}` : primary;
+    }
     if (behavior === 'working') return en ? (d.skills.toolEn || d.skills.tool || '') : (d.skills.tool || '');
     if (behavior === 'thinking') return en ? (d.skills.thinkingEn || d.skills.thinking || '') : (d.skills.thinking || '');
     return '';
@@ -66,20 +70,30 @@
     context.clearRect(0, 0, width, height);
     if (frames[index]) {
       context.imageSmoothingEnabled = true;context.imageSmoothingQuality = 'high';
-      context.drawImage(frames[index], 0, 0, width, height);
+      if (assetMeta?.isWide) {
+        context.drawImage(frames[index], assetMeta.anchorX, assetMeta.anchorY, assetMeta.anchorWidth, assetMeta.anchorHeight, 0, 0, width, height);
+      } else {
+        context.drawImage(frames[index], 0, 0, width, height);
+      }
     }
     sprite.dataset.frame = String(index);
   }
   function tick() {
     timer = null;
     paint(false);
+    window.AieyesPetVfx?.tick(performance.now());
     if (enabled && !document.hidden && !reduced.matches) timer = requestAnimationFrame(tick);
   }
   function schedule() {
     paint(false);
     if (enabled && !document.hidden && !reduced.matches) {
+      window.AieyesPetVfx?.update({ enabled, digimon, state, scale, reduced: reduced.matches, spriteEl: sprite, startMs: start });
+      window.AieyesPetVfx?.tick(performance.now());
       if (timer === null) timer = requestAnimationFrame(tick);
-    } else if (timer !== null) {cancelAnimationFrame(timer);timer = null;}
+    } else {
+      window.AieyesPetVfx?.reset();
+      if (timer !== null) {cancelAnimationFrame(timer);timer = null;}
+    }
   }
   async function loadAsset(asset) {
     const key = asset?.spritePath;
@@ -90,9 +104,15 @@
       const result = await api('pets.current', { includeImage: true });
       if (loading !== key) return;
       if (result.error) throw new Error(result.error);
+      if (result.vfxImageDataUrl) void window.AieyesPetVfx?.loadAtlas(result.vfxImageDataUrl);
       const sheet = new Image();sheet.src = result.imageDataUrl;await sheet.decode();
       if (loading !== key) return;
       const { cellWidth, cellHeight, rows } = result.pet;
+      const anchorWidth = (Number(result.pet.anchorWidth) > 0 && Number(result.pet.anchorWidth) <= cellWidth) ? Number(result.pet.anchorWidth) : cellWidth;
+      const anchorHeight = (Number(result.pet.anchorHeight) > 0 && Number(result.pet.anchorHeight) <= cellHeight) ? Number(result.pet.anchorHeight) : cellHeight;
+      const anchorX = Math.max(0, Math.min(cellWidth - anchorWidth, Number(result.pet.anchorX) || 0));
+      const anchorY = Math.max(0, Math.min(cellHeight - anchorHeight, Number(result.pet.anchorY) || 0));
+      assetMeta = { cellWidth, cellHeight, anchorWidth, anchorHeight, anchorX, anchorY, isWide: anchorWidth < cellWidth || anchorHeight < cellHeight };
       const cols = Math.max(1, Math.trunc(Number(result.pet.columns)) || 8);
       // Crop at native resolution before interpolation. Adjacent atlas frames and
       // invisible RGB pixels must not bleed into a scaled frame's transparent edge.
@@ -166,6 +186,6 @@
   }
   reduced.addEventListener('change', schedule);document.addEventListener('visibilitychange', schedule);
   window.addEventListener('resize', paint);
-  window.addEventListener('pagehide', () => {cancelAnimationFrame(timer);timer = null;});
+  window.addEventListener('pagehide', () => {cancelAnimationFrame(timer);timer = null;window.AieyesPetVfx?.reset();});
   window.AieyesPet = { update, frame, celebrate };
 })();

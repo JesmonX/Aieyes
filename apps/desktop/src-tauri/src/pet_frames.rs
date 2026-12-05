@@ -5,6 +5,14 @@ pub(crate) struct Sprite {
     pub(crate) cell_width: u32,
     pub(crate) cell_height: u32,
     #[allow(dead_code)]
+    pub(crate) anchor_x: u32,
+    #[allow(dead_code)]
+    pub(crate) anchor_y: u32,
+    #[allow(dead_code)]
+    pub(crate) anchor_width: u32,
+    #[allow(dead_code)]
+    pub(crate) anchor_height: u32,
+    #[allow(dead_code)]
     pub(crate) columns: u32,
 }
 impl Sprite {
@@ -14,8 +22,83 @@ impl Sprite {
             frames: Vec::new(),
             cell_width: 0,
             cell_height: 0,
+            anchor_x: 0,
+            anchor_y: 0,
+            anchor_width: 0,
+            anchor_height: 0,
             columns: 8,
         }
+    }
+    #[allow(dead_code)]
+    pub fn is_wide(&self) -> bool {
+        self.cell_width > 0
+            && self.cell_height > 0
+            && (self.anchor_width < self.cell_width || self.anchor_height < self.cell_height)
+    }
+    #[allow(dead_code)]
+    pub fn wide_reach(&self) -> f64 {
+        if !self.is_wide() || self.anchor_width == 0 {
+            return 0.0;
+        }
+        let right = self
+            .cell_width
+            .saturating_sub(self.anchor_x.saturating_add(self.anchor_width));
+        let left = self.anchor_x;
+        f64::from(right.max(left)) * (132.0 / f64::from(self.anchor_width))
+    }
+    /// Source crop rectangle `(x, y, w, h)` of the standard body box inside a frame.
+    #[allow(dead_code)]
+    pub fn body_src_rect(&self, flipped_left: bool) -> (u32, u32, u32, u32) {
+        let w = self.anchor_width.clamp(1, self.cell_width.max(1));
+        let h = self.anchor_height.clamp(1, self.cell_height.max(1));
+        let ax = self.anchor_x.min(self.cell_width.saturating_sub(w));
+        let ay = self.anchor_y.min(self.cell_height.saturating_sub(h));
+        let x = if flipped_left {
+            self.cell_width.saturating_sub(ax.saturating_add(w))
+        } else {
+            ax
+        };
+        (x, ay, w, h)
+    }
+    /// Logical destination rect `(x, y, w, h)` for the full wide frame aligned to the body box
+    /// `(body_x, body_y, 132*scale, 143*scale)` in top-down screen coordinates.
+    #[allow(dead_code)]
+    pub fn wide_logical_rect(
+        &self,
+        body_x: f64,
+        body_y: f64,
+        scale: f64,
+        flipped_left: bool,
+    ) -> (f64, f64, f64, f64) {
+        let aw = f64::from(self.anchor_width.max(1));
+        let ah = f64::from(self.anchor_height.max(1));
+        let sx = 132.0 * scale / aw;
+        let sy = 143.0 * scale / ah;
+        let full_w = f64::from(self.cell_width) * sx;
+        let full_h = f64::from(self.cell_height) * sy;
+        let (src_x, src_y, _, _) = self.body_src_rect(flipped_left);
+        (
+            body_x - f64::from(src_x) * sx,
+            body_y - f64::from(src_y) * sy,
+            full_w,
+            full_h,
+        )
+    }
+    #[allow(dead_code)]
+    pub fn flipped_frame(&self, index: usize) -> Option<Vec<u8>> {
+        let src = self.frames.get(index)?;
+        let w = self.cell_width as usize;
+        let h = self.cell_height as usize;
+        let mut out = vec![0u8; src.len()];
+        for y in 0..h {
+            let row = y * w * 4;
+            for x in 0..w {
+                let s = row + (w - 1 - x) * 4;
+                let d = row + x * 4;
+                out[d..d + 4].copy_from_slice(&src[s..s + 4]);
+            }
+        }
+        Some(out)
     }
     pub fn load(asset: &Value) -> Option<Self> {
         let file = std::fs::File::open(asset["spritePath"].as_str()?).ok()?;
@@ -42,6 +125,26 @@ impl Sprite {
         {
             return None;
         }
+        let anchor_width = asset["anchorWidth"]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|&v| v > 0 && v <= cell_width)
+            .unwrap_or(cell_width);
+        let anchor_height = asset["anchorHeight"]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|&v| v > 0 && v <= cell_height)
+            .unwrap_or(cell_height);
+        let anchor_x = asset["anchorX"]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0)
+            .min(cell_width.saturating_sub(anchor_width));
+        let anchor_y = asset["anchorY"]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0)
+            .min(cell_height.saturating_sub(anchor_height));
         let mut pixels = vec![0; reader.output_buffer_size()?];
         let info = reader.next_frame(&mut pixels).ok()?;
         if info.color_type != png::ColorType::Rgba {
@@ -76,6 +179,10 @@ impl Sprite {
             frames,
             cell_width,
             cell_height,
+            anchor_x,
+            anchor_y,
+            anchor_width,
+            anchor_height,
             columns,
         })
     }
@@ -129,5 +236,44 @@ mod tests {
         .unwrap();
         assert_eq!(sprite.columns, 6);
         assert_eq!(sprite.frames.len(), 54);
+        assert!(!sprite.is_wide());
+        assert_eq!(sprite.wide_reach(), 0.0);
+
+        // Wide direct-generated sprite with explicit 192x208 body anchor inside 528x256 (2/3 reach) cell.
+        let mut wide_file = tempfile::NamedTempFile::new().unwrap();
+        let mut encoder = png::Encoder::new(&mut wide_file, 528, 256);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&vec![0u8; 528 * 256 * 4])
+            .unwrap();
+        let wide = Sprite::load(&serde_json::json!({
+            "spritePath": wide_file.path(),
+            "cellWidth": 528,
+            "cellHeight": 256,
+            "anchorWidth": 192,
+            "anchorHeight": 208,
+            "anchorX": 0,
+            "anchorY": 48,
+            "columns": 1,
+            "rows": 1
+        }))
+        .unwrap();
+        assert!(wide.is_wide());
+        assert!((wide.wide_reach() - 231.0).abs() < 0.01);
+        assert_eq!(wide.body_src_rect(false), (0, 48, 192, 208));
+        assert_eq!(wide.body_src_rect(true), (336, 48, 192, 208));
+        let (rx, ry, rw, rh) = wide.wide_logical_rect(500.0, 200.0, 1.0, false);
+        assert!((rx - 500.0).abs() < 0.01);
+        assert!((ry - 167.0).abs() < 0.01);
+        assert!((rw - 363.0).abs() < 0.01);
+        assert!((rh - 176.0).abs() < 0.01);
+        let (lx, ly, lw, lh) = wide.wide_logical_rect(500.0, 200.0, 1.0, true);
+        assert!((lx - 269.0).abs() < 0.01);
+        assert!((ly - 167.0).abs() < 0.01);
+        assert!((lw - 363.0).abs() < 0.01);
+        assert!((lh - 176.0).abs() < 0.01);
     }
 }

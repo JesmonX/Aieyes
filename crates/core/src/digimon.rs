@@ -34,6 +34,10 @@ pub struct DigimonConfig {
     pub always_show_progress: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_stage: Option<u8>,
+    /// Epoch seconds when Digimon token accumulation started; only events at or
+    /// after this timestamp contribute to evolution progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
 }
 
 impl Default for DigimonConfig {
@@ -43,6 +47,7 @@ impl Default for DigimonConfig {
             line_id: DEFAULT_LINE_ID.into(),
             always_show_progress: true,
             preview_stage: None,
+            started_at: None,
         }
     }
 }
@@ -52,9 +57,15 @@ impl Default for DigimonConfig {
 pub struct DigimonStageSkills {
     pub working: String,
     pub working_en: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_alt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_alt_en: Option<String>,
     pub tool: String,
     pub tool_en: String,
+    #[serde(default)]
     pub thinking: String,
+    #[serde(default)]
     pub thinking_en: String,
 }
 
@@ -76,14 +87,63 @@ pub struct DigimonStageSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct DigimonVfxSpec {
+    /// Effect archetype rendered by the click-through overlay:
+    /// `bubbles`, `fireball`, `flame_stream`, `missile_salvo`, `tether_claw`, `solar_orb`.
+    pub kind: String,
+    /// 0-based frame index within the active row when the effect launches.
+    pub trigger_frame: u8,
+    /// Normalized launch anchor X inside the 132x143 sprite box (facing right).
+    pub origin_x: f64,
+    /// Normalized launch anchor Y inside the 132x143 sprite box.
+    pub origin_y: f64,
+    /// Horizontal extension reach in logical pixels at scale 1.0.
+    pub reach: f64,
+    /// Total lifetime of the spawned VFX sequence in milliseconds.
+    pub duration_ms: u64,
+    /// Visual scale multiplier for the VFX sprites.
+    pub scale: f64,
+    /// Primary accent color hex for sparks, glow, or tether accents.
+    pub accent_hex: String,
+}
+
+/// Development builds allow previewing every evolution stage (including locked ones)
+/// and cycling through all animations for visual debugging. Release builds and
+/// production unit tests strictly enforce unlocked-only stage selection.
+pub const fn dev_preview_enabled() -> bool {
+    cfg!(all(debug_assertions, not(test)))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DigimonLineSummary {
+    pub id: String,
+    pub name: String,
+    pub name_en: String,
+    pub description: String,
+    pub description_en: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct DigimonStatus {
     pub enabled: bool,
     pub line_id: String,
     pub line_name: String,
     pub line_name_en: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available_lines: Vec<DigimonLineSummary>,
     pub always_show_progress: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_stage: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vfx_sprite_path: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dev_mode: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dev_animations: Vec<crate::pets::PetState>,
     pub lifetime_tokens: u64,
     pub natural_stage_index: u8,
     pub active_stage_index: u8,
@@ -124,14 +184,14 @@ struct StageSpec {
     accent_hex: &'static str,
     working: &'static str,
     working_en: &'static str,
+    working_alt: Option<&'static str>,
+    working_alt_en: Option<&'static str>,
     tool: &'static str,
     tool_en: &'static str,
-    thinking: &'static str,
-    thinking_en: &'static str,
 }
 
 /// Escalating easy-to-hard evolution curve culminating at 10B tokens for Mega (究极体):
-///   0 -> 20M (+20M) -> 150M (+130M) -> 800M (+650M) -> 3B (+2.2B) -> 10B (+7.0B)
+///   0 -> 300M (+300M) -> 1.0B (+700M) -> 2.5B (+1.5B) -> 5.5B (+3.0B) -> 10.0B (+4.5B)
 const AGUMON_STAGES: &[StageSpec] = &[
     StageSpec {
         index: 0,
@@ -145,10 +205,10 @@ const AGUMON_STAGES: &[StageSpec] = &[
         accent_hex: "#F5B82E",
         working: "酸性泡泡",
         working_en: "Acid Bubbles",
+        working_alt: None,
+        working_alt_en: None,
         tool: "酸性泡泡连吐",
         tool_en: "Bubble Barrage",
-        thinking: "蓄泡思考",
-        thinking_en: "Bubble Puff",
     },
     StageSpec {
         index: 1,
@@ -158,14 +218,14 @@ const AGUMON_STAGES: &[StageSpec] = &[
         name_en: "Koromon",
         level: "幼年期Ⅱ",
         level_en: "Baby II",
-        threshold: 20_000_000,
+        threshold: 300_000_000,
         accent_hex: "#F472B6",
         working: "泡泡",
         working_en: "Bubble Blow",
+        working_alt: None,
+        working_alt_en: None,
         tool: "滚球撞击",
         tool_en: "Koromon Tackle",
-        thinking: "泡泡思索",
-        thinking_en: "Bubble Focus",
     },
     StageSpec {
         index: 2,
@@ -175,14 +235,14 @@ const AGUMON_STAGES: &[StageSpec] = &[
         name_en: "Agumon",
         level: "成长期",
         level_en: "Rookie",
-        threshold: 150_000_000,
+        threshold: 1_000_000_000,
         accent_hex: "#F59E0B",
         working: "小型火焰",
         working_en: "Baby Flame",
+        working_alt: None,
+        working_alt_en: None,
         tool: "利爪斩击",
         tool_en: "Sharp Claw",
-        thinking: "火息蓄力",
-        thinking_en: "Flame Charge",
     },
     StageSpec {
         index: 3,
@@ -192,14 +252,14 @@ const AGUMON_STAGES: &[StageSpec] = &[
         name_en: "Greymon",
         level: "成熟期",
         level_en: "Champion",
-        threshold: 800_000_000,
+        threshold: 2_500_000_000,
         accent_hex: "#EA580C",
         working: "超级火焰",
         working_en: "Mega Flame",
+        working_alt: None,
+        working_alt_en: None,
         tool: "巨角冲撞",
         tool_en: "Great Antler",
-        thinking: "烈焰蓄能",
-        thinking_en: "Flame Gathering",
     },
     StageSpec {
         index: 4,
@@ -209,14 +269,14 @@ const AGUMON_STAGES: &[StageSpec] = &[
         name_en: "MetalGreymon",
         level: "完全体",
         level_en: "Ultimate",
-        threshold: 3_000_000_000,
+        threshold: 5_500_000_000,
         accent_hex: "#8B5CF6",
         working: "千兆破坏炮",
         working_en: "Giga Destroyer",
+        working_alt: Some("千兆风暴"),
+        working_alt_en: Some("Giga Storm"),
         tool: "三叉戟臂",
         tool_en: "Trident Arm",
-        thinking: "千兆风暴",
-        thinking_en: "Giga Storm",
     },
     StageSpec {
         index: 5,
@@ -230,10 +290,10 @@ const AGUMON_STAGES: &[StageSpec] = &[
         accent_hex: "#EAB308",
         working: "盖亚能量炮",
         working_en: "Gaia Force",
+        working_alt: Some("恐龙克星"),
+        working_alt_en: Some("Dramon Killer"),
         tool: "战斗龙卷风",
         tool_en: "Brave Tornado",
-        thinking: "勇气之盾",
-        thinking_en: "Brave Shield",
     },
 ];
 
@@ -245,31 +305,67 @@ struct StageManifest {
     rows: u32,
     cell_width: u32,
     cell_height: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    anchor_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    anchor_height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    anchor_x: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    anchor_y: Option<u32>,
     #[serde(default)]
     row_frames: Vec<u8>,
     #[serde(default)]
     row_durations_ms: Vec<Vec<u64>>,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VfxManifest {
+    columns: u32,
+    rows: u32,
+    cell_width: u32,
+    cell_height: u32,
+}
+
+fn normalize_line_id(line_id: &str) -> &str {
+    // Migrate temporary A/B comparison id ("agumon-b") cleanly to the canonical release "agumon" line.
+    if line_id == "agumon-b" {
+        DEFAULT_LINE_ID
+    } else {
+        line_id
+    }
+}
+
 fn stages_for_line(line_id: &str) -> Result<&'static [StageSpec]> {
-    match line_id {
+    match normalize_line_id(line_id) {
         "agumon" => Ok(AGUMON_STAGES),
         _ => bail!("不支持的数码兽进化系：{line_id}"),
     }
 }
 
 fn archive_for_line(line_id: &str) -> Result<&'static [u8]> {
-    match line_id {
+    match normalize_line_id(line_id) {
         "agumon" => Ok(BUNDLED_AGUMON),
         _ => bail!("不支持的数码兽进化系：{line_id}"),
     }
 }
 
 fn line_display(line_id: &str) -> (&'static str, &'static str) {
-    match line_id {
+    match normalize_line_id(line_id) {
         "agumon" => ("亚古兽进化系", "Agumon Line"),
         _ => ("亚古兽进化系", "Agumon Line"),
     }
+}
+
+fn available_lines() -> Vec<DigimonLineSummary> {
+    vec![DigimonLineSummary {
+        id: DEFAULT_LINE_ID.into(),
+        name: "亚古兽".into(),
+        name_en: "Agumon".into(),
+        description: "原生宽画幅整帧直出加长动作（无特效拼接）".into(),
+        description_en: "Direct wide-canvas extended animations (no VFX stitching)".into(),
+    }]
 }
 
 pub fn stage_index_for_tokens(tokens: u64) -> u8 {
@@ -287,11 +383,46 @@ pub fn skill_for_phase(status: &DigimonStatus, phase: Option<Phase>) -> Option<S
         return None;
     }
     match phase {
-        Some(Phase::Working) => Some(status.skills.working.clone()),
+        Some(Phase::Working) => {
+            if let Some(alt) = status
+                .skills
+                .working_alt
+                .as_deref()
+                .filter(|s| !s.is_empty())
+            {
+                Some(format!("{} / {alt}", status.skills.working))
+            } else {
+                Some(status.skills.working.clone())
+            }
+        }
         Some(Phase::Tool) => Some(status.skills.tool.clone()),
-        Some(Phase::Thinking) => Some(status.skills.thinking.clone()),
+        Some(Phase::Thinking) => {
+            (!status.skills.thinking.is_empty()).then(|| status.skills.thinking.clone())
+        }
         _ => None,
     }
+}
+
+/// Stages with multiple signature combat skills alternate between Row 1 and Row 2 ("02" slot)
+/// during the Working phase; simpler stages only play Row 1.
+pub fn working_alt_row(status: &DigimonStatus) -> Option<u8> {
+    (status.enabled
+        && status
+            .skills
+            .working_alt
+            .as_deref()
+            .is_some_and(|s| !s.is_empty()))
+    .then_some(2)
+}
+
+/// Extended click-through VFX specification `(primary_row_vfx, alt_row_vfx)` for ranged/sustained
+/// Digimon signature skills. The release Agumon line uses direct wide-canvas sprites without runtime
+/// VFX stitching, so this returns `(None, None)`.
+pub fn vfx_for_phase(
+    _status: &DigimonStatus,
+    _phase: Option<Phase>,
+) -> (Option<DigimonVfxSpec>, Option<DigimonVfxSpec>) {
+    (None, None)
 }
 
 pub fn load_config(store: &Store) -> Result<DigimonConfig> {
@@ -305,6 +436,7 @@ pub fn load_config(store: &Store) -> Result<DigimonConfig> {
         Some(text) => serde_json::from_str::<DigimonConfig>(&text).unwrap_or_default(),
         None => DigimonConfig::default(),
     };
+    config.line_id = normalize_line_id(&config.line_id).to_owned();
     if stages_for_line(&config.line_id).is_err() {
         config.line_id = DEFAULT_LINE_ID.into();
     }
@@ -330,13 +462,46 @@ pub fn save_config(store: &Store, config: &DigimonConfig) -> Result<()> {
     Ok(())
 }
 
-/// Lifetime total consumed tokens across all recorded usage events (cached per usage revision).
-pub fn lifetime_tokens(store: &Store) -> Result<u64> {
+/// Choose the starting cutoff timestamp so already-recorded historical events do
+/// not immediately inflate evolution progress when Digimon tracking starts.
+fn initial_started_at(store: &Store) -> Result<i64> {
+    let now = crate::models::now();
+    let latest_existing: Option<i64> = store.db.query_row(
+        "SELECT MAX(stamp) FROM events WHERE stamp <= ?1",
+        [now],
+        |r| r.get(0),
+    )?;
+    Ok(match latest_existing {
+        Some(stamp) if stamp >= now => now.saturating_add(1),
+        _ => now,
+    })
+}
+
+fn ensure_started_at(store: &Store, config: &mut DigimonConfig) -> Result<()> {
+    if config.enabled && config.started_at.is_none() {
+        config.started_at = Some(initial_started_at(store)?);
+        config.preview_stage = None;
+        if store.db.transaction_state(None::<&str>)? != rusqlite::TransactionState::Write {
+            save_config(store, config)?;
+        }
+    }
+    Ok(())
+}
+
+/// Total consumed tokens recorded since Digimon evolution tracking started
+/// (`events.stamp >= started_at`), cached per `(usage revision, started_at)`.
+/// Returns 0 before Digimon tracking has started.
+pub fn tokens_since(store: &Store, started_at: Option<i64>) -> Result<u64> {
+    let Some(since) = started_at else {
+        return Ok(0);
+    };
     let committed = store.db.transaction_state(None::<&str>)? != rusqlite::TransactionState::Write;
     let rev = crate::runtime::revision(&store.db, "usage")?;
     if committed
-        && let Some((cached_rev, cached_total)) = *store.lifetime_tokens_memory.borrow()
+        && let Some((cached_rev, cached_since, cached_total)) =
+            *store.lifetime_tokens_memory.borrow()
         && cached_rev == rev
+        && cached_since == since
     {
         return Ok(cached_total);
     }
@@ -346,23 +511,31 @@ pub fn lifetime_tokens(store: &Store) -> Result<u64> {
             COALESCE(json_extract(payload,'$.tokens.output'),0) + \
             COALESCE(json_extract(payload,'$.tokens.cacheRead'),0) + \
             COALESCE(json_extract(payload,'$.tokens.cacheWrite'),0)\
-        ),0) FROM events",
-        [],
+        ),0) FROM events WHERE stamp >= ?1",
+        [since],
         |r| r.get(0),
     )?;
     let total = u64::try_from(total.max(0)).unwrap_or(0);
     if committed {
-        *store.lifetime_tokens_memory.borrow_mut() = Some((rev, total));
+        *store.lifetime_tokens_memory.borrow_mut() = Some((rev, since, total));
     }
     Ok(total)
 }
 
 pub fn build_status(config: &DigimonConfig, tokens: u64) -> Result<DigimonStatus> {
+    build_status_with_dev(config, tokens, dev_preview_enabled())
+}
+
+fn build_status_with_dev(
+    config: &DigimonConfig,
+    tokens: u64,
+    dev_mode: bool,
+) -> Result<DigimonStatus> {
     let stages = stages_for_line(&config.line_id)?;
     let natural_index = stage_index_for_tokens(tokens);
     let preview_stage = config
         .preview_stage
-        .filter(|s| *s <= natural_index && usize::from(*s) < stages.len());
+        .filter(|s| (dev_mode || *s <= natural_index) && usize::from(*s) < stages.len());
     let active_index = preview_stage.unwrap_or(natural_index);
     let active = &stages[usize::from(active_index)];
     let next = stages.get(usize::from(natural_index) + 1);
@@ -405,10 +578,12 @@ pub fn build_status(config: &DigimonConfig, tokens: u64) -> Result<DigimonStatus
     let skills = DigimonStageSkills {
         working: active.working.into(),
         working_en: active.working_en.into(),
+        working_alt: active.working_alt.map(str::to_owned),
+        working_alt_en: active.working_alt_en.map(str::to_owned),
         tool: active.tool.into(),
         tool_en: active.tool_en.into(),
-        thinking: active.thinking.into(),
-        thinking_en: active.thinking_en.into(),
+        thinking: String::new(),
+        thinking_en: String::new(),
     };
     let summaries = stages
         .iter()
@@ -426,10 +601,12 @@ pub fn build_status(config: &DigimonConfig, tokens: u64) -> Result<DigimonStatus
             skills: DigimonStageSkills {
                 working: s.working.into(),
                 working_en: s.working_en.into(),
+                working_alt: s.working_alt.map(str::to_owned),
+                working_alt_en: s.working_alt_en.map(str::to_owned),
                 tool: s.tool.into(),
                 tool_en: s.tool_en.into(),
-                thinking: s.thinking.into(),
-                thinking_en: s.thinking_en.into(),
+                thinking: String::new(),
+                thinking_en: String::new(),
             },
         })
         .collect();
@@ -438,8 +615,13 @@ pub fn build_status(config: &DigimonConfig, tokens: u64) -> Result<DigimonStatus
         line_id: config.line_id.clone(),
         line_name: line_name.into(),
         line_name_en: line_name_en.into(),
+        available_lines: available_lines(),
         always_show_progress: config.always_show_progress,
         preview_stage,
+        started_at: config.started_at,
+        vfx_sprite_path: None,
+        dev_mode,
+        dev_animations: Vec::new(),
         lifetime_tokens: tokens,
         natural_stage_index: natural_index,
         active_stage_index: active_index,
@@ -464,10 +646,126 @@ pub fn build_status(config: &DigimonConfig, tokens: u64) -> Result<DigimonStatus
     })
 }
 
+fn build_dev_animations(
+    status: &DigimonStatus,
+    pet: Option<&ImportedPet>,
+) -> Vec<crate::pets::PetState> {
+    let make_slot = |behavior: &str,
+                     label: &str,
+                     row: u8,
+                     default_frames: u8,
+                     skill_name: Option<String>,
+                     vfx: Option<DigimonVfxSpec>| {
+        let row_idx = usize::from(row);
+        let frames = pet
+            .and_then(|p| p.row_frames.get(row_idx).copied())
+            .filter(|&n| n > 0)
+            .unwrap_or(default_frames);
+        let frame_durations_ms = pet
+            .and_then(|p| p.row_durations_ms.get(row_idx))
+            .filter(|d| d.len() == usize::from(frames) && d.iter().all(|&ms| ms > 0))
+            .cloned()
+            .unwrap_or_else(|| {
+                let base = crate::contracts::PET_FRAME_DURATIONS
+                    .get(row_idx)
+                    .copied()
+                    .unwrap_or(&[]);
+                if base.len() == usize::from(frames) {
+                    base.to_vec()
+                } else {
+                    vec![100; usize::from(frames)]
+                }
+            });
+        let columns = pet
+            .map(|p| p.columns)
+            .filter(|&c| c > 0 && c != 8)
+            .and_then(|c| u8::try_from(c).ok());
+        crate::pets::PetState {
+            behavior: behavior.into(),
+            label: label.into(),
+            row,
+            frames,
+            frame_ms: 100,
+            frame_durations_ms,
+            key: format!("dev:{}:{}:{row}", status.line_id, status.stage_id),
+            active_count: 1,
+            phase_counts: std::collections::BTreeMap::new(),
+            columns,
+            alt_row: None,
+            alt_frames: None,
+            alt_frame_durations_ms: Vec::new(),
+            skill_name,
+            vfx,
+            alt_vfx: None,
+        }
+    };
+
+    let (work_vfx, alt_vfx) = vfx_for_phase(status, Some(Phase::Working));
+    let (tool_vfx, _) = vfx_for_phase(status, Some(Phase::Tool));
+    let mut list = Vec::with_capacity(9);
+    list.push(make_slot(
+        "running",
+        &status.skills.working,
+        1,
+        8,
+        Some(status.skills.working.clone()),
+        work_vfx,
+    ));
+    if let Some(alt) = status
+        .skills
+        .working_alt
+        .as_deref()
+        .filter(|s| !s.is_empty())
+    {
+        list.push(make_slot(
+            "running",
+            alt,
+            2,
+            8,
+            Some(alt.to_owned()),
+            alt_vfx,
+        ));
+    }
+    list.push(make_slot(
+        "working",
+        &status.skills.tool,
+        7,
+        6,
+        Some(status.skills.tool.clone()),
+        tool_vfx,
+    ));
+    list.push(make_slot("thinking", "思考中", 8, 6, None, None));
+    list.push(make_slot("attention", "等待输入", 3, 4, None, None));
+    list.push(make_slot("success", "已完成", 4, 5, None, None));
+    list.push(make_slot("blocked", "执行失败", 5, 8, None, None));
+    list.push(make_slot("unknown", "状态待确认", 6, 6, None, None));
+    list.push(make_slot("idle", "空闲", 0, 6, None, None));
+    list
+}
+
+fn status_with_dev(store: &Store, dev_mode: bool) -> Result<DigimonStatus> {
+    let mut config = load_config(store)?;
+    ensure_started_at(store, &mut config)?;
+    let tokens = tokens_since(store, config.started_at)?;
+    let mut st = build_status_with_dev(&config, tokens, dev_mode)?;
+    if st.enabled {
+        if st.line_id == DEFAULT_LINE_ID
+            && let Ok(Some((vfx_path, _))) = ensure_vfx_asset(store, &st.line_id)
+        {
+            st.vfx_sprite_path = Some(vfx_path);
+        }
+        if dev_mode {
+            let pet = ensure_stage_pet(store, &st.line_id, st.active_stage_index)
+                .ok()
+                .map(|(p, _)| p);
+            st.dev_animations = build_dev_animations(&st, pet.as_ref());
+        }
+    }
+    Ok(st)
+}
+
 pub fn status(store: &Store) -> Result<DigimonStatus> {
-    let config = load_config(store)?;
-    let tokens = lifetime_tokens(store)?;
-    build_status(&config, tokens)
+    status_with_dev(store, dev_preview_enabled())
 }
 
 fn read_stage_from_archive(line_id: &str, stage: &StageSpec) -> Result<(StageManifest, Vec<u8>)> {
@@ -498,7 +796,11 @@ fn read_stage_from_archive(line_id: &str, stage: &StageSpec) -> Result<(StageMan
     Ok((manifest, sheet_bytes))
 }
 
-fn decode_to_rgba_png(manifest: &StageManifest, raw: &[u8]) -> Result<Vec<u8>> {
+fn decode_grid_to_rgba_png(
+    expected_width: u32,
+    expected_height: u32,
+    raw: &[u8],
+) -> Result<Vec<u8>> {
     let format = image::guess_format(raw).context("数码兽图集不是有效图片")?;
     ensure!(
         matches!(format, ImageFormat::Png | ImageFormat::WebP),
@@ -506,8 +808,7 @@ fn decode_to_rgba_png(manifest: &StageManifest, raw: &[u8]) -> Result<Vec<u8>> {
     );
     let (width, height) = ImageReader::with_format(Cursor::new(raw), format).into_dimensions()?;
     ensure!(
-        width == manifest.cell_width * manifest.columns
-            && height == manifest.cell_height * manifest.rows,
+        width == expected_width && height == expected_height,
         "数码兽图集尺寸与配置不匹配"
     );
     let rgba = ImageReader::with_format(Cursor::new(raw), format)
@@ -528,6 +829,106 @@ fn decode_to_rgba_png(manifest: &StageManifest, raw: &[u8]) -> Result<Vec<u8>> {
         image::ExtendedColorType::Rgba8,
     )?;
     Ok(png)
+}
+
+fn decode_to_rgba_png(manifest: &StageManifest, raw: &[u8]) -> Result<Vec<u8>> {
+    decode_grid_to_rgba_png(
+        manifest.cell_width * manifest.columns,
+        manifest.cell_height * manifest.rows,
+        raw,
+    )
+}
+
+fn read_vfx_from_archive(line_id: &str) -> Result<Option<(VfxManifest, Vec<u8>)>> {
+    let bytes = archive_for_line(line_id)?;
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).context("无法读取数码兽素材包")?;
+    let mut manifest_bytes = Vec::new();
+    match zip.by_name("vfx/vfx.json") {
+        Ok(mut entry) => {
+            entry.read_to_end(&mut manifest_bytes)?;
+        }
+        Err(_) => return Ok(None),
+    }
+    let manifest: VfxManifest =
+        serde_json::from_slice(&manifest_bytes).context("数码兽阶段配置无效")?;
+    ensure!(
+        manifest.columns >= 1 && manifest.columns <= 8 && manifest.rows >= 1 && manifest.rows <= 8,
+        "数码兽图集行列配置无效"
+    );
+    ensure!(
+        manifest.cell_width > 0 && manifest.cell_height > 0,
+        "数码兽图集单格尺寸无效"
+    );
+    let Some(sheet_name) = ["vfx/spritesheet.webp", "vfx/spritesheet.png"]
+        .into_iter()
+        .find(|name| zip.by_name(name).is_ok())
+    else {
+        return Ok(None);
+    };
+    let mut sheet_bytes = Vec::new();
+    zip.by_name(sheet_name)?.read_to_end(&mut sheet_bytes)?;
+    Ok(Some((manifest, sheet_bytes)))
+}
+
+/// Extract & cache the bundled 4x4 cel-shaded VFX spritesheet as RGBA PNG for native & Web overlays.
+pub fn ensure_vfx_asset(store: &Store, line_id: &str) -> Result<Option<(String, Option<Vec<u8>>)>> {
+    let Some((manifest, raw)) = read_vfx_from_archive(line_id)? else {
+        return Ok(None);
+    };
+    let raw_hash = format!("{:x}", Sha256::digest(&raw));
+    let cache_dir = store
+        .root
+        .join("pets")
+        .join("digimon")
+        .join(line_id)
+        .join(format!("vfx-{}", &raw_hash[..16]));
+    let sprite_path = cache_dir.join("spritesheet.png");
+    let meta_path = cache_dir.join("vfx.json");
+    if sprite_path.is_file() && meta_path.is_file() {
+        return Ok(Some((sprite_path.to_string_lossy().into_owned(), None)));
+    }
+    let png = decode_grid_to_rgba_png(
+        manifest.cell_width * manifest.columns,
+        manifest.cell_height * manifest.rows,
+        &raw,
+    )?;
+    let parent = cache_dir.parent().context("数码兽缓存路径无效")?;
+    fs::create_dir_all(parent)?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let staging = parent.join(format!(".digimon-vfx-{stamp}"));
+    fs::create_dir_all(&staging)?;
+    let result = (|| -> Result<()> {
+        let mut f = fs::File::create(staging.join("spritesheet.png"))?;
+        f.write_all(&png)?;
+        f.sync_all()?;
+        drop(f);
+        let mut mf = fs::File::create(staging.join("vfx.json"))?;
+        mf.write_all(&serde_json::to_vec(&manifest)?)?;
+        mf.sync_all()?;
+        drop(mf);
+        if cache_dir.exists() {
+            let _ = fs::remove_dir_all(&cache_dir);
+        }
+        match fs::rename(&staging, &cache_dir) {
+            Ok(()) => Ok(()),
+            Err(_) if sprite_path.is_file() && meta_path.is_file() => {
+                let _ = fs::remove_dir_all(&staging);
+                Ok(())
+            }
+            Err(err) => Err(err.into()),
+        }
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    result?;
+    Ok(Some((
+        sprite_path.to_string_lossy().into_owned(),
+        Some(png),
+    )))
 }
 
 /// Extract & cache the stage's RGBA PNG on disk so native & Web renderers load it cleanly.
@@ -587,10 +988,16 @@ pub fn ensure_stage_pet(
         imported_at: String::new(),
         id: format!("digimon-{line_id}-{}", stage.stage_id),
         display_name: format!("{} · {}", stage.name, stage.level),
-        description: format!(
-            "实验性数码兽桌宠（{}）：进行中 {} / 执行工具 {} / 思考中 {}",
-            stage.name_en, stage.working, stage.tool, stage.thinking
-        ),
+        description: match stage.working_alt {
+            Some(alt) => format!(
+                "实验性数码兽桌宠（{}）：进行中 {} / {} · 执行工具 {}",
+                stage.name_en, stage.working, alt, stage.tool
+            ),
+            None => format!(
+                "实验性数码兽桌宠（{}）：进行中 {} · 执行工具 {}",
+                stage.name_en, stage.working, stage.tool
+            ),
+        },
         content_hash: expected_content,
         sprite_hash,
         sprite_path: sprite_path.to_string_lossy().into_owned(),
@@ -599,6 +1006,10 @@ pub fn ensure_stage_pet(
         rows: manifest.rows,
         cell_width: manifest.cell_width,
         cell_height: manifest.cell_height,
+        anchor_width: manifest.anchor_width,
+        anchor_height: manifest.anchor_height,
+        anchor_x: manifest.anchor_x,
+        anchor_y: manifest.anchor_y,
         row_frames: manifest.row_frames,
         row_durations_ms: manifest.row_durations_ms,
         source: Some("Aieyes Experimental Digimon".into()),
@@ -659,12 +1070,20 @@ pub fn current_selection(store: &Store, include_image: bool) -> Result<Option<Va
             None => fs::read(&pet.sprite_path).context("数码兽缓存读取失败")?,
         };
         result["imageDataUrl"] = json!(format!("data:image/png;base64,{}", STANDARD.encode(png)));
+        if let Some(vfx_path) = st.vfx_sprite_path.as_deref()
+            && let Ok(vfx_png) = fs::read(vfx_path)
+        {
+            result["vfxImageDataUrl"] = json!(format!(
+                "data:image/png;base64,{}",
+                STANDARD.encode(vfx_png)
+            ));
+        }
     }
     Ok(Some(result))
 }
 
 pub fn stage_asset(store: &Store, line_id: Option<&str>, stage_id: &str) -> Result<Value> {
-    let line = line_id.unwrap_or(DEFAULT_LINE_ID);
+    let line = normalize_line_id(line_id.unwrap_or(DEFAULT_LINE_ID));
     let stages = stages_for_line(line)?;
     let stage = stages
         .iter()
@@ -683,13 +1102,22 @@ pub fn stage_asset(store: &Store, line_id: Option<&str>, stage_id: &str) -> Resu
 }
 
 pub fn configure(store: &Store, params: &Value) -> Result<Value> {
+    configure_with_dev(store, params, dev_preview_enabled())
+}
+
+fn configure_with_dev(store: &Store, params: &Value, dev_mode: bool) -> Result<Value> {
     let mut config = load_config(store)?;
     if let Some(enabled) = params.get("enabled").and_then(Value::as_bool) {
         config.enabled = enabled;
     }
+    if config.enabled && config.started_at.is_none() {
+        config.started_at = Some(initial_started_at(store)?);
+        config.preview_stage = None;
+    }
     if let Some(line_id) = params.get("lineId").and_then(Value::as_str) {
-        stages_for_line(line_id)?;
-        config.line_id = line_id.to_owned();
+        let normalized = normalize_line_id(line_id);
+        stages_for_line(normalized)?;
+        config.line_id = normalized.to_owned();
     }
     if let Some(always) = params.get("alwaysShowProgress").and_then(Value::as_bool) {
         config.always_show_progress = always;
@@ -700,16 +1128,27 @@ pub fn configure(store: &Store, params: &Value) -> Result<Value> {
         } else if let Some(idx) = preview.as_u64() {
             let idx = u8::try_from(idx).context("无效的进化阶段索引")?;
             ensure!(usize::from(idx) < STAGE_COUNT, "无效的进化阶段索引");
-            let max_unlocked = stage_index_for_tokens(lifetime_tokens(store)?);
-            ensure!(idx <= max_unlocked, "该进化阶段尚未解锁");
+            let max_unlocked = stage_index_for_tokens(tokens_since(store, config.started_at)?);
+            if !dev_mode {
+                ensure!(idx <= max_unlocked, "该进化阶段尚未解锁");
+            }
             config.preview_stage = if idx == max_unlocked { None } else { Some(idx) };
         } else {
             bail!("previewStage 必须是阶段编号或 null");
         }
     }
     save_config(store, &config)?;
-    let st = status(store)?;
-    let selection = crate::pet_import::current(store, false)?;
+    let st = status_with_dev(store, dev_mode)?;
+    let selection = if st.enabled {
+        let (pet, _) = ensure_stage_pet(store, &st.line_id, st.active_stage_index)?;
+        json!({
+            "pet": pet,
+            "error": null,
+            "digimon": st,
+        })
+    } else {
+        crate::pet_import::current(store, false)?
+    };
     Ok(json!({
         "digimon": st,
         "selection": selection,
@@ -725,14 +1164,14 @@ mod tests {
     #[test]
     fn evolution_curve_scales_from_easy_to_hard_up_to_10b_mega() {
         assert_eq!(stage_index_for_tokens(0), 0);
-        assert_eq!(stage_index_for_tokens(19_999_999), 0);
-        assert_eq!(stage_index_for_tokens(20_000_000), 1);
-        assert_eq!(stage_index_for_tokens(149_999_999), 1);
-        assert_eq!(stage_index_for_tokens(150_000_000), 2);
-        assert_eq!(stage_index_for_tokens(799_999_999), 2);
-        assert_eq!(stage_index_for_tokens(800_000_000), 3);
-        assert_eq!(stage_index_for_tokens(2_999_999_999), 3);
-        assert_eq!(stage_index_for_tokens(3_000_000_000), 4);
+        assert_eq!(stage_index_for_tokens(299_999_999), 0);
+        assert_eq!(stage_index_for_tokens(300_000_000), 1);
+        assert_eq!(stage_index_for_tokens(999_999_999), 1);
+        assert_eq!(stage_index_for_tokens(1_000_000_000), 2);
+        assert_eq!(stage_index_for_tokens(2_499_999_999), 2);
+        assert_eq!(stage_index_for_tokens(2_500_000_000), 3);
+        assert_eq!(stage_index_for_tokens(5_499_999_999), 3);
+        assert_eq!(stage_index_for_tokens(5_500_000_000), 4);
         assert_eq!(stage_index_for_tokens(9_999_999_999), 4);
         assert_eq!(stage_index_for_tokens(10_000_000_000), 5);
         assert_eq!(stage_index_for_tokens(25_000_000_000), 5);
@@ -745,11 +1184,11 @@ mod tests {
         assert_eq!(
             deltas,
             vec![
-                20_000_000,
-                130_000_000,
-                650_000_000,
-                2_200_000_000,
-                7_000_000_000
+                300_000_000,
+                700_000_000,
+                1_500_000_000,
+                3_000_000_000,
+                4_500_000_000
             ]
         );
         assert!(deltas.windows(2).all(|w| w[1] > w[0]));
@@ -758,11 +1197,11 @@ mod tests {
             enabled: true,
             ..Default::default()
         };
-        let mid_greymon = build_status(&cfg, 1_900_000_000).unwrap();
+        let mid_greymon = build_status(&cfg, 4_000_000_000).unwrap();
         assert_eq!(mid_greymon.stage_id, "greymon");
         assert!((mid_greymon.progress - 0.5).abs() < 1e-6);
         assert_eq!(mid_greymon.next_stage_name.as_deref(), Some("机械暴龙兽"));
-        assert_eq!(mid_greymon.tokens_to_next, 1_100_000_000);
+        assert_eq!(mid_greymon.tokens_to_next, 1_500_000_000);
 
         let mega = build_status(&cfg, 12_500_000_000).unwrap();
         assert_eq!(mega.stage_id, "wargreymon");
@@ -777,23 +1216,35 @@ mod tests {
         let store = Store::open(dir.path()).unwrap();
         assert!(!status(&store).unwrap().enabled);
 
-        // Insert 200M tokens -> naturally unlocks Stage 2 (Agumon).
         let source = Source {
             id: "src".into(),
             provider: "custom".into(),
             account_id: "acct".into(),
             ..Default::default()
         };
-        let row = json!({
-            "id": "ev-1",
-            "sessionId": "s1",
-            "timestamp": crate::models::now(),
-            "model": "gpt-5",
-            "tokens": { "input": 100_000_000, "output": 50_000_000, "cacheRead": 50_000_000, "cacheWrite": 0 }
-        });
-        let event = usage::parse(&source, &mut ParseState::default(), &row).unwrap();
-        store.put_event(&event, &[], &Settings::default()).unwrap();
-        assert_eq!(lifetime_tokens(&store).unwrap(), 200_000_000);
+        let insert = |id: &str, timestamp: i64, input: u64, output: u64, cache_read: u64| {
+            let row = json!({
+                "id": id,
+                "sessionId": "s1",
+                "timestamp": timestamp,
+                "model": "gpt-5",
+                "tokens": { "input": input, "output": output, "cacheRead": cache_read, "cacheWrite": 0 }
+            });
+            let event = usage::parse(&source, &mut ParseState::default(), &row).unwrap();
+            store.put_event(&event, &[], &Settings::default()).unwrap();
+        };
+
+        // Pre-existing historical usage (500M tokens) MUST NOT count toward Digimon evolution.
+        let now = crate::models::now();
+        insert(
+            "ev-old-1",
+            now - 3600,
+            300_000_000,
+            100_000_000,
+            100_000_000,
+        );
+        insert("ev-old-now", now, 50_000_000, 0, 0);
+        assert_eq!(status(&store).unwrap().lifetime_tokens, 0);
 
         let before_rev = crate::runtime::revision(&store.db, "pets").unwrap();
         let configured = configure(
@@ -803,11 +1254,13 @@ mod tests {
         .unwrap();
         let after_rev = crate::runtime::revision(&store.db, "pets").unwrap();
         assert!(after_rev > before_rev);
-        assert_eq!(configured["digimon"]["stageId"], "agumon");
-        assert_eq!(configured["digimon"]["naturalStageIndex"], 2);
+        let started_at = configured["digimon"]["startedAt"].as_i64().unwrap();
+        assert_eq!(configured["digimon"]["lifetimeTokens"], 0);
+        assert_eq!(configured["digimon"]["stageId"], "botamon");
+        assert_eq!(configured["digimon"]["naturalStageIndex"], 0);
         assert_eq!(
             configured["selection"]["pet"]["id"],
-            "digimon-agumon-agumon"
+            "digimon-agumon-botamon"
         );
         assert!(
             Path::new(
@@ -817,6 +1270,41 @@ mod tests {
             )
             .exists()
         );
+        assert!(configured["digimon"]["vfxSpritePath"].is_null());
+        let pet = &configured["selection"]["pet"];
+        assert_eq!(pet["cellWidth"], 528);
+        assert_eq!(pet["cellHeight"], 256);
+        assert_eq!(pet["anchorWidth"], 192);
+        assert_eq!(pet["anchorHeight"], 208);
+        assert_eq!(pet["anchorX"], 0);
+        assert_eq!(pet["anchorY"], 48);
+        let current_with_img = current_selection(&store, true).unwrap().unwrap();
+        assert!(
+            current_with_img["imageDataUrl"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/png;base64,")
+        );
+        assert!(current_with_img.get("vfxImageDataUrl").is_none());
+        // Locked stages cannot be selected right after enabling.
+        assert!(configure(&store, &json!({"previewStage": 1})).is_err());
+
+        // Backfilling older logs after enabling must also be ignored.
+        insert("ev-backfill", started_at - 10, 400_000_000, 0, 0);
+        assert_eq!(status(&store).unwrap().lifetime_tokens, 0);
+
+        // New tokens consumed from started_at onward evolve Digimon naturally to Agumon (Stage 2).
+        insert(
+            "ev-new-1",
+            started_at,
+            600_000_000,
+            300_000_000,
+            300_000_000,
+        );
+        let evolved = status(&store).unwrap();
+        assert_eq!(evolved.lifetime_tokens, 1_200_000_000);
+        assert_eq!(evolved.stage_id, "agumon");
+        assert_eq!(evolved.natural_stage_index, 2);
 
         // Locked stage selection is rejected; switching among unlocked stages works without
         // mutating natural evolution progress.
@@ -832,10 +1320,55 @@ mod tests {
         assert_eq!(natural["digimon"]["stageId"], "agumon");
         assert_eq!(natural["digimon"]["previewStage"], Value::Null);
 
-        // Turning off restores regular pet selection cleanly.
+        // Turning off restores regular pet selection while preserving started_at & progress on re-enable.
         let disabled = configure(&store, &json!({"enabled": false, "previewStage": null})).unwrap();
         assert_eq!(disabled["digimon"]["enabled"], false);
         assert_eq!(disabled["selection"]["pet"]["id"], "yuexinmiao1");
+        let reenabled = configure(&store, &json!({"enabled": true})).unwrap();
+        assert_eq!(reenabled["digimon"]["startedAt"], started_at);
+        assert_eq!(reenabled["digimon"]["lifetimeTokens"], 1_200_000_000);
+        assert_eq!(reenabled["digimon"]["stageId"], "agumon");
+    }
+
+    #[test]
+    fn legacy_enabled_config_without_started_at_begins_counting_from_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let source = Source {
+            id: "src".into(),
+            provider: "custom".into(),
+            account_id: "acct".into(),
+            ..Default::default()
+        };
+        let row = json!({
+            "id": "ev-legacy",
+            "sessionId": "s1",
+            "timestamp": crate::models::now() - 120,
+            "model": "gpt-5",
+            "tokens": { "input": 500_000_000, "output": 0, "cacheRead": 0, "cacheWrite": 0 }
+        });
+        let event = usage::parse(&source, &mut ParseState::default(), &row).unwrap();
+        store.put_event(&event, &[], &Settings::default()).unwrap();
+
+        // Simulate v0.2.23 saved config without startedAt and with an old stage override.
+        let tx = store.write_transaction().unwrap();
+        tx.execute(
+            "INSERT INTO kv(key,value) VALUES(?1,?2)",
+            [
+                CONFIG_KEY,
+                r#"{"enabled":true,"lineId":"agumon","alwaysShowProgress":true,"previewStage":2}"#,
+            ],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+
+        let migrated = status(&store).unwrap();
+        assert!(migrated.enabled);
+        assert!(migrated.started_at.is_some());
+        assert_eq!(migrated.lifetime_tokens, 0);
+        assert_eq!(migrated.stage_id, "botamon");
+        assert_eq!(migrated.preview_stage, None);
+        assert_eq!(load_config(&store).unwrap().started_at, migrated.started_at);
     }
 
     #[test]
@@ -860,6 +1393,12 @@ mod tests {
             assert_eq!(manifest.stage_id, stage.stage_id);
             assert_eq!(manifest.rows, 9);
             assert!(manifest.columns >= 6 && manifest.cell_width > 0 && manifest.cell_height > 0);
+            assert_eq!((manifest.cell_width, manifest.cell_height), (528, 256));
+            assert_eq!(manifest.anchor_width, Some(192));
+            assert_eq!(manifest.anchor_height, Some(208));
+            assert_eq!(manifest.anchor_x, Some(0));
+            assert_eq!(manifest.anchor_y, Some(48));
+
             let format = image::guess_format(&raw).unwrap();
             let (width, height) = ImageReader::with_format(Cursor::new(&raw), format)
                 .into_dimensions()
@@ -895,6 +1434,10 @@ mod tests {
                     rows: manifest.rows,
                     cell_width: manifest.cell_width,
                     cell_height: manifest.cell_height,
+                    anchor_width: manifest.anchor_width,
+                    anchor_height: manifest.anchor_height,
+                    anchor_x: manifest.anchor_x,
+                    anchor_y: manifest.anchor_y,
                     row_frames: manifest.row_frames.clone(),
                     row_durations_ms: manifest.row_durations_ms.clone(),
                     source: Some("Aieyes Experimental Digimon".into()),
@@ -913,11 +1456,25 @@ mod tests {
             let working =
                 crate::pets::project_for_pet(&make_snapshot(Phase::Working), Some(&pet), Some(&st));
             assert_eq!(working.row, 1);
-            assert_eq!(working.skill_name.as_deref(), Some(stage.working));
+            match stage.working_alt {
+                Some(alt) => {
+                    assert_eq!(
+                        working.skill_name.as_deref(),
+                        Some(format!("{} / {alt}", stage.working).as_str())
+                    );
+                    assert_eq!(working.alt_row, Some(2));
+                    assert!(working.alt_frames.unwrap_or(0) > 0);
+                }
+                None => {
+                    assert_eq!(working.skill_name.as_deref(), Some(stage.working));
+                    assert_eq!(working.alt_row, None);
+                }
+            }
 
             let tool =
                 crate::pets::project_for_pet(&make_snapshot(Phase::Tool), Some(&pet), Some(&st));
             assert_eq!(tool.row, 7);
+            assert_eq!(tool.alt_row, None);
             assert_eq!(tool.skill_name.as_deref(), Some(stage.tool));
 
             let thinking = crate::pets::project_for_pet(
@@ -926,11 +1483,102 @@ mod tests {
                 Some(&st),
             );
             assert_eq!(thinking.row, 8);
-            assert_eq!(thinking.skill_name.as_deref(), Some(stage.thinking));
+            assert_eq!(thinking.alt_row, None);
+            assert!(thinking.skill_name.is_none());
 
             let idle = crate::pets::project_for_pet(&Snapshot::default(), Some(&pet), Some(&st));
             assert_eq!(idle.row, 0);
             assert!(idle.skill_name.is_none());
+            assert!(idle.vfx.is_none());
+            assert!(idle.alt_vfx.is_none());
+            assert!(thinking.vfx.is_none());
+            assert!(thinking.alt_vfx.is_none());
+            assert!(working.vfx.is_none());
+            assert!(working.alt_vfx.is_none());
+            assert!(tool.vfx.is_none());
+            assert!(tool.alt_vfx.is_none());
         }
+
+        // Disabled Digimon never attaches extended VFX.
+        let disabled = build_status(&DigimonConfig::default(), 10_000_000_000).unwrap();
+        let projected =
+            crate::pets::project_for_pet(&make_snapshot(Phase::Working), None, Some(&disabled));
+        assert!(projected.vfx.is_none());
+        assert!(projected.alt_vfx.is_none());
+    }
+
+    #[test]
+    fn dev_mode_allows_previewing_all_stages_and_builds_complete_animation_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        configure_with_dev(&store, &json!({"enabled": true}), true).unwrap();
+
+        // At 0 tokens in dev mode, selecting locked Ultimate & Mega stages succeeds without mutating tokens.
+        let mg = configure_with_dev(&store, &json!({"previewStage": 4}), true).unwrap();
+        assert_eq!(mg["digimon"]["devMode"], true);
+        assert_eq!(mg["digimon"]["naturalStageIndex"], 0);
+        assert_eq!(mg["digimon"]["activeStageIndex"], 4);
+        assert_eq!(mg["digimon"]["stageId"], "metalgreymon");
+        assert_eq!(mg["selection"]["pet"]["id"], "digimon-agumon-metalgreymon");
+        assert_eq!(mg["selection"]["pet"]["cellWidth"], 528);
+        assert_eq!(mg["selection"]["pet"]["cellHeight"], 256);
+        let mg_anims = mg["digimon"]["devAnimations"].as_array().unwrap();
+        assert_eq!(mg_anims.len(), 9);
+        assert_eq!(mg_anims[0]["row"], 1);
+        assert_eq!(mg_anims[1]["row"], 2);
+        assert_eq!(mg_anims[2]["row"], 7);
+        assert!(mg_anims.iter().all(|a| a.get("vfx").is_none()));
+
+        let agu = configure_with_dev(&store, &json!({"previewStage": 2}), true).unwrap();
+        assert_eq!(agu["digimon"]["stageId"], "agumon");
+        assert_eq!(agu["digimon"]["devAnimations"].as_array().unwrap().len(), 8);
+
+        // Production mode still blocks locked stages and omits devAnimations.
+        assert!(configure_with_dev(&store, &json!({"previewStage": 5}), false).is_err());
+        let prod = status_with_dev(&store, false).unwrap();
+        assert!(!prod.dev_mode);
+        assert!(prod.dev_animations.is_empty());
+    }
+
+    #[test]
+    fn legacy_agumon_b_config_migrates_seamlessly_to_canonical_wide_agumon() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let started_at = crate::models::now() - 600;
+        let tx = store.write_transaction().unwrap();
+        tx.execute(
+            "INSERT INTO kv(key,value) VALUES(?1,?2)",
+            [
+                CONFIG_KEY,
+                &format!(
+                    r#"{{"enabled":true,"lineId":"agumon-b","alwaysShowProgress":true,"startedAt":{started_at}}}"#
+                ),
+            ],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+
+        let st = status_with_dev(&store, false).unwrap();
+        assert_eq!(st.line_id, DEFAULT_LINE_ID);
+        assert_eq!(st.line_name, "亚古兽进化系");
+        assert_eq!(st.available_lines.len(), 1);
+        assert_eq!(st.available_lines[0].id, DEFAULT_LINE_ID);
+        assert_eq!(st.started_at, Some(started_at));
+        assert!(st.vfx_sprite_path.is_none());
+
+        // Legacy configure request targeting agumon-b also normalizes to canonical agumon.
+        let updated = configure_with_dev(
+            &store,
+            &json!({"lineId": "agumon-b", "previewStage": 4}),
+            true,
+        )
+        .unwrap();
+        assert_eq!(updated["digimon"]["lineId"], DEFAULT_LINE_ID);
+        assert_eq!(
+            updated["selection"]["pet"]["id"],
+            "digimon-agumon-metalgreymon"
+        );
+        assert_eq!(updated["selection"]["pet"]["cellWidth"], 528);
+        assert_eq!(updated["selection"]["pet"]["cellHeight"], 256);
     }
 }
