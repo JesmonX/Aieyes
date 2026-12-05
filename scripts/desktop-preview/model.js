@@ -193,6 +193,42 @@
         case 'autoEstimates.configure': {const source = s.sources.find(v => v.id === p.sourceId);if (!source) throw new Error('目录不存在');source.autoValuation = { enabled: p.enabled };return { settings: s };}
         case 'pets.list': return { pets: [], selectedLibraryId: null, warnings: [] };
         case 'pets.current': return { pet: null, error: '预览模式：原生桌宠需在目标系统验收。' };
+        case 'pets.digimon.status': return d.digimon ||= {
+          enabled: false,
+          lineId: 'agumon',
+          lineName: '亚古兽进化系',
+          lineNameEn: 'Agumon Line',
+          alwaysShowProgress: true,
+          previewStage: null,
+          lifetimeTokens: 0,
+          naturalStageIndex: 0,
+          activeStageIndex: 0,
+          stageId: 'botamon',
+          stageName: '黑球兽',
+          stageNameEn: 'Botamon',
+          stageLevel: '幼年期Ⅰ',
+          stageLevelEn: 'Baby I',
+          accentHex: '#6366F1',
+          currentThreshold: 0,
+          nextThreshold: 20_000_000,
+          nextStageName: '滚球兽',
+          nextStageNameEn: 'Koromon',
+          nextStageLevel: '幼年期Ⅱ',
+          nextStageLevelEn: 'Baby II',
+          tokensInStage: 0,
+          tokensToNext: 20_000_000,
+          progress: 0,
+          isMaxStage: false,
+          skills: { working: '酸性泡泡', workingEn: 'Acid Bubbles', tool: '酸性泡泡连吐', toolEn: 'Bubble Barrage', thinking: '蓄泡思考', thinkingEn: 'Bubble Puff' },
+          stages: [{ index: 0, stageId: 'botamon', name: '黑球兽', nameEn: 'Botamon', level: '幼年期Ⅰ', levelEn: 'Baby I', threshold: 0, accentHex: '#6366F1', unlocked: true, active: true, skills: { working: '酸性泡泡', workingEn: 'Acid Bubbles', tool: '酸性泡泡连吐', toolEn: 'Bubble Barrage', thinking: '蓄泡思考', thinkingEn: 'Bubble Puff' } }],
+        };
+        case 'pets.digimon.configure': {
+          const cur = this.engine('pets.digimon.status');
+          if (typeof p.enabled === 'boolean') cur.enabled = p.enabled;
+          if (typeof p.alwaysShowProgress === 'boolean') cur.alwaysShowProgress = p.alwaysShowProgress;
+          if ('previewStage' in p) cur.previewStage = p.previewStage ?? null;
+          return { digimon: cur, selection: this.engine('pets.current') };
+        }
         case 'operations.status': return { busy: false, operations: [] };
         case 'quotaResetNotifications.take': return [];
         case 'hostAlerts.take': return [];
