@@ -147,7 +147,10 @@ function Verify-QuietDesktop {
     Assert-That ($before.Left -eq $after.Left -and $before.Top -eq $after.Top -and $before.Right -eq $after.Right -and $before.Bottom -eq $after.Bottom) 'returning pet preserves geometry'
 }
 function Pet-Click([bool]$Right=$false) {
-    $r=Bounds $script:pet;Click-At ($r.Left+($r.Right-$r.Left)/2) ($r.Bottom-11*[PanelProbe]::GetDpiForWindow($script:pet)/96) $Right
+    $r=Bounds $script:pet
+    $dpi=[PanelProbe]::GetDpiForWindow($script:pet)
+    $x=if($script:petBodyCenterX){$script:petBodyCenterX}else{[int][Math]::Round($r.Left+($r.Right-$r.Left)/2)}
+    Click-At $x ([int][Math]::Round($r.Bottom-11*$dpi/96)) $Right
 }
 function Open-PetMenu {
     Pet-Click $true
@@ -258,6 +261,9 @@ try {
     $result.dpi=[PanelProbe]::GetDpiForWindow($script:pet)
     $expectedHeight=168*$result.dpi/96
     Wait-For { $r=Bounds $script:pet; [Math]::Abs(($r.Bottom-$r.Top)-$expectedHeight) -le 2 } 'DPI-scaled pet dimensions'
+    $petStartRect=Bounds $script:pet
+    # Capture the pet body's screen-space center before hover expands the Digimon HUD leftward.
+    $script:petBodyCenterX=[int][Math]::Round($petStartRect.Left+72*$result.dpi/96)
     Screenshot 'pet-startup'
     # The hidden main window is revealed once its page lays out, or by the native fallback 3 s after setup.
     # Either may land after the pet appears; close it first so it cannot take the background fixture's focus.

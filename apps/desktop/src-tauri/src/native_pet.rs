@@ -812,9 +812,6 @@ unsafe fn pet_canvas_size(hwnd: HWND) -> (f64, f64, (f64, f64)) {
         (orbit_x + extra_left, orbit_top),
     )
 }
-unsafe fn pet_height(hwnd: HWND) -> f64 {
-    pet_canvas_size(hwnd).1
-}
 unsafe fn pet_scale(hwnd: HWND) -> f64 {
     let pointer = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Surface;
     if pointer.is_null() {
@@ -903,20 +900,34 @@ unsafe fn raise_pet(hwnd: HWND, surface: &Surface, show: bool) {
 }
 unsafe fn reshape(hwnd: HWND) {
     let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (style | WS_EX_LAYERED.0) as isize);
+    if style & WS_EX_LAYERED.0 == 0 {
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (style | WS_EX_LAYERED.0) as isize);
+        SetWindowRgn(hwnd, None, true);
+    }
     let scale = GetDpiForWindow(hwnd).max(96) as f64 / 96.0 * pet_scale(hwnd);
     let (logical_w, logical_h, next_pad) = pet_canvas_size(hwnd);
+    let target_w = (logical_w * scale).round() as i32;
+    let target_h = (logical_h * scale).round() as i32;
     let pointer = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Surface;
+    let mut rect = RECT::default();
+    let has_rect = GetWindowRect(hwnd, &mut rect).is_ok();
     let mut move_origin = None;
     if !pointer.is_null() {
         let surface = &*pointer;
         let old_pad = surface.applied_pad.replace(next_pad);
-        if old_pad != next_pad {
-            let mut rect = RECT::default();
-            if GetWindowRect(hwnd, &mut rect).is_ok() {
-                let dx = ((next_pad.0 - old_pad.0) * scale).round() as i32;
-                let dy = ((next_pad.1 - old_pad.1) * scale).round() as i32;
-                move_origin = Some((rect.left - dx, rect.top - dy));
+        if old_pad != next_pad && has_rect {
+            let dx = ((next_pad.0 - old_pad.0) * scale).round() as i32;
+            let dy = ((next_pad.1 - old_pad.1) * scale).round() as i32;
+            move_origin = Some((rect.left - dx, rect.top - dy));
+        }
+        if has_rect && target_w > 0 && target_h > 0 {
+            let (nx, ny) = move_origin.unwrap_or((rect.left, rect.top));
+            // Update position, size, and layered alpha surface atomically so expanding
+            // the Digimon hover/evolve HUD leftward never leaves the pet body transparent
+            // or visually shifted while waiting for an asynchronous WM_PAINT.
+            if paint_surface(hwnd, surface, Some((nx, ny, target_w, target_h))) {
+                animate(hwnd);
+                return;
             }
         }
     }
@@ -925,15 +936,7 @@ unsafe fn reshape(hwnd: HWND) {
     } else {
         (0, 0, SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER)
     };
-    let _ = SetWindowPos(
-        hwnd,
-        None,
-        x,
-        y,
-        (logical_w * scale).round() as i32,
-        (logical_h * scale).round() as i32,
-        flags,
-    );
+    let _ = SetWindowPos(hwnd, None, x, y, target_w, target_h, flags);
     SetWindowRgn(hwnd, None, true);
     animate(hwnd);
     let _ = InvalidateRect(Some(hwnd), None, false);
@@ -1571,9 +1574,11 @@ unsafe fn high_contrast() -> bool {
         && settings.dwFlags.contains(HCF_HIGHCONTRASTON)
 }
 // Animation uses only the imported atlas.
-unsafe fn paint(hwnd: HWND, surface: &Surface) {
-    let mut ps = PAINTSTRUCT::default();
-    BeginPaint(hwnd, &mut ps);
+unsafe fn paint_surface(
+    hwnd: HWND,
+    surface: &Surface,
+    target_rect: Option<(i32, i32, i32, i32)>,
+) -> bool {
     let info = surface.info.borrow();
     let state = surface.pet_state.borrow();
     let frame = aieyes_core::pets::frame(
@@ -1597,8 +1602,9 @@ unsafe fn paint(hwnd: HWND, surface: &Surface) {
             accent_rgb: e.accent_rgb,
         }
     });
-    pet::paint(
+    let updated = pet::paint(
         hwnd,
+        target_rect,
         &surface.pet_sprite.borrow(),
         &state,
         frame,
@@ -1614,9 +1620,17 @@ unsafe fn paint(hwnd: HWND, surface: &Surface) {
         &mut surface.renderer.borrow_mut(),
     );
     drop(evo_guard);
-    surface.painted_frame.set(Some(frame));
-    if surface.pet_sprite.borrow().is_wide() && surface.evolution.borrow().is_none() {
-        sync_wide_window(hwnd, surface);
+    if updated {
+        surface.painted_frame.set(Some(frame));
+        if surface.pet_sprite.borrow().is_wide() && surface.evolution.borrow().is_none() {
+            sync_wide_window(hwnd, surface);
+        }
     }
+    updated
+}
+unsafe fn paint(hwnd: HWND, surface: &Surface) {
+    let mut ps = PAINTSTRUCT::default();
+    BeginPaint(hwnd, &mut ps);
+    let _ = paint_surface(hwnd, surface, None);
     let _ = EndPaint(hwnd, &ps);
 }

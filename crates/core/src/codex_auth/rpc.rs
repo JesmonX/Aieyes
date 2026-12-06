@@ -43,7 +43,12 @@ pub(super) fn inspect_cli(
     command.env("CODEX_HOME", root).current_dir(root);
     network::apply_env(&mut command, proxy);
     let mut result = json!({"resolvedBinary":resolved,"version":null,"cliAvailable":false});
-    match process::run(command, vec![], Duration::from_secs(5)) {
+    let timeout = if pre_command.trim().is_empty() {
+        Duration::from_secs(5)
+    } else {
+        Duration::from_secs(15)
+    };
+    match process::run(command, vec![], timeout) {
         Ok(bytes) => {
             let output = String::from_utf8_lossy(&bytes);
             match external_version_supported(&output) {

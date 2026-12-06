@@ -289,6 +289,7 @@ pub(super) struct EvolutionRender<'a> {
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn paint(
     hwnd: HWND,
+    target_rect: Option<(i32, i32, i32, i32)>,
     sprite: &Sprite,
     state: &aieyes_core::pets::PetState,
     frame: u32,
@@ -302,12 +303,24 @@ pub(super) unsafe fn paint(
     sprite_flip_left: bool,
     evolution: Option<&EvolutionRender<'_>>,
     renderer: &mut Renderer,
-) {
-    let mut rect = RECT::default();
-    if GetWindowRect(hwnd, &mut rect).is_err() {
-        return;
+) -> bool {
+    let (x, y, width, height) = if let Some(rect) = target_rect {
+        rect
+    } else {
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_err() {
+            return false;
+        }
+        (
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+        )
+    };
+    if width <= 0 || height <= 0 {
+        return false;
     }
-    let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
     if renderer
         .surface
         .as_ref()
@@ -316,7 +329,7 @@ pub(super) unsafe fn paint(
         renderer.surface = Dib::new(width, height);
     }
     let Some(surface) = &renderer.surface else {
-        return;
+        return false;
     };
     std::ptr::write_bytes(surface.bits, 0, (width * height * 4) as usize);
     draw_cached(
@@ -343,13 +356,10 @@ pub(super) unsafe fn paint(
         AlphaFormat: AC_SRC_ALPHA as u8,
         BlendFlags: 0,
     };
-    let _ = UpdateLayeredWindow(
+    UpdateLayeredWindow(
         hwnd,
         None,
-        Some(&POINT {
-            x: rect.left,
-            y: rect.top,
-        }),
+        Some(&POINT { x, y }),
         Some(&SIZE {
             cx: width,
             cy: height,
@@ -359,7 +369,8 @@ pub(super) unsafe fn paint(
         COLORREF(0),
         Some(&blend),
         ULW_ALPHA,
-    );
+    )
+    .is_ok()
 }
 // Render into premultiplied BGRA memory: HDC rendering loses the alpha channel.
 #[allow(clippy::too_many_arguments)]

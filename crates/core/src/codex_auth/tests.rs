@@ -794,6 +794,22 @@ fn shared_history_totals_survive_and_profile_quotas_stay_visible() {
 #[test]
 fn account_operations_use_initialization_for_version_and_app_server() {
     let _processes = super::processes::isolated_switch_test();
+    // Warm up PowerShell once outside inspect_cli's subprocess deadline so the initial
+    // Windows Defender scan and cold .NET load under parallel tests do not cause spurious timeouts.
+    #[cfg(windows)]
+    {
+        static WARM_POWERSHELL: std::sync::Once = std::sync::Once::new();
+        WARM_POWERSHELL.call_once(|| {
+            let _ = std::process::Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "$PSVersionTable.PSVersion | Out-Null",
+                ])
+                .output();
+        });
+    }
     let (_d, home) = root();
     let account = auth("one", "team", "PRIVATE_REFRESH");
     files::atomic(&home.join("auth.json"), &account).unwrap();
@@ -846,10 +862,11 @@ for line in sys.stdin:
         .into(),
         shell: "/bin/sh".into(),
     };
+    let inspected = local::call(&loc, "inspect", &json!({})).unwrap();
     assert_eq!(
-        local::call(&loc, "inspect", &json!({})).unwrap()["version"],
+        inspected["version"],
         "codex-cli 0.161.0",
-        "CLI startup trace: {}",
+        "inspect={inspected} CLI startup trace: {}",
         fs::read_to_string(home.join("mock-codex.trace")).unwrap_or_else(|_| "not started".into())
     );
     let adopted = local::call(&loc, "adopt", &json!({})).unwrap();
