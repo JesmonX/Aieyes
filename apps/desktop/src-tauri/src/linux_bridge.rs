@@ -18,6 +18,7 @@ const CHILD: &str = "AIEYES_X11_HELPER";
 const EVENTS: &[&str] = &[
     "desktop:status",
     "desktop:panel",
+    "desktop:digimon-evolve",
     "desktop:settings",
     "desktop:data-changed",
     "desktop:quotas",
@@ -320,6 +321,8 @@ fn reader(app: tauri::AppHandle, stream: UnixStream, generation: u64, is_child: 
                             let name = value["name"].as_str().unwrap_or("");
                             if matches!(name, "desktop:status" | "desktop:panel") {
                                 crate::desktop::helper_status(&handle, value["payload"].clone());
+                            } else if name == "desktop:digimon-evolve" {
+                                crate::desktop::helper_evolve(&handle, value["payload"].clone());
                             }
                             let _ = handle.emit(name, &value["payload"]);
                         }

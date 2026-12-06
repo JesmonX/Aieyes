@@ -191,6 +191,9 @@ extension AppModel {
                 next.serverAlerts = settingsDraft.serverAlerts
                 next.webhooks = settingsDraft.webhooks
                 next.quotaAutoResume = settingsDraft.quotaAutoResume
+                #if DEBUG
+                next.codexFailureAutoResume = settingsDraft.codexFailureAutoResume
+                #endif
                 next.historyShowDeletedAccounts = settingsDraft.historyShowDeletedAccounts
                 next.preciseCounting = settingsDraft.preciseCounting
                 next.hideFreeQuotaCards = settingsDraft.hideFreeQuotaCards

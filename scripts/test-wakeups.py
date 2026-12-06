@@ -338,4 +338,112 @@ for line in sys.stdin:
         for root,identifier in [('/tmp/foreign','wake-ok'),(str(pathlib.Path.home()/'.local/share/aieyes-wakeups'/('a'*20)),'../../anything')]:
             with self.assertRaises(ValueError):wake.manage({'action':'remove','root':root,'id':identifier})
 
+    @unittest.skipUnless(os.name == 'posix', 'Remote runner requires a POSIX host')
+    def test_agy_probe_reads_stderr_help_usage_json_and_ignores_precommand_banner(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = pathlib.Path(temporary).resolve()
+            default_agy = home / '.gemini' / 'antigravity-cli'
+            default_agy.mkdir(parents=True)
+            binary = home / 'fake-agy'
+            binary.write_text('''#!/usr/bin/env python3
+import json, os, sys
+assert os.environ.get('AGY_CLI_DISABLE_AUTO_UPDATE') == 'true'
+assert os.environ.get('AIEYES_INTERNAL') == '1'
+if '--help' in sys.argv:
+    sys.stderr.write('Usage of agy:\\n  --model  Model\\n  --effort Reasoning effort\\n')
+    sys.exit(0)
+if sys.argv[1:] == ['--log-file', '/dev/null', 'usage', '--json']:
+    print(json.dumps({'status': 'SUCCESS', 'command': {'name': 'usage', 'data': {'groups': []}}}))
+    sys.exit(0)
+if sys.argv[1:] == ['models']:
+    sys.stderr.write('Fetching available models...\\n')
+    sys.stdout.write('gemini-4-neon-low\\tGemini 4 Neon (Low)\\nclaude-sonnet-5-5-high         Claude Sonnet 5.5 (High)\\n')
+    sys.exit(0)
+sys.exit(1)
+''')
+            binary.chmod(0o700)
+            m = dict(
+                self.manifest(str(binary)),
+                provider='antigravity',
+                accountKey='antigravity:test',
+                configPath=str(default_agy),
+                model='',
+                effort='',
+                preCommand='printf "setup banner\\n"',
+            )
+            with patch.object(wake.pathlib.Path, 'home', return_value=home):
+                result = wake.probe(m)
+            self.assertEqual([row['id'] for row in result['models']], ['gemini-4-neon-low', 'claude-sonnet-5-5-high'])
+            self.assertEqual(result['models'][0]['efforts'], ['low'])
+            self.assertEqual(result['models'][1]['efforts'], ['high'])
+            self.assertEqual(result['efforts'], ['low', 'medium', 'high', 'xhigh', 'max'])
+
+            # Pre-command stderr output before CLI_READY must not satisfy --model check.
+            old_binary = home / 'old-agy'
+            old_binary.write_text('#!/bin/sh\necho "old cli" >&2\n')
+            old_binary.chmod(0o700)
+            bad = dict(m, binary=str(old_binary), preCommand="printf '%s\\n' '--model --effort'")
+            with patch.object(wake.pathlib.Path, 'home', return_value=home):
+                with self.assertRaisesRegex(ValueError, '支持指定模型'):
+                    wake.probe(bad)
+
+    @unittest.skipUnless(os.name == 'posix', 'Remote runner requires a POSIX host')
+    def test_agy_managed_profile_probe_and_tick_use_isolated_home_and_writeback(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary).resolve()
+            agy_home = root / 'agy-home'
+            prof_dir = agy_home / '.aieyes' / 'accounts' / 'prof-a'
+            prof_dir.mkdir(parents=True)
+            claims = {'iss': 'https://accounts.google.com', 'sub': 'user-remote', 'email': 'remote@example.test', 'email_verified': True}
+            payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip('=')
+            cred = {
+                'auth_method': 'consumer',
+                'id_token': 'h.' + payload + '.s',
+                'token': {'access_token': 'ya29.initial', 'refresh_token': '1//ref', 'expiry': '2099-01-01T00:00:00Z'},
+            }
+            (prof_dir / 'metadata.json').write_text(json.dumps({'id': 'prof-a', 'name': 'Profile A', 'identity': {'key': 'google:' + wake.hashlib.sha256(b'user-remote').hexdigest(), 'email': 'remote@example.test'}}))
+            (prof_dir / 'credential.json').write_text(json.dumps(cred))
+            binary = root / 'fake-agy'
+            binary.write_text('''#!/usr/bin/env python3
+import json, os, pathlib, sys
+if '--help' in sys.argv:
+    sys.stderr.write('Usage of agy:\\n  --model  Model\\n  --effort Reasoning effort\\n')
+    sys.exit(0)
+assert os.environ.get('AGY_CLI_FORCE_FILE_TOKEN_STORAGE') == 'true'
+token_file = pathlib.Path(os.environ['HOME']) / '.gemini/antigravity-cli/antigravity-oauth-token'
+data = json.loads(token_file.read_text())
+if sys.argv[1:] == ['models']:
+    assert data['token']['access_token'] == 'ya29.initial'
+    data['token']['access_token'] = 'ya29.rotated'
+    token_file.write_text(json.dumps(data))
+    print('gemini-4-neon-low\\tGemini 4 Neon (Low)')
+    sys.exit(0)
+if '--print' in sys.argv:
+    assert data['token']['access_token'] == 'ya29.rotated'
+    print(json.dumps({'status': 'SUCCESS'}))
+    sys.exit(0)
+sys.exit(1)
+''')
+            binary.chmod(0o700)
+            m = dict(
+                self.manifest(str(binary)),
+                provider='antigravity',
+                accountKey='antigravity:remote-a',
+                configPath=str(agy_home),
+                codexProfileId='home:prof-a',
+                model='',
+                effort='',
+                args=['--print', 'Hi', '--output-format', 'json', '--model', 'gemini-4-neon-low'],
+            )
+            result = wake.probe(m)
+            self.assertEqual([row['id'] for row in result['models']], ['gemini-4-neon-low'])
+            self.assertEqual(json.loads((prof_dir / 'credential.json').read_text())['token']['access_token'], 'ya29.rotated')
+            self.assertFalse((agy_home / '.aieyes/runtime/prof-a/probe/.gemini/antigravity-cli/antigravity-oauth-token').exists())
+
+            runner_root = root / 'runner'
+            wake.atomic(runner_root / 'tasks' / 'wake-agy.json', json.dumps(dict(m, id='wake-agy', model='gemini-4-neon-low', effort='low')))
+            wake.tick(runner_root, 'wake-agy')
+            self.assertEqual(wake.history(runner_root, 'wake-agy')[0]['status'], 'success')
+            self.assertFalse((agy_home / '.aieyes/runtime/prof-a/wake/.gemini/antigravity-cli/antigravity-oauth-token').exists())
+
 if __name__=='__main__':unittest.main()

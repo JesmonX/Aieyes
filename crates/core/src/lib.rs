@@ -492,7 +492,13 @@ impl Engine {
             [version],
         )?;
         let updated = previous.as_deref().is_some_and(|p| p != version);
-        Ok(json!({"version":version,"previousVersion":previous,"updated":updated}))
+        let show_digimon_intro = updated && !digimon::intro_seen(&self.store).unwrap_or(false);
+        Ok(json!({
+            "version": version,
+            "previousVersion": previous,
+            "updated": updated,
+            "showDigimonIntro": show_digimon_intro,
+        }))
     }
     fn dispatch(&mut self, method: &str, mut params: Value) -> Result<Value> {
         match method {
@@ -680,6 +686,7 @@ impl Engine {
             ),
             "pets.digimon.status" => Ok(serde_json::to_value(digimon::status(&self.store)?)?),
             "pets.digimon.configure" => digimon::configure(&self.store, &params),
+            "pets.digimon.evolve" => digimon::evolve(&self.store, &params),
             "pets.digimon.asset" => digimon::stage_asset(
                 &self.store,
                 params["lineId"].as_str(),

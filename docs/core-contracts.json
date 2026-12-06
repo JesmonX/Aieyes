@@ -1643,6 +1643,14 @@
       "updateBehavior": "finish"
     },
     {
+      "name": "pets.digimon.evolve",
+      "lane": "configuration",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "finish"
+    },
+    {
       "name": "pets.digimon.asset",
       "lane": "configuration",
       "invalidates": [],

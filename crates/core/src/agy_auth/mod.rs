@@ -1275,7 +1275,7 @@ impl Engine {
         let live_sessions =
             if source.host_id.is_none() && matches!(sub, "profiles.inspect" | "switch.prepare") {
                 self.sessions
-                    .quota_resume_sessions(&settings, &self.store)
+                    .quota_resume_sessions(&settings, &self.store, false)
                     .sessions
             } else {
                 vec![]

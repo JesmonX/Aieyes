@@ -276,6 +276,16 @@ struct LabelCache {
     key: Option<(i32, i32, LabelSpec)>,
     pixels: Vec<u8>,
 }
+pub(super) struct EvolutionRender<'a> {
+    pub(super) from_bgra: &'a [u8],
+    pub(super) from_w: usize,
+    pub(super) from_h: usize,
+    pub(super) to_bgra: &'a [u8],
+    pub(super) to_w: usize,
+    pub(super) to_h: usize,
+    pub(super) t: f32,
+    pub(super) accent_rgb: [u8; 3],
+}
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn paint(
     hwnd: HWND,
@@ -290,6 +300,7 @@ pub(super) unsafe fn paint(
     hovered: bool,
     flip_left: bool,
     sprite_flip_left: bool,
+    evolution: Option<&EvolutionRender<'_>>,
     renderer: &mut Renderer,
 ) {
     let mut rect = RECT::default();
@@ -323,6 +334,7 @@ pub(super) unsafe fn paint(
         hovered,
         flip_left,
         sprite_flip_left,
+        evolution,
         &mut renderer.label,
     );
     let blend = BLENDFUNCTION {
@@ -366,11 +378,16 @@ unsafe fn draw_cached(
     hovered: bool,
     flip_left: bool,
     sprite_flip_left: bool,
+    evolution: Option<&EvolutionRender<'_>>,
     label_cache: &mut LabelCache,
 ) {
     let has_orbit = !orbit_agents.is_empty();
     let (pad_x, pad_top) = aieyes_core::pets::orbit_padding(has_orbit);
-    let digimon = crate::pet_digimon::parse_hud(info);
+    let digimon = if evolution.is_some() {
+        None
+    } else {
+        crate::pet_digimon::parse_hud(info)
+    };
     let (extra_left, extra_right) =
         crate::pet_digimon::extra_padding(digimon.as_ref(), hovered, flip_left);
     let origin_x = pad_x + extra_left;
@@ -381,6 +398,26 @@ unsafe fn draw_cached(
     let selected_provider = info["orbitAgent"].as_str();
     let mut graphics = null_mut();
     let mut canvas = null_mut();
+    if let Some(evo) = evolution {
+        let pixels = std::slice::from_raw_parts_mut(bits, (width * height * 4) as usize);
+        crate::pet_digimon::compose_evolution_frame(
+            pixels,
+            width as usize,
+            height as usize,
+            (origin_x as f32 + 72.0) * scale,
+            (pad_top as f32 + 71.5) * scale,
+            132.0 * scale,
+            143.0 * scale,
+            evo.from_bgra,
+            evo.from_w,
+            evo.from_h,
+            evo.to_bgra,
+            evo.to_w,
+            evo.to_h,
+            evo.t,
+            evo.accent_rgb,
+        );
+    }
     if GdipCreateBitmapFromScan0(
         width,
         height,
@@ -395,57 +432,82 @@ unsafe fn draw_cached(
         GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
         GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
         GdipSetPixelOffsetMode(graphics, PixelOffsetModeHalf);
-        let mut image = null_mut();
-        let flipped_buf = if sprite_flip_left {
-            sprite.flipped_frame(frame as usize)
-        } else {
-            None
-        };
-        let frame_pixels = flipped_buf
-            .as_deref()
-            .or_else(|| sprite.frames.get(frame as usize).map(Vec::as_slice));
-        if let Some(pixels) = frame_pixels
-            && GdipCreateBitmapFromScan0(
-                sprite.cell_width as i32,
-                sprite.cell_height as i32,
-                (sprite.cell_width * 4) as i32,
-                0xe200b,
-                Some(pixels.as_ptr()),
-                &mut image,
-            ) == GDI_OK
-        {
-            let (src_x, src_y, src_w, src_h) = sprite.body_src_rect(sprite_flip_left);
-            GdipDrawImageRectRect(
-                graphics,
-                image.cast(),
-                origin_x as f32 + 6.0,
-                pad_top as f32,
-                132.0,
-                143.0,
-                src_x as f32,
-                src_y as f32,
-                src_w as f32,
-                src_h as f32,
-                UnitPixel,
-                std::ptr::null(),
-                0,
-                null_mut(),
-            );
-            GdipDisposeImage(image.cast());
+        if evolution.is_none() {
+            let mut image = null_mut();
+            let flipped_buf = if sprite_flip_left {
+                sprite.flipped_frame(frame as usize)
+            } else {
+                None
+            };
+            let frame_pixels = flipped_buf
+                .as_deref()
+                .or_else(|| sprite.frames.get(frame as usize).map(Vec::as_slice));
+            if let Some(pixels) = frame_pixels
+                && GdipCreateBitmapFromScan0(
+                    sprite.cell_width as i32,
+                    sprite.cell_height as i32,
+                    (sprite.cell_width * 4) as i32,
+                    0xe200b,
+                    Some(pixels.as_ptr()),
+                    &mut image,
+                ) == GDI_OK
+            {
+                let (src_x, src_y, src_w, src_h) = sprite.body_src_rect(sprite_flip_left);
+                GdipDrawImageRectRect(
+                    graphics,
+                    image.cast(),
+                    origin_x as f32 + 6.0,
+                    pad_top as f32,
+                    132.0,
+                    143.0,
+                    src_x as f32,
+                    src_y as f32,
+                    src_w as f32,
+                    src_h as f32,
+                    UnitPixel,
+                    std::ptr::null(),
+                    0,
+                    null_mut(),
+                );
+                GdipDisposeImage(image.cast());
+            }
         }
-        if has_orbit {
-            GdipTranslateWorldTransform(graphics, extra_left as f32, 0.0, MatrixOrderPrepend);
-            draw_orbit_nodes(
-                graphics,
-                font,
-                orbit_agents,
-                orbit_hover,
-                selected_provider,
-                orbit_elapsed_ms,
-                dark,
-                contrast,
-            );
-        }
+        GdipDeleteGraphics(graphics);
+        graphics = null_mut();
+    }
+    if !canvas.is_null() {
+        GdipDisposeImage(canvas.cast());
+        canvas = null_mut();
+    }
+    if evolution.is_none() && digimon.as_ref().is_some_and(|h| h.can_evolve) {
+        let pixels = std::slice::from_raw_parts_mut(bits, (width * height * 4) as usize);
+        let pulse = crate::pet_digimon::evolve_glow_pulse(orbit_elapsed_ms, reduced_motion());
+        crate::pet_digimon::apply_white_edge_glow(pixels, width as usize, height as usize, pulse);
+    }
+    if has_orbit
+        && GdipCreateBitmapFromScan0(
+            width,
+            height,
+            width * 4,
+            0xe200b,
+            Some(bits.cast()),
+            &mut canvas,
+        ) == GDI_OK
+        && GdipGetImageGraphicsContext(canvas.cast(), &mut graphics) == GDI_OK
+    {
+        GdipScaleWorldTransform(graphics, scale, scale, MatrixOrderPrepend);
+        GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
+        GdipTranslateWorldTransform(graphics, extra_left as f32, 0.0, MatrixOrderPrepend);
+        draw_orbit_nodes(
+            graphics,
+            font,
+            orbit_agents,
+            orbit_hover,
+            selected_provider,
+            orbit_elapsed_ms,
+            dark,
+            contrast,
+        );
         GdipDeleteGraphics(graphics);
     }
     if !canvas.is_null() {
@@ -1004,6 +1066,113 @@ unsafe fn draw_digimon_hud(
         argb(255, hud.accent_rgb)
     };
     if !hovered {
+        if hud.can_evolve {
+            let bw = crate::pet_digimon::EVOLVE_BUBBLE_WIDTH as f32;
+            let bh = crate::pet_digimon::EVOLVE_BUBBLE_HEIGHT as f32;
+            let bx = if flip_left {
+                0.0
+            } else {
+                origin_x + 144.0 + crate::pet_digimon::EVOLVE_BUBBLE_GAP as f32
+            };
+            let by = pad_top + 28.0;
+            let bg = if contrast {
+                system_argb(COLOR_WINDOW)
+            } else if dark {
+                0xf21c2330
+            } else {
+                0xf6f8fafc
+            };
+            let border = if contrast {
+                system_argb(COLOR_WINDOWTEXT)
+            } else {
+                0xd8ffffff
+            };
+            let ink = if contrast {
+                system_argb(COLOR_WINDOWTEXT)
+            } else if dark {
+                0xfff8fafc
+            } else {
+                0xff1e293b
+            };
+            let muted = if contrast {
+                system_argb(COLOR_WINDOWTEXT)
+            } else if dark {
+                0xff94a3b8
+            } else {
+                0xff64748b
+            };
+            let card = RectF {
+                X: bx,
+                Y: by,
+                Width: bw,
+                Height: bh,
+            };
+            fill_round_rect(graphics, bg, card, 18.0);
+            stroke_round_rect(graphics, border, 1.3, card, 18.0);
+
+            let (mut left_fmt, mut center_fmt) = (null_mut(), null_mut());
+            GdipCreateStringFormat(0, 0, &mut left_fmt);
+            GdipSetStringFormatAlign(left_fmt, StringAlignmentNear);
+            GdipSetStringFormatLineAlign(left_fmt, StringAlignmentCenter);
+            GdipCreateStringFormat(0, 0, &mut center_fmt);
+            GdipSetStringFormatAlign(center_fmt, StringAlignmentCenter);
+            GdipSetStringFormatLineAlign(center_fmt, StringAlignmentCenter);
+
+            let title = if hud.pending_evolutions > 1 {
+                format!(
+                    "✦ {} ×{}",
+                    crate::localization::label("可进化"),
+                    hud.pending_evolutions
+                )
+            } else {
+                format!("✦ {}", crate::localization::label("可进化"))
+            };
+            let title_u16: Vec<u16> = title.encode_utf16().collect();
+            draw_text(
+                graphics,
+                font,
+                left_fmt,
+                &title_u16,
+                ink,
+                &RectF {
+                    X: bx + 9.0,
+                    Y: by + 7.0,
+                    Width: bw - 18.0,
+                    Height: 16.0,
+                },
+            );
+            if let Some(target) = &hud.evolve_target_name {
+                let sub = format!("→ {target}");
+                let sub_u16: Vec<u16> = sub.encode_utf16().collect();
+                draw_text(
+                    graphics,
+                    font,
+                    left_fmt,
+                    &sub_u16,
+                    muted,
+                    &RectF {
+                        X: bx + 9.0,
+                        Y: by + 24.0,
+                        Width: bw - 18.0,
+                        Height: 15.0,
+                    },
+                );
+            }
+            let btn = RectF {
+                X: bx + 9.0,
+                Y: by + 46.0,
+                Width: bw - 18.0,
+                Height: 23.0,
+            };
+            fill_round_rect(graphics, accent, btn, 12.0);
+            stroke_round_rect(graphics, 0xaaffffff, 0.9, btn, 12.0);
+            let btn_u16: Vec<u16> = crate::localization::label("进化").encode_utf16().collect();
+            draw_text(graphics, font, center_fmt, &btn_u16, 0xffffffff, &btn);
+
+            GdipDeleteStringFormat(left_fmt);
+            GdipDeleteStringFormat(center_fmt);
+            return;
+        }
         if !hud.always_show_progress {
             return;
         }
@@ -1222,8 +1391,26 @@ unsafe fn draw_digimon_hud(
         },
     );
 
-    // Row 5: Active Digimon skill badge when working/tool/thinking
-    if let Some(skill) = &hud.skill_text {
+    // Row 5: Evolve button when ready, otherwise active Digimon skill badge
+    if hud.can_evolve {
+        let mut center_fmt = null_mut();
+        GdipCreateStringFormat(0, 0, &mut center_fmt);
+        GdipSetStringFormatAlign(center_fmt, StringAlignmentCenter);
+        GdipSetStringFormatLineAlign(center_fmt, StringAlignmentCenter);
+        let btn = RectF {
+            X: inner_x,
+            Y: card_y + 92.0,
+            Width: inner_w,
+            Height: 22.0,
+        };
+        fill_round_rect(graphics, accent, btn, 10.0);
+        stroke_round_rect(graphics, 0xaaffffff, 0.8, btn, 10.0);
+        let btn_u16: Vec<u16> = crate::localization::label("立即进化")
+            .encode_utf16()
+            .collect();
+        draw_text(graphics, font, center_fmt, &btn_u16, 0xffffffff, &btn);
+        GdipDeleteStringFormat(center_fmt);
+    } else if let Some(skill) = &hud.skill_text {
         let skill_u16: Vec<u16> = skill.encode_utf16().collect();
         let pill = RectF {
             X: inner_x,
@@ -1387,6 +1574,7 @@ unsafe fn draw(
         false,
         false,
         false,
+        None,
         &mut LabelCache::default(),
     );
 }
@@ -1396,6 +1584,7 @@ mod tests {
     fn imported_sprite() -> Sprite {
         let root = tempfile::tempdir().unwrap();
         let store = aieyes_core::store::Store::open(root.path()).unwrap();
+        aieyes_core::digimon::configure(&store, &serde_json::json!({"enabled": false})).unwrap();
         let value = aieyes_core::pet_import::current(&store, false).unwrap();
         Sprite::load(&value["pet"]).unwrap()
     }
@@ -1564,6 +1753,7 @@ mod tests {
                     false,
                     false,
                     false,
+                    None,
                     &mut cache,
                 );
                 let first = cache.pixels.clone();
@@ -1583,6 +1773,7 @@ mod tests {
                     false,
                     false,
                     false,
+                    None,
                     &mut cache,
                 );
                 assert_eq!(
@@ -1606,6 +1797,7 @@ mod tests {
                     false,
                     false,
                     false,
+                    None,
                     &mut cache,
                 );
                 assert_ne!(cache.pixels, first);
@@ -1625,6 +1817,7 @@ mod tests {
                     false,
                     false,
                     false,
+                    None,
                     &mut cache,
                 );
                 assert_eq!(cache.pixels.len(), larger.len());

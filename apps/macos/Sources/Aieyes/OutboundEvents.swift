@@ -19,7 +19,12 @@ private struct HostAlertEvent: Decodable {
 private struct WebhookDispatchResult: Decodable { var delivered: Int, failed: Int, pending: Int }
 private struct WebhookTestResult: Decodable { var delivered: Bool }
 /// Core `app.launch`: which version is running and whether it just changed.
-struct LaunchState: Decodable, Equatable { var version: String, previousVersion: String?, updated: Bool }
+struct LaunchState: Decodable, Equatable {
+    var version: String
+    var previousVersion: String?
+    var updated: Bool
+    var showDigimonIntro: Bool? = nil
+}
 
 /// Outbound work that only the app can start: webhook delivery, server alerts and the minute
 /// history behind the server sparklines. Each call goes to the core process that owns the state.
@@ -125,6 +130,7 @@ struct LaunchState: Decodable, Equatable { var version: String, previousVersion:
         guard let state: LaunchState = try? await model.engine.call("app.launch") else { return }
         launch = state
         if state.updated { showsWhatsNew = true }
+        if state.showDigimonIntro == true { model.showDigimonIntro?(false) }
     }
     /// The one-time banner after an update; cleared when dismissed or once the notes are opened.
     @Published var showsWhatsNew = false

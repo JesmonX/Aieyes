@@ -21,6 +21,14 @@ pub fn normalized_scale(value: f64) -> f64 {
         1.0
     }
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PetAnimationRow {
+    pub row: u8,
+    pub frames: u8,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frame_durations_ms: Vec<u64>,
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PetState {
@@ -44,6 +52,8 @@ pub struct PetState {
     pub alt_frames: Option<u8>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alt_frame_durations_ms: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_rows: Vec<PetAnimationRow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -93,29 +103,56 @@ pub fn project_for_pet(
             vec![FRAME_MS; usize::from(frames)]
         }
     });
-    let (alt_row, alt_frames, alt_frame_durations_ms) = if phase == Some(Phase::Working)
-        && let Some(extra_row) = digimon.and_then(crate::digimon::working_alt_row)
-    {
-        let alt_idx = usize::from(extra_row);
-        let af = pet
-            .and_then(|p| p.row_frames.get(alt_idx).copied())
-            .filter(|&n| n > 0)
-            .unwrap_or(default_frames);
-        let ad = pet
-            .and_then(|p| p.row_durations_ms.get(alt_idx))
-            .filter(|d| d.len() == usize::from(af) && d.iter().all(|&ms| ms > 0))
-            .cloned()
-            .unwrap_or_else(|| {
-                let base = PET_FRAME_DURATIONS.get(alt_idx).copied().unwrap_or(&[]);
-                if base.len() == usize::from(af) {
-                    base.to_vec()
-                } else {
-                    vec![FRAME_MS; usize::from(af)]
+    let extra_rows: Vec<PetAnimationRow> = if phase == Some(Phase::Working) {
+        digimon
+            .map(crate::digimon::working_extra_rows)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|&extra_row| {
+                pet.is_none_or(|p| {
+                    u32::from(extra_row) < p.rows
+                        && p.row_frames
+                            .get(usize::from(extra_row))
+                            .copied()
+                            .unwrap_or(default_frames)
+                            > 0
+                })
+            })
+            .map(|extra_row| {
+                let extra_idx = usize::from(extra_row);
+                let ef = pet
+                    .and_then(|p| p.row_frames.get(extra_idx).copied())
+                    .filter(|&n| n > 0)
+                    .unwrap_or(default_frames);
+                let ed = pet
+                    .and_then(|p| p.row_durations_ms.get(extra_idx))
+                    .filter(|d| d.len() == usize::from(ef) && d.iter().all(|&ms| ms > 0))
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        let base = PET_FRAME_DURATIONS.get(extra_idx).copied().unwrap_or(&[]);
+                        if base.len() == usize::from(ef) {
+                            base.to_vec()
+                        } else {
+                            vec![FRAME_MS; usize::from(ef)]
+                        }
+                    });
+                PetAnimationRow {
+                    row: extra_row,
+                    frames: ef,
+                    frame_durations_ms: ed,
                 }
-            });
-        (Some(extra_row), Some(af), ad)
+            })
+            .collect()
     } else {
-        (None, None, Vec::new())
+        Vec::new()
+    };
+    let (alt_row, alt_frames, alt_frame_durations_ms) = match extra_rows.first() {
+        Some(first) => (
+            Some(first.row),
+            Some(first.frames),
+            first.frame_durations_ms.clone(),
+        ),
+        None => (None, None, Vec::new()),
     };
     let columns = pet
         .map(|p| p.columns)
@@ -158,19 +195,46 @@ pub fn project_for_pet(
         alt_row,
         alt_frames,
         alt_frame_durations_ms,
+        extra_rows,
         skill_name,
         vfx,
         alt_vfx,
     }
 }
+pub fn resolved_extra_rows(state: &PetState) -> Vec<(u8, Vec<u64>)> {
+    if !state.extra_rows.is_empty() {
+        return state
+            .extra_rows
+            .iter()
+            .map(|entry| {
+                let frames = entry.frames.max(1);
+                (
+                    entry.row,
+                    row_durations(entry.row, frames, &entry.frame_durations_ms, state.frame_ms),
+                )
+            })
+            .collect();
+    }
+    if let Some(alt_row) = state.alt_row {
+        let alt_frames = state.alt_frames.unwrap_or(state.frames).max(1);
+        return vec![(
+            alt_row,
+            row_durations(
+                alt_row,
+                alt_frames,
+                &state.alt_frame_durations_ms,
+                state.frame_ms,
+            ),
+        )];
+    }
+    Vec::new()
+}
 pub fn same_animation(a: &PetState, b: &PetState) -> bool {
     a.row == b.row
         && a.frames == b.frames
         && a.columns == b.columns
-        && a.alt_row == b.alt_row
-        && a.alt_frames == b.alt_frames
         && effective_durations(a) == effective_durations(b)
-        && effective_alt_durations(a) == effective_alt_durations(b)
+        && resolved_extra_rows(a) == resolved_extra_rows(b)
         && a.vfx == b.vfx
         && a.alt_vfx == b.alt_vfx
 }
@@ -201,18 +265,6 @@ fn effective_durations(state: &PetState) -> Vec<u64> {
         state.row,
         state.frames,
         &state.frame_durations_ms,
-        state.frame_ms,
-    )
-}
-fn effective_alt_durations(state: &PetState) -> Vec<u64> {
-    let Some(alt_row) = state.alt_row else {
-        return Vec::new();
-    };
-    let alt_frames = state.alt_frames.unwrap_or(state.frames).max(1);
-    row_durations(
-        alt_row,
-        alt_frames,
-        &state.alt_frame_durations_ms,
         state.frame_ms,
     )
 }
@@ -762,22 +814,19 @@ pub fn frame_for_columns(state: &PetState, columns: u32, elapsed_ms: u64, reduce
 }
 /// Time to the next actual atlas frame; static/reduced states need no timer.
 pub fn next_frame_delay(state: &PetState, elapsed_ms: u64, reduced: bool) -> Option<u64> {
-    let total_frames = usize::from(state.frames)
-        + usize::from(
-            state
-                .alt_row
-                .map_or(0, |_| state.alt_frames.unwrap_or(state.frames)),
-        );
+    let extras = resolved_extra_rows(state);
+    let total_frames =
+        usize::from(state.frames) + extras.iter().map(|(_, d)| d.len()).sum::<usize>();
     (!reduced && total_frames > 1).then(|| frame_step(state, elapsed_ms).2)
 }
 /// Returns `(cycle_index, is_alt_row, frame_in_row)` for synchronizing extended VFX bursts
 /// with the exact row and frame displayed on the character sprite.
 pub fn animation_cursor(state: &PetState, elapsed_ms: u64) -> (u64, bool, u8) {
     let primary = effective_durations(state);
-    let alt = effective_alt_durations(state);
+    let extras = resolved_extra_rows(state);
     if let Some(cycle) = primary
         .iter()
-        .chain(alt.iter())
+        .chain(extras.iter().flat_map(|(_, d)| d.iter()))
         .try_fold(0u64, |sum, d| sum.checked_add(*d))
         && cycle > 0
     {
@@ -789,8 +838,8 @@ pub fn animation_cursor(state: &PetState, elapsed_ms: u64) -> (u64, bool, u8) {
             }
             remainder -= *duration;
         }
-        if state.alt_row.is_some() {
-            for (index, duration) in alt.iter().enumerate() {
+        for (_, durs) in &extras {
+            for (index, duration) in durs.iter().enumerate() {
                 if remainder < *duration {
                     return (cycle_index, true, index as u8);
                 }
@@ -805,10 +854,10 @@ pub fn animation_cursor(state: &PetState, elapsed_ms: u64) -> (u64, bool, u8) {
 }
 fn frame_step(state: &PetState, elapsed_ms: u64) -> (u8, u32, u64) {
     let primary = effective_durations(state);
-    let alt = effective_alt_durations(state);
+    let extras = resolved_extra_rows(state);
     if let Some(cycle) = primary
         .iter()
-        .chain(alt.iter())
+        .chain(extras.iter().flat_map(|(_, d)| d.iter()))
         .try_fold(0u64, |sum, d| sum.checked_add(*d))
         && cycle > 0
     {
@@ -819,10 +868,10 @@ fn frame_step(state: &PetState, elapsed_ms: u64) -> (u8, u32, u64) {
             }
             remainder -= *duration;
         }
-        if let Some(alt_row) = state.alt_row {
-            for (index, duration) in alt.iter().enumerate() {
+        for (extra_row, durs) in &extras {
+            for (index, duration) in durs.iter().enumerate() {
                 if remainder < *duration {
-                    return (alt_row, index as u32, duration - remainder);
+                    return (*extra_row, index as u32, duration - remainder);
                 }
                 remainder -= *duration;
             }
@@ -1525,6 +1574,7 @@ mod tests {
             alt_row: Some(2),
             alt_frames: Some(2),
             alt_frame_durations_ms: vec![150, 250],
+            extra_rows: Vec::new(),
             skill_name: Some("盖亚能量炮 / 恐龙克星".into()),
             vfx: None,
             alt_vfx: None,
@@ -1541,5 +1591,55 @@ mod tests {
         assert_eq!(next_frame_delay(&state, 350, false), Some(100));
         assert_eq!(frame(&state, 450, true), 8);
         assert_eq!(next_frame_delay(&state, 350, true), None);
+    }
+
+    #[test]
+    fn multi_row_working_cycles_arbitrary_number_of_rows_seamlessly() {
+        let state = PetState {
+            behavior: "running".into(),
+            label: "进行中".into(),
+            row: 1,
+            frames: 2,
+            frame_ms: 100,
+            frame_durations_ms: vec![100, 100],
+            key: "s1:t1:running".into(),
+            active_count: 1,
+            phase_counts: BTreeMap::new(),
+            columns: None,
+            alt_row: Some(2),
+            alt_frames: Some(2),
+            alt_frame_durations_ms: vec![120, 130],
+            extra_rows: vec![
+                PetAnimationRow {
+                    row: 2,
+                    frames: 2,
+                    frame_durations_ms: vec![120, 130],
+                },
+                PetAnimationRow {
+                    row: 9,
+                    frames: 2,
+                    frame_durations_ms: vec![150, 150],
+                },
+                PetAnimationRow {
+                    row: 10,
+                    frames: 1,
+                    frame_durations_ms: vec![200],
+                },
+            ],
+            skill_name: Some("技能1 / 技能2 / 技能3 / 技能4".into()),
+            vfx: None,
+            alt_vfx: None,
+        };
+        // Row 1 (0..200) -> Row 2 (200..450) -> Row 9 (450..750) -> Row 10 (750..950) -> wrap
+        assert_eq!(frame(&state, 0, false), 8);
+        assert_eq!(frame(&state, 150, false), 9);
+        assert_eq!(frame(&state, 200, false), 16);
+        assert_eq!(frame(&state, 320, false), 17);
+        assert_eq!(frame(&state, 450, false), 72); // row 9 * 8 + 0
+        assert_eq!(frame(&state, 600, false), 73); // row 9 * 8 + 1
+        assert_eq!(frame(&state, 750, false), 80); // row 10 * 8 + 0
+        assert_eq!(frame(&state, 950, false), 8);
+        assert_eq!(next_frame_delay(&state, 500, false), Some(100));
+        assert_eq!(frame(&state, 750, true), 8);
     }
 }

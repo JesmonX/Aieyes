@@ -16,10 +16,11 @@ use std::{
 };
 
 const CONFIG_KEY: &str = "pet.digimon.v1";
+const INTRO_SEEN_KEY: &str = "pet.digimon.intro_seen.v1";
 const BUNDLED_AGUMON: &[u8] = include_bytes!("../assets/digimon-agumon.zip");
 
 pub const DEFAULT_LINE_ID: &str = "agumon";
-pub const STAGE_COUNT: usize = 6;
+pub const STAGE_COUNT: usize = 7;
 
 /// Right-side ambient evolution gauge reserve (logical px) when always-visible progress is enabled.
 pub const AMBIENT_PROGRESS_PAD_RIGHT: f64 = 14.0;
@@ -38,6 +39,13 @@ pub struct DigimonConfig {
     /// after this timestamp contribute to evolution progress.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<i64>,
+    /// Highest stage the user has confirmed evolving to (0..STAGE_COUNT).
+    /// Tokens consumed before clicking Evolve continue to accumulate toward subsequent stages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evolved_stage: Option<u8>,
+    /// Development-only flag simulating a pending evolution prompt (ignored in release builds).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dev_evolve_prompt: bool,
 }
 
 impl Default for DigimonConfig {
@@ -48,6 +56,8 @@ impl Default for DigimonConfig {
             always_show_progress: true,
             preview_stage: None,
             started_at: None,
+            evolved_stage: None,
+            dev_evolve_prompt: false,
         }
     }
 }
@@ -61,6 +71,11 @@ pub struct DigimonStageSkills {
     pub working_alt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub working_alt_en: Option<String>,
+    /// Full ordered list of Working skills (supports 2, 3, or arbitrarily many skills).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub working_all: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub working_all_en: Vec<String>,
     pub tool: String,
     pub tool_en: String,
     #[serde(default)]
@@ -146,7 +161,26 @@ pub struct DigimonStatus {
     pub dev_animations: Vec<crate::pets::PetState>,
     pub lifetime_tokens: u64,
     pub natural_stage_index: u8,
+    pub evolved_stage_index: u8,
+    pub reachable_stage_index: u8,
     pub active_stage_index: u8,
+    pub can_evolve: bool,
+    pub pending_evolutions: u8,
+    pub overflow_tokens: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dev_evolve_prompt: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evolve_target_stage_index: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evolve_target_stage_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evolve_target_stage_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evolve_target_stage_name_en: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evolve_target_stage_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evolve_target_stage_level_en: Option<String>,
     pub stage_id: String,
     pub stage_name: String,
     pub stage_name_en: String,
@@ -184,14 +218,63 @@ struct StageSpec {
     accent_hex: &'static str,
     working: &'static str,
     working_en: &'static str,
-    working_alt: Option<&'static str>,
-    working_alt_en: Option<&'static str>,
+    /// Additional Working skills beyond Row 1, mapped to Row 2, Row 9, Row 10, ... (no upper limit).
+    working_extras: &'static [(&'static str, &'static str)],
     tool: &'static str,
     tool_en: &'static str,
 }
 
-/// Escalating easy-to-hard evolution curve culminating at 10B tokens for Mega (究极体):
-///   0 -> 300M (+300M) -> 1.0B (+700M) -> 2.5B (+1.5B) -> 5.5B (+3.0B) -> 10.0B (+4.5B)
+impl StageSpec {
+    fn working_skills_zh(&self) -> Vec<String> {
+        let mut list = Vec::with_capacity(1 + self.working_extras.len());
+        list.push(self.working.to_owned());
+        for &(zh, _) in self.working_extras {
+            if !zh.is_empty() {
+                list.push(zh.to_owned());
+            }
+        }
+        list
+    }
+
+    fn working_skills_en(&self) -> Vec<String> {
+        let mut list = Vec::with_capacity(1 + self.working_extras.len());
+        list.push(self.working_en.to_owned());
+        for &(_, en) in self.working_extras {
+            if !en.is_empty() {
+                list.push(en.to_owned());
+            }
+        }
+        list
+    }
+
+    fn to_skills(&self) -> DigimonStageSkills {
+        let working_all = if self.working_extras.is_empty() {
+            Vec::new()
+        } else {
+            self.working_skills_zh()
+        };
+        let working_all_en = if self.working_extras.is_empty() {
+            Vec::new()
+        } else {
+            self.working_skills_en()
+        };
+        DigimonStageSkills {
+            working: self.working.into(),
+            working_en: self.working_en.into(),
+            working_alt: self.working_extras.first().map(|(zh, _)| (*zh).to_owned()),
+            working_alt_en: self.working_extras.first().map(|(_, en)| (*en).to_owned()),
+            working_all,
+            working_all_en,
+            tool: self.tool.into(),
+            tool_en: self.tool_en.into(),
+            thinking: String::new(),
+            thinking_en: String::new(),
+        }
+    }
+}
+
+/// Escalating easy-to-hard evolution curve culminating at 15B tokens for Mega X (究极体·X):
+///   0 -> 300M (+300M) -> 1.0B (+700M) -> 2.5B (+1.5B) -> 5.5B (+3.0B) -> 10.0B (+4.5B) -> 15.0B (+5.0B)
 const AGUMON_STAGES: &[StageSpec] = &[
     StageSpec {
         index: 0,
@@ -205,8 +288,7 @@ const AGUMON_STAGES: &[StageSpec] = &[
         accent_hex: "#F5B82E",
         working: "酸性泡泡",
         working_en: "Acid Bubbles",
-        working_alt: None,
-        working_alt_en: None,
+        working_extras: &[],
         tool: "酸性泡泡连吐",
         tool_en: "Bubble Barrage",
     },
@@ -222,8 +304,7 @@ const AGUMON_STAGES: &[StageSpec] = &[
         accent_hex: "#F472B6",
         working: "泡泡",
         working_en: "Bubble Blow",
-        working_alt: None,
-        working_alt_en: None,
+        working_extras: &[],
         tool: "滚球撞击",
         tool_en: "Koromon Tackle",
     },
@@ -239,8 +320,7 @@ const AGUMON_STAGES: &[StageSpec] = &[
         accent_hex: "#F59E0B",
         working: "小型火焰",
         working_en: "Baby Flame",
-        working_alt: None,
-        working_alt_en: None,
+        working_extras: &[],
         tool: "利爪斩击",
         tool_en: "Sharp Claw",
     },
@@ -256,8 +336,7 @@ const AGUMON_STAGES: &[StageSpec] = &[
         accent_hex: "#EA580C",
         working: "超级火焰",
         working_en: "Mega Flame",
-        working_alt: None,
-        working_alt_en: None,
+        working_extras: &[],
         tool: "巨角冲撞",
         tool_en: "Great Antler",
     },
@@ -273,8 +352,7 @@ const AGUMON_STAGES: &[StageSpec] = &[
         accent_hex: "#8B5CF6",
         working: "千兆破坏炮",
         working_en: "Giga Destroyer",
-        working_alt: Some("千兆风暴"),
-        working_alt_en: Some("Giga Storm"),
+        working_extras: &[("千兆风暴", "Giga Storm")],
         tool: "三叉戟臂",
         tool_en: "Trident Arm",
     },
@@ -290,8 +368,23 @@ const AGUMON_STAGES: &[StageSpec] = &[
         accent_hex: "#EAB308",
         working: "盖亚能量炮",
         working_en: "Gaia Force",
-        working_alt: Some("恐龙克星"),
-        working_alt_en: Some("Dramon Killer"),
+        working_extras: &[("恐龙克星", "Dramon Killer")],
+        tool: "战斗龙卷风",
+        tool_en: "Brave Tornado",
+    },
+    StageSpec {
+        index: 6,
+        dir: "6-wargreymon-x",
+        stage_id: "wargreymon-x",
+        name: "战斗暴龙兽X",
+        name_en: "WarGreymon X",
+        level: "究极体·X",
+        level_en: "Mega X",
+        threshold: 15_000_000_000,
+        accent_hex: "#0EA5E9",
+        working: "盖亚能量炮 ZERO",
+        working_en: "Gaia Force ZERO",
+        working_extras: &[("波塞冬能量炮", "Poseidon Force"), ("后爆发", "Afterburst")],
         tool: "战斗龙卷风",
         tool_en: "Brave Tornado",
     },
@@ -378,22 +471,45 @@ pub fn stage_index_for_tokens(tokens: u64) -> u8 {
     index
 }
 
+pub fn working_skill_list(skills: &DigimonStageSkills) -> Vec<String> {
+    if !skills.working_all.is_empty() {
+        return skills
+            .working_all
+            .iter()
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .collect();
+    }
+    let mut list = Vec::new();
+    if !skills.working.is_empty() {
+        list.push(skills.working.clone());
+    }
+    if let Some(alt) = skills.working_alt.as_deref().filter(|s| !s.is_empty()) {
+        list.push(alt.to_owned());
+    }
+    list
+}
+
+/// Maps 0-based extra Working skill index (beyond primary Row 1) to its atlas row:
+///   extra 0 -> Row 2 (2nd working skill)
+///   extra 1 -> Row 9 (3rd working skill)
+///   extra 2 -> Row 10 (4th working skill), and so on with no upper cap.
+pub fn working_extra_row_index(extra_idx: usize) -> Option<u8> {
+    if extra_idx == 0 {
+        Some(2)
+    } else {
+        u8::try_from(8 + extra_idx).ok()
+    }
+}
+
 pub fn skill_for_phase(status: &DigimonStatus, phase: Option<Phase>) -> Option<String> {
     if !status.enabled {
         return None;
     }
     match phase {
         Some(Phase::Working) => {
-            if let Some(alt) = status
-                .skills
-                .working_alt
-                .as_deref()
-                .filter(|s| !s.is_empty())
-            {
-                Some(format!("{} / {alt}", status.skills.working))
-            } else {
-                Some(status.skills.working.clone())
-            }
+            let list = working_skill_list(&status.skills);
+            (!list.is_empty()).then(|| list.join(" / "))
         }
         Some(Phase::Tool) => Some(status.skills.tool.clone()),
         Some(Phase::Thinking) => {
@@ -403,16 +519,19 @@ pub fn skill_for_phase(status: &DigimonStatus, phase: Option<Phase>) -> Option<S
     }
 }
 
-/// Stages with multiple signature combat skills alternate between Row 1 and Row 2 ("02" slot)
-/// during the Working phase; simpler stages only play Row 1.
+/// Stages with multiple signature combat skills cycle seamlessly through Row 1, Row 2, Row 9,
+/// Row 10, ... during the Working phase with no upper cap on skill count.
+pub fn working_extra_rows(status: &DigimonStatus) -> Vec<u8> {
+    if !status.enabled {
+        return Vec::new();
+    }
+    let count = working_skill_list(&status.skills).len().saturating_sub(1);
+    (0..count).filter_map(working_extra_row_index).collect()
+}
+
+/// Backward-compatible accessor returning the first extra Working row (`Row 2`), if any.
 pub fn working_alt_row(status: &DigimonStatus) -> Option<u8> {
-    (status.enabled
-        && status
-            .skills
-            .working_alt
-            .as_deref()
-            .is_some_and(|s| !s.is_empty()))
-    .then_some(2)
+    working_extra_rows(status).first().copied()
 }
 
 /// Extended click-through VFX specification `(primary_row_vfx, alt_row_vfx)` for ranged/sustained
@@ -423,6 +542,100 @@ pub fn vfx_for_phase(
     _phase: Option<Phase>,
 ) -> (Option<DigimonVfxSpec>, Option<DigimonVfxSpec>) {
     (None, None)
+}
+
+/// Initialize new-user default pet (Digimon enabled at stage 0) on a completely fresh database,
+/// while preserving existing users' pet selection untouched until they opt in.
+pub(crate) fn setup(store: &Store) -> Result<()> {
+    let existing_cfg: Option<String> = store
+        .db
+        .query_row("SELECT value FROM kv WHERE key=?1", [CONFIG_KEY], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    if existing_cfg.is_some() {
+        return Ok(());
+    }
+    let has_prior_state: bool = store.db.query_row(
+        "SELECT EXISTS(\
+            SELECT 1 FROM kv WHERE key IN ('pet.current.v1','pet.library.v1','last-run-version','settings')\
+        ) OR EXISTS(SELECT 1 FROM events LIMIT 1)",
+        [],
+        |r| r.get::<_, i64>(0).map(|v| v != 0),
+    )?;
+    if has_prior_state {
+        let cfg = DigimonConfig::default();
+        store.db.execute(
+            "INSERT OR IGNORE INTO kv(key,value) VALUES(?1,?2)",
+            [CONFIG_KEY, &serde_json::to_string(&cfg)?],
+        )?;
+    } else {
+        let cfg = DigimonConfig {
+            enabled: true,
+            line_id: DEFAULT_LINE_ID.into(),
+            always_show_progress: true,
+            preview_stage: None,
+            started_at: Some(crate::models::now()),
+            evolved_stage: Some(0),
+            dev_evolve_prompt: false,
+        };
+        store.db.execute(
+            "INSERT OR IGNORE INTO kv(key,value) VALUES(?1,?2)",
+            [CONFIG_KEY, &serde_json::to_string(&cfg)?],
+        )?;
+        // Brand-new users start directly with Digimon enabled and do not need the post-update intro popup.
+        store.db.execute(
+            "INSERT OR IGNORE INTO kv(key,value) VALUES(?1,'1')",
+            [INTRO_SEEN_KEY],
+        )?;
+    }
+    Ok(())
+}
+
+pub fn intro_seen(store: &Store) -> Result<bool> {
+    let raw: Option<String> = store
+        .db
+        .query_row("SELECT value FROM kv WHERE key=?1", [INTRO_SEEN_KEY], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    Ok(raw.as_deref() == Some("1"))
+}
+
+pub fn mark_intro_seen(store: &Store) -> Result<()> {
+    let tx = store.write_transaction()?;
+    tx.execute(
+        "INSERT INTO kv(key,value) VALUES(?1,'1') ON CONFLICT(key) DO UPDATE SET value='1'",
+        [INTRO_SEEN_KEY],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Disable Digimon mode inside an active SQLite write transaction (e.g. when the user explicitly
+/// imports or selects a regular pet from the library), preserving all evolution progress.
+pub(crate) fn disable_in_tx(conn: &rusqlite::Connection) -> Result<()> {
+    let raw: Option<String> = conn
+        .query_row("SELECT value FROM kv WHERE key=?1", [CONFIG_KEY], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let Some(text) = raw else {
+        return Ok(());
+    };
+    let Ok(mut cfg) = serde_json::from_str::<DigimonConfig>(&text) else {
+        return Ok(());
+    };
+    if !cfg.enabled {
+        return Ok(());
+    }
+    cfg.enabled = false;
+    cfg.dev_evolve_prompt = false;
+    conn.execute(
+        "INSERT INTO kv(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [CONFIG_KEY, &serde_json::to_string(&cfg)?],
+    )?;
+    Ok(())
 }
 
 pub fn load_config(store: &Store) -> Result<DigimonConfig> {
@@ -445,12 +658,20 @@ pub fn load_config(store: &Store) -> Result<DigimonConfig> {
     {
         config.preview_stage = None;
     }
+    if let Some(stage) = config.evolved_stage
+        && usize::from(stage) >= STAGE_COUNT
+    {
+        config.evolved_stage = Some((STAGE_COUNT - 1) as u8);
+    }
     Ok(config)
 }
 
 pub fn save_config(store: &Store, config: &DigimonConfig) -> Result<()> {
     stages_for_line(&config.line_id)?;
     if let Some(stage) = config.preview_stage {
+        ensure!(usize::from(stage) < STAGE_COUNT, "无效的进化阶段索引");
+    }
+    if let Some(stage) = config.evolved_stage {
         ensure!(usize::from(stage) < STAGE_COUNT, "无效的进化阶段索引");
     }
     let tx = store.write_transaction()?;
@@ -478,12 +699,20 @@ fn initial_started_at(store: &Store) -> Result<i64> {
 }
 
 fn ensure_started_at(store: &Store, config: &mut DigimonConfig) -> Result<()> {
+    let mut dirty = false;
     if config.enabled && config.started_at.is_none() {
         config.started_at = Some(initial_started_at(store)?);
         config.preview_stage = None;
-        if store.db.transaction_state(None::<&str>)? != rusqlite::TransactionState::Write {
-            save_config(store, config)?;
-        }
+        config.evolved_stage = Some(0);
+        dirty = true;
+    } else if config.enabled && config.evolved_stage.is_none() {
+        // Legacy v0.2.24 Digimon users who already accumulated tokens keep their reached stage.
+        let tokens = tokens_since(store, config.started_at)?;
+        config.evolved_stage = Some(stage_index_for_tokens(tokens));
+        dirty = true;
+    }
+    if dirty && store.db.transaction_state(None::<&str>)? != rusqlite::TransactionState::Write {
+        save_config(store, config)?;
     }
     Ok(())
 }
@@ -532,59 +761,67 @@ fn build_status_with_dev(
     dev_mode: bool,
 ) -> Result<DigimonStatus> {
     let stages = stages_for_line(&config.line_id)?;
-    let natural_index = stage_index_for_tokens(tokens);
+    let max_idx = (stages.len() - 1) as u8;
+    let reachable_index = stage_index_for_tokens(tokens).min(max_idx);
+    let evolved_index = config.evolved_stage.unwrap_or(0).min(max_idx);
+    let natural_index = evolved_index;
     let preview_stage = config
         .preview_stage
-        .filter(|s| (dev_mode || *s <= natural_index) && usize::from(*s) < stages.len());
-    let active_index = preview_stage.unwrap_or(natural_index);
+        .filter(|s| (dev_mode || *s <= evolved_index) && usize::from(*s) < stages.len());
+    let active_index = preview_stage.unwrap_or(evolved_index);
     let active = &stages[usize::from(active_index)];
-    let next = stages.get(usize::from(natural_index) + 1);
-    let natural_current = &stages[usize::from(natural_index)];
+    let evolved_current = &stages[usize::from(evolved_index)];
+    let next = stages.get(usize::from(evolved_index) + 1);
+    let dev_evolve_prompt = dev_mode && config.dev_evolve_prompt;
+    let pending_evolutions = reachable_index.saturating_sub(evolved_index);
+    let evolve_target = if evolved_index < reachable_index {
+        stages.get(usize::from(evolved_index) + 1)
+    } else if dev_evolve_prompt {
+        stages.get((usize::from(active_index) + 1) % stages.len())
+    } else {
+        None
+    };
+    let can_evolve = evolve_target.is_some();
     let (
         current_threshold,
         next_threshold,
         tokens_in_stage,
         tokens_to_next,
+        overflow_tokens,
         progress,
         is_max_stage,
     ) = match next {
         Some(next_stage) => {
             let span = next_stage
                 .threshold
-                .saturating_sub(natural_current.threshold)
+                .saturating_sub(evolved_current.threshold)
                 .max(1);
-            let in_stage = tokens.saturating_sub(natural_current.threshold);
+            let in_stage = tokens.saturating_sub(evolved_current.threshold);
             let remaining = next_stage.threshold.saturating_sub(tokens);
+            let overflow = tokens.saturating_sub(next_stage.threshold);
             let ratio = (in_stage as f64 / span as f64).clamp(0.0, 1.0);
             (
-                natural_current.threshold,
+                evolved_current.threshold,
                 Some(next_stage.threshold),
                 in_stage,
                 remaining,
+                overflow,
                 ratio,
                 false,
             )
         }
         None => (
-            natural_current.threshold,
+            evolved_current.threshold,
             None,
-            tokens.saturating_sub(natural_current.threshold),
+            tokens.saturating_sub(evolved_current.threshold),
+            0,
             0,
             1.0,
             true,
         ),
     };
     let (line_name, line_name_en) = line_display(&config.line_id);
-    let skills = DigimonStageSkills {
-        working: active.working.into(),
-        working_en: active.working_en.into(),
-        working_alt: active.working_alt.map(str::to_owned),
-        working_alt_en: active.working_alt_en.map(str::to_owned),
-        tool: active.tool.into(),
-        tool_en: active.tool_en.into(),
-        thinking: String::new(),
-        thinking_en: String::new(),
-    };
+    let skills = active.to_skills();
     let summaries = stages
         .iter()
         .map(|s| DigimonStageSummary {
@@ -596,18 +833,9 @@ fn build_status_with_dev(
             level_en: s.level_en.into(),
             threshold: s.threshold,
             accent_hex: s.accent_hex.into(),
-            unlocked: tokens >= s.threshold,
+            unlocked: s.index <= evolved_index,
             active: s.index == active_index,
-            skills: DigimonStageSkills {
-                working: s.working.into(),
-                working_en: s.working_en.into(),
-                working_alt: s.working_alt.map(str::to_owned),
-                working_alt_en: s.working_alt_en.map(str::to_owned),
-                tool: s.tool.into(),
-                tool_en: s.tool_en.into(),
-                thinking: String::new(),
-                thinking_en: String::new(),
-            },
+            skills: s.to_skills(),
         })
         .collect();
     Ok(DigimonStatus {
@@ -624,7 +852,19 @@ fn build_status_with_dev(
         dev_animations: Vec::new(),
         lifetime_tokens: tokens,
         natural_stage_index: natural_index,
+        evolved_stage_index: evolved_index,
+        reachable_stage_index: reachable_index,
         active_stage_index: active_index,
+        can_evolve,
+        pending_evolutions,
+        overflow_tokens,
+        dev_evolve_prompt,
+        evolve_target_stage_index: evolve_target.map(|s| s.index),
+        evolve_target_stage_id: evolve_target.map(|s| s.stage_id.into()),
+        evolve_target_stage_name: evolve_target.map(|s| s.name.into()),
+        evolve_target_stage_name_en: evolve_target.map(|s| s.name_en.into()),
+        evolve_target_stage_level: evolve_target.map(|s| s.level.into()),
+        evolve_target_stage_level_en: evolve_target.map(|s| s.level_en.into()),
         stage_id: active.stage_id.into(),
         stage_name: active.name.into(),
         stage_name_en: active.name_en.into(),
@@ -694,6 +934,7 @@ fn build_dev_animations(
             alt_row: None,
             alt_frames: None,
             alt_frame_durations_ms: Vec::new(),
+            extra_rows: Vec::new(),
             skill_name,
             vfx,
             alt_vfx: None,
@@ -702,7 +943,8 @@ fn build_dev_animations(
 
     let (work_vfx, alt_vfx) = vfx_for_phase(status, Some(Phase::Working));
     let (tool_vfx, _) = vfx_for_phase(status, Some(Phase::Tool));
-    let mut list = Vec::with_capacity(9);
+    let work_skills = working_skill_list(&status.skills);
+    let mut list = Vec::with_capacity(7 + work_skills.len());
     list.push(make_slot(
         "running",
         &status.skills.working,
@@ -711,20 +953,21 @@ fn build_dev_animations(
         Some(status.skills.working.clone()),
         work_vfx,
     ));
-    if let Some(alt) = status
-        .skills
-        .working_alt
-        .as_deref()
-        .filter(|s| !s.is_empty())
-    {
-        list.push(make_slot(
-            "running",
-            alt,
-            2,
-            8,
-            Some(alt.to_owned()),
-            alt_vfx,
-        ));
+    for (extra_idx, skill) in work_skills.iter().skip(1).enumerate() {
+        if let Some(row) = working_extra_row_index(extra_idx) {
+            list.push(make_slot(
+                "running",
+                skill,
+                row,
+                8,
+                Some(skill.clone()),
+                if extra_idx == 0 {
+                    alt_vfx.clone()
+                } else {
+                    None
+                },
+            ));
+        }
     }
     list.push(make_slot(
         "working",
@@ -779,7 +1022,7 @@ fn read_stage_from_archive(line_id: &str, stage: &StageSpec) -> Result<(StageMan
     let manifest: StageManifest =
         serde_json::from_slice(&manifest_bytes).context("数码兽阶段配置无效")?;
     ensure!(
-        manifest.columns >= 1 && manifest.columns <= 16 && manifest.rows == 9,
+        manifest.columns >= 1 && manifest.columns <= 16 && manifest.rows >= 9,
         "数码兽图集行列配置无效"
     );
     ensure!(
@@ -988,16 +1231,12 @@ pub fn ensure_stage_pet(
         imported_at: String::new(),
         id: format!("digimon-{line_id}-{}", stage.stage_id),
         display_name: format!("{} · {}", stage.name, stage.level),
-        description: match stage.working_alt {
-            Some(alt) => format!(
-                "实验性数码兽桌宠（{}）：进行中 {} / {} · 执行工具 {}",
-                stage.name_en, stage.working, alt, stage.tool
-            ),
-            None => format!(
-                "实验性数码兽桌宠（{}）：进行中 {} · 执行工具 {}",
-                stage.name_en, stage.working, stage.tool
-            ),
-        },
+        description: format!(
+            "数码兽桌宠（{}）：进行中 {} · 执行工具 {}",
+            stage.name_en,
+            stage.working_skills_zh().join(" / "),
+            stage.tool
+        ),
         content_hash: expected_content,
         sprite_hash,
         sprite_path: sprite_path.to_string_lossy().into_owned(),
@@ -1109,10 +1348,12 @@ fn configure_with_dev(store: &Store, params: &Value, dev_mode: bool) -> Result<V
     let mut config = load_config(store)?;
     if let Some(enabled) = params.get("enabled").and_then(Value::as_bool) {
         config.enabled = enabled;
+        if !enabled {
+            config.dev_evolve_prompt = false;
+        }
     }
-    if config.enabled && config.started_at.is_none() {
-        config.started_at = Some(initial_started_at(store)?);
-        config.preview_stage = None;
+    if config.enabled {
+        ensure_started_at(store, &mut config)?;
     }
     if let Some(line_id) = params.get("lineId").and_then(Value::as_str) {
         let normalized = normalize_line_id(line_id);
@@ -1122,13 +1363,19 @@ fn configure_with_dev(store: &Store, params: &Value, dev_mode: bool) -> Result<V
     if let Some(always) = params.get("alwaysShowProgress").and_then(Value::as_bool) {
         config.always_show_progress = always;
     }
+    if let Some(prompt) = params.get("devEvolvePrompt").and_then(Value::as_bool) {
+        if prompt {
+            ensure!(dev_mode, "仅开发版支持模拟可进化提示");
+        }
+        config.dev_evolve_prompt = dev_mode && prompt;
+    }
     if let Some(preview) = params.get("previewStage") {
         if preview.is_null() {
             config.preview_stage = None;
         } else if let Some(idx) = preview.as_u64() {
             let idx = u8::try_from(idx).context("无效的进化阶段索引")?;
             ensure!(usize::from(idx) < STAGE_COUNT, "无效的进化阶段索引");
-            let max_unlocked = stage_index_for_tokens(tokens_since(store, config.started_at)?);
+            let max_unlocked = config.evolved_stage.unwrap_or(0);
             if !dev_mode {
                 ensure!(idx <= max_unlocked, "该进化阶段尚未解锁");
             }
@@ -1136,6 +1383,9 @@ fn configure_with_dev(store: &Store, params: &Value, dev_mode: bool) -> Result<V
         } else {
             bail!("previewStage 必须是阶段编号或 null");
         }
+    }
+    if params.get("introSeen").and_then(Value::as_bool) == Some(true) || config.enabled {
+        mark_intro_seen(store)?;
     }
     save_config(store, &config)?;
     let st = status_with_dev(store, dev_mode)?;
@@ -1155,6 +1405,65 @@ fn configure_with_dev(store: &Store, params: &Value, dev_mode: bool) -> Result<V
     }))
 }
 
+pub fn evolve(store: &Store, params: &Value) -> Result<Value> {
+    evolve_with_dev(store, params, dev_preview_enabled())
+}
+
+fn evolve_with_dev(store: &Store, params: &Value, dev_mode: bool) -> Result<Value> {
+    let mut config = load_config(store)?;
+    ensure!(config.enabled, "请先启用数码兽桌宠");
+    ensure_started_at(store, &mut config)?;
+    let tokens = tokens_since(store, config.started_at)?;
+    let stages = stages_for_line(&config.line_id)?;
+    let max_idx = (stages.len() - 1) as u8;
+    let reachable = stage_index_for_tokens(tokens).min(max_idx);
+    let evolved = config.evolved_stage.unwrap_or(0).min(max_idx);
+    let active_before = config
+        .preview_stage
+        .filter(|s| (dev_mode || *s <= evolved) && usize::from(*s) < stages.len())
+        .unwrap_or(evolved);
+    let dev_simulate = params
+        .get("devSimulate")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if dev_simulate {
+        ensure!(dev_mode, "仅开发版支持调试进化");
+    }
+
+    let (from_stage, to_stage, simulated) = if !dev_simulate && evolved < reachable {
+        let next = (evolved + 1).min(reachable);
+        config.evolved_stage = Some(next);
+        config.preview_stage = None;
+        config.dev_evolve_prompt = false;
+        (active_before, next, false)
+    } else if dev_mode && (dev_simulate || config.dev_evolve_prompt) {
+        let next = ((usize::from(active_before) + 1) % stages.len()) as u8;
+        config.preview_stage = if next == evolved { None } else { Some(next) };
+        config.dev_evolve_prompt = false;
+        (active_before, next, true)
+    } else {
+        bail!("当前尚未达到进化所需 Token");
+    };
+
+    save_config(store, &config)?;
+    let (from_pet, _) = ensure_stage_pet(store, &config.line_id, from_stage)?;
+    let (to_pet, _) = ensure_stage_pet(store, &config.line_id, to_stage)?;
+    let st = status_with_dev(store, dev_mode)?;
+    Ok(json!({
+        "digimon": st,
+        "selection": {
+            "pet": to_pet,
+            "error": null,
+            "digimon": st,
+        },
+        "evolvedFromStageIndex": from_stage,
+        "evolvedToStageIndex": to_stage,
+        "fromPet": from_pet,
+        "toPet": to_pet,
+        "simulated": simulated,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1162,7 +1471,7 @@ mod tests {
     use crate::usage;
 
     #[test]
-    fn evolution_curve_scales_from_easy_to_hard_up_to_10b_mega() {
+    fn evolution_curve_scales_from_easy_to_hard_up_to_15b_mega_x() {
         assert_eq!(stage_index_for_tokens(0), 0);
         assert_eq!(stage_index_for_tokens(299_999_999), 0);
         assert_eq!(stage_index_for_tokens(300_000_000), 1);
@@ -1174,7 +1483,9 @@ mod tests {
         assert_eq!(stage_index_for_tokens(5_500_000_000), 4);
         assert_eq!(stage_index_for_tokens(9_999_999_999), 4);
         assert_eq!(stage_index_for_tokens(10_000_000_000), 5);
-        assert_eq!(stage_index_for_tokens(25_000_000_000), 5);
+        assert_eq!(stage_index_for_tokens(14_999_999_999), 5);
+        assert_eq!(stage_index_for_tokens(15_000_000_000), 6);
+        assert_eq!(stage_index_for_tokens(25_000_000_000), 6);
 
         // Strictly increasing deltas between consecutive stages (easy -> hard).
         let deltas: Vec<u64> = AGUMON_STAGES
@@ -1188,31 +1499,108 @@ mod tests {
                 700_000_000,
                 1_500_000_000,
                 3_000_000_000,
-                4_500_000_000
+                4_500_000_000,
+                5_000_000_000
             ]
         );
         assert!(deltas.windows(2).all(|w| w[1] > w[0]));
 
-        let cfg = DigimonConfig {
+        let cfg_greymon = DigimonConfig {
             enabled: true,
+            evolved_stage: Some(3),
             ..Default::default()
         };
-        let mid_greymon = build_status(&cfg, 4_000_000_000).unwrap();
+        let mid_greymon = build_status(&cfg_greymon, 4_000_000_000).unwrap();
         assert_eq!(mid_greymon.stage_id, "greymon");
         assert!((mid_greymon.progress - 0.5).abs() < 1e-6);
         assert_eq!(mid_greymon.next_stage_name.as_deref(), Some("机械暴龙兽"));
         assert_eq!(mid_greymon.tokens_to_next, 1_500_000_000);
+        assert!(!mid_greymon.can_evolve);
 
-        let mega = build_status(&cfg, 12_500_000_000).unwrap();
-        assert_eq!(mega.stage_id, "wargreymon");
-        assert!(mega.is_max_stage);
-        assert_eq!(mega.progress, 1.0);
-        assert!(mega.next_threshold.is_none());
+        let cfg_mega = DigimonConfig {
+            enabled: true,
+            evolved_stage: Some(5),
+            ..Default::default()
+        };
+        let mid_mega = build_status(&cfg_mega, 12_500_000_000).unwrap();
+        assert_eq!(mid_mega.stage_id, "wargreymon");
+        assert!(!mid_mega.is_max_stage);
+        assert!((mid_mega.progress - 0.5).abs() < 1e-6);
+        assert_eq!(mid_mega.next_threshold, Some(15_000_000_000));
+        assert_eq!(mid_mega.next_stage_name.as_deref(), Some("战斗暴龙兽X"));
+        assert!(!mid_mega.can_evolve);
+
+        let ready_mega_x = build_status(&cfg_mega, 15_000_000_000).unwrap();
+        assert!(ready_mega_x.can_evolve);
+        assert_eq!(ready_mega_x.evolve_target_stage_index, Some(6));
+        assert_eq!(
+            ready_mega_x.evolve_target_stage_id.as_deref(),
+            Some("wargreymon-x")
+        );
+
+        let cfg_mega_x = DigimonConfig {
+            enabled: true,
+            evolved_stage: Some(6),
+            ..Default::default()
+        };
+        let mega_x = build_status(&cfg_mega_x, 18_500_000_000).unwrap();
+        assert_eq!(mega_x.stage_id, "wargreymon-x");
+        assert!(mega_x.is_max_stage);
+        assert_eq!(mega_x.progress, 1.0);
+        assert!(mega_x.next_threshold.is_none());
+        assert!(!mega_x.can_evolve);
     }
 
     #[test]
-    fn digimon_configuration_tokens_and_asset_extraction_roundtrip() {
+    fn new_user_defaults_to_digimon_while_existing_user_keeps_classic_pet_and_gets_intro() {
+        // Brand-new store -> Digimon enabled by default, intro already marked seen.
+        let fresh_dir = tempfile::tempdir().unwrap();
+        let fresh_store = Store::open(fresh_dir.path()).unwrap();
+        let fresh_st = status(&fresh_store).unwrap();
+        assert!(fresh_st.enabled);
+        assert_eq!(fresh_st.stage_id, "botamon");
+        assert_eq!(fresh_st.evolved_stage_index, 0);
+        assert!(intro_seen(&fresh_store).unwrap());
+
+        // Existing user database (had last-run-version before upgrading, no pet.digimon.v1) ->
+        // Digimon stays off and intro is not yet seen so post-update popup triggers once.
+        let existing_dir = tempfile::tempdir().unwrap();
+        {
+            let conn =
+                rusqlite::Connection::open(existing_dir.path().join("aieyes.sqlite")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE kv(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+                 INSERT INTO kv(key,value) VALUES('last-run-version','0.2.23');",
+            )
+            .unwrap();
+        }
+        let existing_store = Store::open(existing_dir.path()).unwrap();
+        let existing_st = status(&existing_store).unwrap();
+        assert!(!existing_st.enabled);
+        assert!(!intro_seen(&existing_store).unwrap());
+
+        let mut engine = crate::Engine::open(existing_dir.path()).unwrap();
+        let launch = engine.call("app.launch", json!({})).unwrap();
+        assert_eq!(launch["updated"], true);
+        assert_eq!(launch["showDigimonIntro"], true);
+
+        // Dismissing intro marks it seen permanently.
+        configure(&existing_store, &json!({"introSeen": true})).unwrap();
+        assert!(intro_seen(&existing_store).unwrap());
+    }
+
+    #[test]
+    fn digimon_manual_evolution_preserves_overflow_tokens_and_evolves_step_by_step() {
         let dir = tempfile::tempdir().unwrap();
+        // Simulate an existing user who enables Digimon after historical events already exist.
+        {
+            let conn = rusqlite::Connection::open(dir.path().join("aieyes.sqlite")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE kv(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+                 INSERT INTO kv(key,value) VALUES('last-run-version','0.2.24');",
+            )
+            .unwrap();
+        }
         let store = Store::open(dir.path()).unwrap();
         assert!(!status(&store).unwrap().enabled);
 
@@ -1258,6 +1646,8 @@ mod tests {
         assert_eq!(configured["digimon"]["lifetimeTokens"], 0);
         assert_eq!(configured["digimon"]["stageId"], "botamon");
         assert_eq!(configured["digimon"]["naturalStageIndex"], 0);
+        assert_eq!(configured["digimon"]["evolvedStageIndex"], 0);
+        assert_eq!(configured["digimon"]["canEvolve"], false);
         assert_eq!(
             configured["selection"]["pet"]["id"],
             "digimon-agumon-botamon"
@@ -1286,14 +1676,15 @@ mod tests {
                 .starts_with("data:image/png;base64,")
         );
         assert!(current_with_img.get("vfxImageDataUrl").is_none());
-        // Locked stages cannot be selected right after enabling.
+        // Locked stages and premature evolve are rejected.
         assert!(configure(&store, &json!({"previewStage": 1})).is_err());
+        assert!(evolve_with_dev(&store, &json!({}), false).is_err());
 
         // Backfilling older logs after enabling must also be ignored.
         insert("ev-backfill", started_at - 10, 400_000_000, 0, 0);
         assert_eq!(status(&store).unwrap().lifetime_tokens, 0);
 
-        // New tokens consumed from started_at onward evolve Digimon naturally to Agumon (Stage 2).
+        // Consume 1.2B tokens (crossing BOTH Koromon 300M and Agumon 1.0B) without clicking Evolve yet.
         insert(
             "ev-new-1",
             started_at,
@@ -1301,13 +1692,46 @@ mod tests {
             300_000_000,
             300_000_000,
         );
-        let evolved = status(&store).unwrap();
-        assert_eq!(evolved.lifetime_tokens, 1_200_000_000);
-        assert_eq!(evolved.stage_id, "agumon");
-        assert_eq!(evolved.natural_stage_index, 2);
+        let ready = status(&store).unwrap();
+        assert_eq!(ready.lifetime_tokens, 1_200_000_000);
+        // Pet stays at Botamon until user clicks Evolve, with can_evolve = true & overflow tracked!
+        assert_eq!(ready.stage_id, "botamon");
+        assert_eq!(ready.evolved_stage_index, 0);
+        assert_eq!(ready.reachable_stage_index, 2);
+        assert!(ready.can_evolve);
+        assert_eq!(ready.pending_evolutions, 2);
+        assert_eq!(ready.evolve_target_stage_index, Some(1));
+        assert_eq!(ready.evolve_target_stage_id.as_deref(), Some("koromon"));
+        assert_eq!(ready.overflow_tokens, 900_000_000);
+        assert_eq!(ready.progress, 1.0);
 
-        // Locked stage selection is rejected; switching among unlocked stages works without
-        // mutating natural evolution progress.
+        // First evolve: Botamon (0) -> Koromon (1), step-by-step; overflow tokens carry over so Agumon (2) is immediately ready too.
+        let step1 = evolve_with_dev(&store, &json!({}), false).unwrap();
+        assert_eq!(step1["evolvedFromStageIndex"], 0);
+        assert_eq!(step1["evolvedToStageIndex"], 1);
+        assert_eq!(step1["fromPet"]["id"], "digimon-agumon-botamon");
+        assert_eq!(step1["toPet"]["id"], "digimon-agumon-koromon");
+        assert_eq!(step1["simulated"], false);
+        assert_eq!(step1["digimon"]["stageId"], "koromon");
+        assert_eq!(step1["digimon"]["evolvedStageIndex"], 1);
+        assert_eq!(step1["digimon"]["canEvolve"], true);
+        assert_eq!(step1["digimon"]["pendingEvolutions"], 1);
+        assert_eq!(step1["digimon"]["evolveTargetStageIndex"], 2);
+        assert_eq!(step1["digimon"]["overflowTokens"], 200_000_000);
+
+        // Second evolve: Koromon (1) -> Agumon (2); the 200M overflow tokens count directly toward Greymon (2.5B)!
+        let step2 = evolve_with_dev(&store, &json!({}), false).unwrap();
+        assert_eq!(step2["evolvedFromStageIndex"], 1);
+        assert_eq!(step2["evolvedToStageIndex"], 2);
+        assert_eq!(step2["digimon"]["stageId"], "agumon");
+        assert_eq!(step2["digimon"]["evolvedStageIndex"], 2);
+        assert_eq!(step2["digimon"]["canEvolve"], false);
+        assert_eq!(step2["digimon"]["pendingEvolutions"], 0);
+        assert_eq!(step2["digimon"]["tokensInStage"], 200_000_000);
+        assert_eq!(step2["digimon"]["tokensToNext"], 1_300_000_000);
+
+        // Locked stage selection is rejected; switching among evolved stages works without
+        // mutating evolution progress.
         assert!(configure(&store, &json!({"previewStage": 5})).is_err());
         let preview = configure(&store, &json!({"previewStage": 1})).unwrap();
         assert_eq!(preview["digimon"]["stageId"], "koromon");
@@ -1315,12 +1739,12 @@ mod tests {
         assert_eq!(preview["digimon"]["activeStageIndex"], 1);
         assert_eq!(preview["digimon"]["previewStage"], 1);
 
-        // Selecting the current natural stage clears the manual override back to auto-evolution.
+        // Selecting the current evolved stage clears the manual override back to normal.
         let natural = configure(&store, &json!({"previewStage": 2})).unwrap();
         assert_eq!(natural["digimon"]["stageId"], "agumon");
         assert_eq!(natural["digimon"]["previewStage"], Value::Null);
 
-        // Turning off restores regular pet selection while preserving started_at & progress on re-enable.
+        // Turning off restores regular pet selection while preserving started_at, evolved_stage & progress on re-enable.
         let disabled = configure(&store, &json!({"enabled": false, "previewStage": null})).unwrap();
         assert_eq!(disabled["digimon"]["enabled"], false);
         assert_eq!(disabled["selection"]["pet"]["id"], "yuexinmiao1");
@@ -1328,6 +1752,7 @@ mod tests {
         assert_eq!(reenabled["digimon"]["startedAt"], started_at);
         assert_eq!(reenabled["digimon"]["lifetimeTokens"], 1_200_000_000);
         assert_eq!(reenabled["digimon"]["stageId"], "agumon");
+        assert_eq!(reenabled["digimon"]["evolvedStageIndex"], 2);
     }
 
     #[test]
@@ -1353,7 +1778,7 @@ mod tests {
         // Simulate v0.2.23 saved config without startedAt and with an old stage override.
         let tx = store.write_transaction().unwrap();
         tx.execute(
-            "INSERT INTO kv(key,value) VALUES(?1,?2)",
+            "INSERT OR REPLACE INTO kv(key,value) VALUES(?1,?2)",
             [
                 CONFIG_KEY,
                 r#"{"enabled":true,"lineId":"agumon","alwaysShowProgress":true,"previewStage":2}"#,
@@ -1367,12 +1792,33 @@ mod tests {
         assert!(migrated.started_at.is_some());
         assert_eq!(migrated.lifetime_tokens, 0);
         assert_eq!(migrated.stage_id, "botamon");
+        assert_eq!(migrated.evolved_stage_index, 0);
         assert_eq!(migrated.preview_stage, None);
         assert_eq!(load_config(&store).unwrap().started_at, migrated.started_at);
+
+        // Simulate v0.2.24 saved config with startedAt and 500M tokens but no evolvedStage yet:
+        // migrates evolvedStage = 1 (Koromon) without regressing.
+        let started_before = crate::models::now() - 300;
+        let tx = store.write_transaction().unwrap();
+        tx.execute(
+            "INSERT OR REPLACE INTO kv(key,value) VALUES(?1,?2)",
+            [
+                CONFIG_KEY,
+                &format!(
+                    r#"{{"enabled":true,"lineId":"agumon","alwaysShowProgress":true,"startedAt":{started_before}}}"#
+                ),
+            ],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let v24 = status(&store).unwrap();
+        assert_eq!(v24.evolved_stage_index, 1);
+        assert_eq!(v24.stage_id, "koromon");
+        assert!(!v24.can_evolve);
     }
 
     #[test]
-    fn all_six_stages_extract_and_project_official_skills_for_active_phases() {
+    fn all_seven_stages_extract_and_project_official_skills_for_active_phases() {
         use crate::sessions::{LiveSession, Phase, Snapshot};
 
         let dir = tempfile::tempdir().unwrap();
@@ -1391,7 +1837,8 @@ mod tests {
         for stage in AGUMON_STAGES {
             let (manifest, raw) = read_stage_from_archive(DEFAULT_LINE_ID, stage).unwrap();
             assert_eq!(manifest.stage_id, stage.stage_id);
-            assert_eq!(manifest.rows, 9);
+            let expected_min_rows = 9 + stage.working_extras.len().saturating_sub(1) as u32;
+            assert!(manifest.rows >= expected_min_rows);
             assert!(manifest.columns >= 6 && manifest.cell_width > 0 && manifest.cell_height > 0);
             assert_eq!((manifest.cell_width, manifest.cell_height), (528, 256));
             assert_eq!(manifest.anchor_width, Some(192));
@@ -1406,9 +1853,8 @@ mod tests {
             assert_eq!(width, manifest.cell_width * manifest.columns);
             assert_eq!(height, manifest.cell_height * manifest.rows);
 
-            let pet = if stage.index == 0 {
-                // Full WebP -> RGBA PNG extraction & data-URL encoding check (agumon & wargreymon
-                // are also extracted end-to-end in the configuration roundtrip test).
+            let pet = if stage.index == 0 || stage.index == 6 {
+                // Full WebP -> RGBA PNG extraction & data-URL encoding check (including 10-row WarGreymon X).
                 let asset = stage_asset(&store, Some(DEFAULT_LINE_ID), stage.stage_id).unwrap();
                 let extracted: ImportedPet = serde_json::from_value(asset["pet"].clone()).unwrap();
                 assert!(
@@ -1448,6 +1894,7 @@ mod tests {
 
             let cfg = DigimonConfig {
                 enabled: true,
+                evolved_stage: Some(stage.index),
                 preview_stage: Some(stage.index),
                 ..Default::default()
             };
@@ -1456,19 +1903,19 @@ mod tests {
             let working =
                 crate::pets::project_for_pet(&make_snapshot(Phase::Working), Some(&pet), Some(&st));
             assert_eq!(working.row, 1);
-            match stage.working_alt {
-                Some(alt) => {
-                    assert_eq!(
-                        working.skill_name.as_deref(),
-                        Some(format!("{} / {alt}", stage.working).as_str())
-                    );
-                    assert_eq!(working.alt_row, Some(2));
-                    assert!(working.alt_frames.unwrap_or(0) > 0);
-                }
-                None => {
-                    assert_eq!(working.skill_name.as_deref(), Some(stage.working));
-                    assert_eq!(working.alt_row, None);
-                }
+            assert_eq!(
+                working.skill_name.as_deref(),
+                Some(stage.working_skills_zh().join(" / ").as_str())
+            );
+            let expected_extra_rows: Vec<u8> = (0..stage.working_extras.len())
+                .filter_map(working_extra_row_index)
+                .collect();
+            let actual_extra_rows: Vec<u8> = working.extra_rows.iter().map(|r| r.row).collect();
+            assert_eq!(actual_extra_rows, expected_extra_rows);
+            assert_eq!(working.alt_row, expected_extra_rows.first().copied());
+            for extra in &working.extra_rows {
+                assert!(extra.frames > 0);
+                assert_eq!(extra.frame_durations_ms.len(), usize::from(extra.frames));
             }
 
             let tool =
@@ -1529,15 +1976,48 @@ mod tests {
         assert_eq!(mg_anims[2]["row"], 7);
         assert!(mg_anims.iter().all(|a| a.get("vfx").is_none()));
 
+        let wgx = configure_with_dev(&store, &json!({"previewStage": 6}), true).unwrap();
+        assert_eq!(wgx["digimon"]["stageId"], "wargreymon-x");
+        assert_eq!(wgx["selection"]["pet"]["id"], "digimon-agumon-wargreymon-x");
+        assert_eq!(wgx["selection"]["pet"]["rows"], 10);
+        let wgx_anims = wgx["digimon"]["devAnimations"].as_array().unwrap();
+        assert_eq!(wgx_anims.len(), 10);
+        assert_eq!(wgx_anims[0]["row"], 1);
+        assert_eq!(wgx_anims[1]["row"], 2);
+        assert_eq!(wgx_anims[2]["row"], 9);
+        assert_eq!(wgx_anims[3]["row"], 7);
+
         let agu = configure_with_dev(&store, &json!({"previewStage": 2}), true).unwrap();
         assert_eq!(agu["digimon"]["stageId"], "agumon");
         assert_eq!(agu["digimon"]["devAnimations"].as_array().unwrap().len(), 8);
 
-        // Production mode still blocks locked stages and omits devAnimations.
-        assert!(configure_with_dev(&store, &json!({"previewStage": 5}), false).is_err());
+        // Production mode still blocks locked stages, dev prompt, dev simulate, and omits devAnimations.
+        assert!(configure_with_dev(&store, &json!({"previewStage": 6}), false).is_err());
+        assert!(configure_with_dev(&store, &json!({"devEvolvePrompt": true}), false).is_err());
+        assert!(evolve_with_dev(&store, &json!({"devSimulate": true}), false).is_err());
         let prod = status_with_dev(&store, false).unwrap();
         assert!(!prod.dev_mode);
         assert!(prod.dev_animations.is_empty());
+
+        // Dev mode can toggle simulated evolution prompt and step through stages including wrap-around.
+        let prompted = configure_with_dev(&store, &json!({"devEvolvePrompt": true}), true).unwrap();
+        assert_eq!(prompted["digimon"]["canEvolve"], true);
+        assert_eq!(prompted["digimon"]["devEvolvePrompt"], true);
+        assert_eq!(prompted["digimon"]["evolveTargetStageIndex"], 3);
+        let sim = evolve_with_dev(&store, &json!({}), true).unwrap();
+        assert_eq!(sim["simulated"], true);
+        assert_eq!(sim["evolvedFromStageIndex"], 2);
+        assert_eq!(sim["evolvedToStageIndex"], 3);
+        assert_eq!(sim["digimon"]["stageId"], "greymon");
+        assert!(sim["digimon"]["devEvolvePrompt"].is_null());
+        assert_eq!(sim["digimon"]["canEvolve"], false);
+
+        // Wrap-around from WarGreymon X (6) -> Botamon (0) in dev mode.
+        configure_with_dev(&store, &json!({"previewStage": 6}), true).unwrap();
+        let wrap = evolve_with_dev(&store, &json!({"devSimulate": true}), true).unwrap();
+        assert_eq!(wrap["evolvedFromStageIndex"], 6);
+        assert_eq!(wrap["evolvedToStageIndex"], 0);
+        assert_eq!(wrap["digimon"]["stageId"], "botamon");
     }
 
     #[test]
@@ -1547,7 +2027,7 @@ mod tests {
         let started_at = crate::models::now() - 600;
         let tx = store.write_transaction().unwrap();
         tx.execute(
-            "INSERT INTO kv(key,value) VALUES(?1,?2)",
+            "INSERT OR REPLACE INTO kv(key,value) VALUES(?1,?2)",
             [
                 CONFIG_KEY,
                 &format!(

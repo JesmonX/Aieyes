@@ -3,8 +3,11 @@
   const sprite = document.querySelector('#pet-sprite'),ball = document.querySelector('#ball');
   const ambientBar = document.querySelector('#digimon-ambient'),ambientFill = document.querySelector('#digimon-ambient-fill');
   const hoverCard = document.querySelector('#digimon-hover-card');
+  const evolveBubble = document.querySelector('#digimon-evolve-bubble');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const EVOLUTION_DURATION_MS = 2400;
   let state = null,digimon = null,hovered = false,start = 0,timer = null,enabled = false,frames = [],assetMeta = null,assetKey = null,loading = null,scale = 1,painted = null,animationSignature = '';
+  let evolving = null,evolveBusy = false;
   const context = sprite?.getContext('2d', { alpha: true });
   const frame = window.AieyesPetAnimation.frame;
   function compactTokens(value) {
@@ -18,6 +21,10 @@
     if (!d?.skills) return '';
     const en = AieyesI18n.locale === 'en';
     if (behavior === 'running') {
+      const all = en
+        ? (Array.isArray(d.skills.workingAllEn) && d.skills.workingAllEn.length ? d.skills.workingAllEn : d.skills.workingAll)
+        : (Array.isArray(d.skills.workingAll) && d.skills.workingAll.length ? d.skills.workingAll : d.skills.workingAllEn);
+      if (Array.isArray(all) && all.length) return all.filter(Boolean).join(' / ');
       const primary = en ? (d.skills.workingEn || d.skills.working || '') : (d.skills.working || '');
       const alt = en ? (d.skills.workingAltEn || d.skills.workingAlt || '') : (d.skills.workingAlt || '');
       return primary && alt ? `${primary} / ${alt}` : primary;
@@ -26,31 +33,79 @@
     if (behavior === 'thinking') return en ? (d.skills.thinkingEn || d.skills.thinking || '') : (d.skills.thinking || '');
     return '';
   }
+  async function triggerEvolveClick() {
+    if (evolveBusy || evolving) return;
+    evolveBusy = true;
+    renderDigimonHud();
+    try {
+      if (window.__TAURI__?.core?.invoke) {
+        await window.__TAURI__.core.invoke('desktop_action', { action: 'digimon-evolve' });
+      } else if (typeof api === 'function') {
+        const res = await api('pets.digimon.evolve', {});
+        if (res) void playEvolution(res);
+      }
+    } catch (_) {
+    } finally {
+      evolveBusy = false;
+      renderDigimonHud();
+    }
+  }
   function renderDigimonHud() {
     if (!ambientBar || !hoverCard) return;
-    if (!digimon?.enabled) {
+    if (!digimon?.enabled || evolving) {
       ambientBar.hidden = true;
       hoverCard.hidden = true;
+      if (evolveBubble) evolveBubble.hidden = true;
       delete document.body.dataset.digimon;
+      delete document.body.dataset.digimonEvolveReady;
       return;
     }
     const esc = (v) => window.AieyesUI ? window.AieyesUI.escapeHTML(v) : String(v ?? '');
     const en = AieyesI18n.locale === 'en';
     const progress = Math.max(0, Math.min(1, Number(digimon.progress) || 0));
     const accent = digimon.accentHex || '#f58a2a';
+    const canEvolve = !!digimon.canEvolve;
     ball.style.setProperty('--digimon-accent', accent);
+    document.documentElement.style.setProperty('--digimon-accent', accent);
     document.body.dataset.digimon = String(digimon.stageId || 'active');
+    if (canEvolve) document.body.dataset.digimonEvolveReady = 'true';
+    else delete document.body.dataset.digimonEvolveReady;
     if (ambientFill) ambientFill.style.height = Math.round(progress * 100) + '%';
-    ambientBar.hidden = hovered || !digimon.alwaysShowProgress;
+    ambientBar.hidden = hovered || canEvolve || !digimon.alwaysShowProgress;
     hoverCard.hidden = !hovered;
+    if (evolveBubble) {
+      const showBubble = canEvolve && enabled && document.body.dataset.view === 'ball';
+      evolveBubble.hidden = !showBubble;
+      if (showBubble) {
+        const targetName = en
+          ? (digimon.evolveTargetStageNameEn || digimon.evolveTargetStageName || '')
+          : (digimon.evolveTargetStageName || digimon.evolveTargetStageNameEn || '');
+        const pending = Number(digimon.pendingEvolutions) || 0;
+        evolveBubble.style.setProperty('--pet-scale', String(scale));
+        evolveBubble.style.setProperty('--digimon-accent', accent);
+        evolveBubble.innerHTML = `<div class="digimon-evolve-head"><span class="digimon-evolve-spark" aria-hidden="true">✦</span><span>${esc(AieyesI18n.t("可进化"))}</span>${pending > 1 ? `<span class="digimon-evolve-count">×${pending}</span>` : ''}</div>${targetName ? `<div class="digimon-evolve-target">→ ${esc(targetName)}</div>` : ''}<button type="button" id="digimon-evolve-btn" ${evolveBusy ? 'disabled' : ''}>${esc(evolveBusy ? AieyesI18n.t("进化中…") : AieyesI18n.t("进化"))}</button>`;
+        const btn = evolveBubble.querySelector('#digimon-evolve-btn');
+        if (btn) btn.onclick = (event) => { event.stopPropagation(); void triggerEvolveClick(); };
+      }
+    }
     if (hovered) {
       const name = en ? (digimon.stageNameEn || digimon.stageName || '') : (digimon.stageName || '');
       const level = en ? (digimon.stageLevelEn || digimon.stageLevel || '') : (digimon.stageLevel || '');
       const pct = digimon.isMaxStage ? 'MAX' : Math.round(progress * 100) + '%';
       const nextName = en ? (digimon.nextStageNameEn || digimon.nextStageName || '') : (digimon.nextStageName || '');
-      const rem = digimon.isMaxStage ? AieyesI18n.t("已达究极形态") : nextName ? AieyesI18n.t("距 {0} 还差 {1}", nextName, compactTokens(digimon.tokensToNext)) : '';
+      const targetName = en ? (digimon.evolveTargetStageNameEn || digimon.evolveTargetStageName || '') : (digimon.evolveTargetStageName || '');
+      const overflow = Number(digimon.overflowTokens) || 0;
+      const rem = canEvolve
+        ? (overflow > 0
+          ? AieyesI18n.t("超出 {0} 已计入下阶段", compactTokens(overflow))
+          : (targetName ? AieyesI18n.t("已可进化为 {0}", targetName) : AieyesI18n.t("可进化")))
+        : digimon.isMaxStage
+          ? AieyesI18n.t("已达究极形态")
+          : nextName
+            ? AieyesI18n.t("距 {0} 还差 {1}", nextName, compactTokens(digimon.tokensToNext))
+            : '';
       const total = compactTokens(digimon.lifetimeTokens);
-      const count = Array.isArray(digimon.stages) ? digimon.stages.length : 6;
+      const count = Array.isArray(digimon.stages) ? digimon.stages.length : 7;
       const activeIdx = Number(digimon.activeStageIndex) || 0;
       const pips = Array.from({ length: count }, (_, i) => `<span class="digimon-hud-pip" data-done="${i <= activeIdx}" data-active="${i === activeIdx}"></span>`).join('');
       const skill = digimonSkill(digimon, state?.behavior);
@@ -59,7 +114,134 @@
   }
   ball?.addEventListener('pointerenter', () => { hovered = true; renderDigimonHud(); });
   ball?.addEventListener('pointerleave', () => { hovered = false; renderDigimonHud(); });
+  function cropBodyCanvas(sheet, pet) {
+    const cw = Number(pet?.cellWidth) || sheet.width;
+    const ch = Number(pet?.cellHeight) || sheet.height;
+    const aw = (Number(pet?.anchorWidth) > 0 && Number(pet?.anchorWidth) <= cw) ? Number(pet.anchorWidth) : cw;
+    const ah = (Number(pet?.anchorHeight) > 0 && Number(pet?.anchorHeight) <= ch) ? Number(pet.anchorHeight) : ch;
+    const ax = Math.max(0, Math.min(cw - aw, Number(pet?.anchorX) || 0));
+    const ay = Math.max(0, Math.min(ch - ah, Number(pet?.anchorY) || 0));
+    const c = document.createElement('canvas');
+    c.width = aw; c.height = ah;
+    c.getContext('2d').drawImage(sheet, ax, ay, aw, ah, 0, 0, aw, ah);
+    return c;
+  }
+  function makeWhiteSilhouette(sourceCanvas) {
+    const c = document.createElement('canvas');
+    c.width = sourceCanvas.width; c.height = sourceCanvas.height;
+    const g = c.getContext('2d');
+    g.drawImage(sourceCanvas, 0, 0);
+    g.globalCompositeOperation = 'source-in';
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, c.width, c.height);
+    return c;
+  }
+  async function loadStageCanvas(lineId, stageId) {
+    if (typeof api !== 'function' || !stageId) return null;
+    try {
+      const res = await api('pets.digimon.asset', { lineId: lineId || 'agumon', stageId });
+      if (!res?.imageDataUrl) return null;
+      const img = new Image();
+      img.src = res.imageDataUrl;
+      await img.decode();
+      return cropBodyCanvas(img, res.pet);
+    } catch (_) {
+      return null;
+    }
+  }
+  const easeInOut = (x) => { const t = Math.max(0, Math.min(1, x)); return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2; };
+  const easeOut = (x) => { const t = Math.max(0, Math.min(1, x)); return 1 - Math.pow(1 - t, 3); };
+  function paintEvolution(now) {
+    if (!evolving || !sprite || !context) return false;
+    const t = Math.min(1, Math.max(0, (now - evolving.startMs) / EVOLUTION_DURATION_MS));
+    const density = (window.devicePixelRatio || 1) * scale, width = Math.round(132 * density), height = Math.round(143 * density);
+    if (sprite.width !== width || sprite.height !== height) { sprite.width = width; sprite.height = height; }
+    context.clearRect(0, 0, width, height);
+    const cx = width / 2, cy = height / 2, anchorY = height * 0.88;
+    const drawLayer = (img, sx, sy, opacity) => {
+      if (!img || opacity <= 0.005) return;
+      const w = width * sx, h = height * sy;
+      context.save();
+      context.globalAlpha = Math.max(0, Math.min(1, opacity));
+      context.imageSmoothingEnabled = true;
+      context.imageSmoothingQuality = 'high';
+      context.drawImage(img, cx - w / 2, anchorY - h * 0.88, w, h);
+      context.restore();
+    };
+    const auraAlpha = t < 0.35 ? 0.55 * easeInOut(t / 0.35)
+      : t < 0.72 ? 0.55 + 0.35 * Math.sin(((t - 0.35) / 0.37) * Math.PI)
+        : 0.55 * (1 - easeOut((t - 0.72) / 0.28));
+    if (auraAlpha > 0.01) {
+      const r = Math.max(width, height) * 0.54;
+      const grad = context.createRadialGradient(cx, cy, 2, cx, cy, r);
+      grad.addColorStop(0, `rgba(255,255,255,${auraAlpha.toFixed(3)})`);
+      grad.addColorStop(0.55, `rgba(255,255,255,${(auraAlpha * 0.45).toFixed(3)})`);
+      grad.addColorStop(1, 'rgba(255,255,255,0)');
+      context.fillStyle = grad;
+      context.beginPath(); context.arc(cx, cy, r, 0, Math.PI * 2); context.fill();
+    }
+    if (t < 0.35) {
+      const p = easeInOut(t / 0.35), s = 1 + 0.05 * p;
+      drawLayer(evolving.fromColor, s, s, 1);
+      drawLayer(evolving.fromWhite, s, s, p);
+    } else if (t < 0.72) {
+      const p = (t - 0.35) / 0.37;
+      const oldFade = Math.max(0, 1 - easeInOut(Math.min(1, p / 0.62)));
+      const newP = Math.max(0, (p - 0.28) / 0.72);
+      const newReveal = easeInOut(newP);
+      drawLayer(evolving.fromWhite, 1.05 - 0.3 * Math.min(1, p / 0.62), 1.05 + 0.14 * Math.sin(Math.min(1, p / 0.62) * Math.PI), oldFade);
+      drawLayer(evolving.toWhite, 0.74 + 0.26 * easeOut(newP) + 0.06 * Math.sin(newReveal * Math.PI), 1.15 - 0.15 * easeOut(newP), newReveal);
+    } else {
+      const p = easeOut((t - 0.72) / 0.28), s = 1 + 0.03 * Math.sin(p * Math.PI);
+      drawLayer(evolving.toColor, s, s, 1);
+      drawLayer(evolving.toWhite, s, s, 1 - p);
+    }
+    if (t >= 1) {
+      evolving = null;
+      painted = null;
+      renderDigimonHud();
+      paint(true);
+      celebrate();
+      return false;
+    }
+    return true;
+  }
+  async function playEvolution(payload) {
+    if (!payload) return;
+    if (payload.digimon) digimon = payload.digimon.enabled ? payload.digimon : null;
+    if (reduced.matches) {
+      renderDigimonHud();
+      celebrate();
+      return;
+    }
+    const lineId = payload.digimon?.lineId || digimon?.lineId || 'agumon';
+    const stages = Array.isArray(payload.digimon?.stages) ? payload.digimon.stages : [];
+    const fromId = stages.find((s) => s.index === payload.evolvedFromStageIndex)?.stageId;
+    const toId = stages.find((s) => s.index === payload.evolvedToStageIndex)?.stageId || payload.digimon?.stageId;
+    let fromColor = null;
+    if (frames[0]) {
+      fromColor = cropBodyCanvas(frames[0], assetMeta ? { ...assetMeta, cellWidth: frames[0].width, cellHeight: frames[0].height } : null);
+    } else if (fromId) {
+      fromColor = await loadStageCanvas(lineId, fromId);
+    }
+    const toColor = (toId ? await loadStageCanvas(lineId, toId) : null) || fromColor;
+    if (!fromColor || !toColor) {
+      renderDigimonHud();
+      celebrate();
+      return;
+    }
+    evolving = {
+      fromColor,
+      fromWhite: makeWhiteSilhouette(fromColor),
+      toColor,
+      toWhite: makeWhiteSilhouette(toColor),
+      startMs: performance.now(),
+    };
+    renderDigimonHud();
+    schedule();
+  }
   function paint(force = true) {
+    if (evolving) { paintEvolution(performance.now()); return; }
     if (!state || !sprite) return;
     const index = frame(state, Math.max(0, performance.now() - start), reduced.matches);
     const density = (window.devicePixelRatio || 1) * scale,width = Math.round(132 * density),height = Math.round(143 * density);
@@ -82,11 +264,11 @@
     timer = null;
     paint(false);
     window.AieyesPetVfx?.tick(performance.now());
-    if (enabled && !document.hidden && !reduced.matches) timer = requestAnimationFrame(tick);
+    if ((enabled || evolving) && !document.hidden && !reduced.matches) timer = requestAnimationFrame(tick);
   }
   function schedule() {
     paint(false);
-    if (enabled && !document.hidden && !reduced.matches) {
+    if ((enabled || evolving) && !document.hidden && !reduced.matches) {
       window.AieyesPetVfx?.update({ enabled, digimon, state, scale, reduced: reduced.matches, spriteEl: sprite, startMs: start });
       window.AieyesPetVfx?.tick(performance.now());
       if (timer === null) timer = requestAnimationFrame(tick);
@@ -131,6 +313,7 @@
     sprite.animate([{filter:'brightness(1)'},{filter:'brightness(1.5)'},{filter:'brightness(1)'}], {duration:520, easing:'ease-out'});
   }
   window.__TAURI__?.event?.listen('desktop:celebrate', celebrate).catch(() => {});
+  window.__TAURI__?.event?.listen('desktop:digimon-evolve', (event) => { void playEvolution(event?.payload); }).catch(() => {});
   function update(info) {
     const previousBehavior = state?.behavior;
     digimon = info.digimon?.enabled ? info.digimon : null;
@@ -152,7 +335,7 @@
       document.querySelector('#phase').textContent = label;
       const orbitAgents = Array.isArray(info.petOrbit) ? info.petOrbit : [];
       const padX = orbitAgents.length ? 44 : 0, padTop = orbitAgents.length ? 44 : 0;
-      const digimonPad = digimon?.alwaysShowProgress && !orbitAgents.length ? 14 : 0;
+      const digimonPad = digimon?.canEvolve ? 132 : (digimon?.alwaysShowProgress && !orbitAgents.length ? 14 : 0);
       ball.style.width = (144 + padX * 2 + digimonPad) * scale + 'px';
       ball.style.height = (padTop + 168 + 18 * (label.split('\n').length - 1)) * scale + 'px';
       if (sprite) sprite.style.marginTop = padTop * scale + 'px';
@@ -187,5 +370,5 @@
   reduced.addEventListener('change', schedule);document.addEventListener('visibilitychange', schedule);
   window.addEventListener('resize', paint);
   window.addEventListener('pagehide', () => {cancelAnimationFrame(timer);timer = null;window.AieyesPetVfx?.reset();});
-  window.AieyesPet = { update, frame, celebrate };
+  window.AieyesPet = { update, frame, celebrate, playEvolution };
 })();

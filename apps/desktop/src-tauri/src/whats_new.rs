@@ -41,6 +41,7 @@ pub fn whats_new_info(app: AppHandle) -> Value {
         "version": app.package_info().version.to_string(),
         "previousVersion": launch["previousVersion"],
         "updated": launch["updated"] == true,
+        "showDigimonIntro": launch["showDigimonIntro"] == true,
         "notes": notes(),
         "changelog": notes().and_then(changelog),
     })

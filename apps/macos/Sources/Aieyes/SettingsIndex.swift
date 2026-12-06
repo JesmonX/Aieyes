@@ -51,6 +51,14 @@ enum SettingsIndex {
         fileprivate var haystack: [String] { [title, L(title), path] + keywords }
     }
 
+    #if DEBUG
+    private static let developmentEntries = [
+        Entry(title: "Codex 失败后自动继续（开发版）", category: "general", page: "desktop", keywords: ["retry", "resume", "失败", "中断"]),
+    ]
+    #else
+    private static let developmentEntries: [Entry] = []
+    #endif
+
     static let entries: [Entry] = [
         Entry(title: "语言", category: "general", page: "appearance", keywords: ["language", "English", "简体中文"]),
         Entry(title: "主题", category: "general", page: "appearance", keywords: ["theme", "dark", "light", #"深色"#, #"浅色"#]),
@@ -91,7 +99,7 @@ enum SettingsIndex {
         Entry(title: "机器与采集", category: "servers", keywords: ["ssh", "host", "server", #"目录"#, #"服务器"#]),
         Entry(title: "模型价格", category: "prices", keywords: ["price", "pricing", "mapping", #"映射"#]),
         Entry(title: "定时唤醒", category: "wakeups", keywords: ["wakeup", "schedule"]),
-    ]
+    ] + developmentEntries
 
     /// Settings whose label, location or keywords contain the query; empty for a blank query.
     static func search(_ query: String) -> [Entry] {

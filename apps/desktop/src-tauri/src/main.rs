@@ -383,6 +383,16 @@ async fn engine_call(
     if network_broadcast && let Ok(snapshot) = &result {
         let _ = app.emit("desktop:network", snapshot);
     }
+    if let Ok(payload) = &result {
+        if changed == "pets.digimon.evolve" {
+            desktop::trigger_digimon_evolution(&app, payload);
+        } else if matches!(
+            changed.as_str(),
+            "pets.digimon.configure" | "pets.select" | "pets.import"
+        ) {
+            desktop::refresh_digimon(&app);
+        }
+    }
     result
 }
 
@@ -523,7 +533,13 @@ fn main() {
                         .call("app.launch", serde_json::json!({}))
                         .map_err(|e| e.to_string())
                 });
+            let show_digimon_intro = launch
+                .as_ref()
+                .is_ok_and(|value| value["showDigimonIntro"] == true);
             whats_new::setup(app.handle(), launch);
+            if show_digimon_intro {
+                let _ = desktop::open_digimon_intro(app.handle(), false);
+            }
             outbound::start(app.handle(), &root);
             if let Some(channels) = aieyes_core::channels::Service::start(&root)? {
                 app.manage(channels);

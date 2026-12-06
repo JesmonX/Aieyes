@@ -992,6 +992,13 @@
       "refreshKey": null,
       "updateBehavior": "finish"
     },
+    "pets.digimon.evolve": {
+      "lane": "configuration",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "finish"
+    },
     "pets.digimon.asset": {
       "lane": "configuration",
       "invalidates": [],
@@ -1939,7 +1946,7 @@
       "monochrome": false
     }
   },
-  "contractHash": "5aa71a78fa24fb02e005816db3bf6e5867fcc538d649e88f230bc137dedf2019",
+  "contractHash": "04538761c001e122a6c4d265a8472f91b5a4e8fe5c38928d9e773ec5c275fa1f",
   "petFrameDurations": [
     [
       280,

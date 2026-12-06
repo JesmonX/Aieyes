@@ -243,6 +243,8 @@ fn history_action(provider: &str, path: &[&str], key: &str) -> Action {
         "claude" | "qoder" | "qoder-cn" => match path {
             [] => match key {
                 "message" => Action::Filter,
+                "businessIdentity" if crate::qoder_family::is_qoder(provider) => Action::Filter,
+                "businessModelKey" if crate::qoder_family::is_qoder(provider) => Action::KeepAll,
                 "type" | "isApiErrorMessage" | "isSidechain" | "modelSource" | "uuid"
                 | "requestId" | "requestRef" => Action::KeepAll,
                 k if is_normalized_root(k) => Action::KeepAll,
@@ -250,6 +252,10 @@ fn history_action(provider: &str, path: &[&str], key: &str) -> Action {
             },
             ["message"] => match key {
                 "id" | "model" | "usage" => Action::KeepAll,
+                _ => Action::Skip,
+            },
+            ["businessIdentity"] if crate::qoder_family::is_qoder(provider) => match key {
+                "model_key" => Action::KeepAll,
                 _ => Action::Skip,
             },
             _ => Action::Skip,

@@ -385,6 +385,16 @@ struct SettingsView: View {
                 Text(L("支持本机 Codex、Claude Code、Antigravity、Kimi Code 和 ZCode 的 CLI 会话。原订阅额度恢复后，仍开着的中断会话会收到一次「继续」。"))
                     .font(AppFont.secondary).foregroundStyle(.secondary)
             }
+            #if DEBUG
+            Section {
+                Toggle(L("Codex 失败后自动继续（开发版）"), isOn: Binding(
+                    get: { model.settingsDraft.codexFailureAutoResume ?? false },
+                    set: { model.settingsDraft.codexFailureAutoResume = $0 }
+                ))
+                Text(L("本机仍开着的 Codex 会话每次失败或中断后都会收到「继续」，包括续跑再次失败和手动中断。"))
+                    .font(AppFont.secondary).foregroundStyle(.secondary)
+            }
+            #endif
             }
             if model.generalPage == "refresh" {
             Section(L("刷新")) {

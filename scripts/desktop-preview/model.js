@@ -194,7 +194,7 @@
         case 'pets.list': return { pets: [], selectedLibraryId: null, warnings: [] };
         case 'pets.current': return { pet: null, error: '预览模式：原生桌宠需在目标系统验收。' };
         case 'pets.digimon.status': return d.digimon ||= {
-          enabled: false,
+          enabled: true,
           lineId: 'agumon',
           lineName: '亚古兽进化系',
           lineNameEn: 'Agumon Line',
@@ -202,13 +202,18 @@
           previewStage: null,
           lifetimeTokens: 0,
           naturalStageIndex: 0,
+          evolvedStageIndex: 0,
+          reachableStageIndex: 0,
           activeStageIndex: 0,
+          canEvolve: false,
+          pendingEvolutions: 0,
+          overflowTokens: 0,
           stageId: 'botamon',
           stageName: '黑球兽',
           stageNameEn: 'Botamon',
           stageLevel: '幼年期Ⅰ',
           stageLevelEn: 'Baby I',
-          accentHex: '#6366F1',
+          accentHex: '#F5B82E',
           currentThreshold: 0,
           nextThreshold: 300_000_000,
           nextStageName: '滚球兽',
@@ -220,14 +225,29 @@
           progress: 0,
           isMaxStage: false,
           skills: { working: '酸性泡泡', workingEn: 'Acid Bubbles', tool: '酸性泡泡连吐', toolEn: 'Bubble Barrage', thinking: '', thinkingEn: '' },
-          stages: [{ index: 0, stageId: 'botamon', name: '黑球兽', nameEn: 'Botamon', level: '幼年期Ⅰ', levelEn: 'Baby I', threshold: 0, accentHex: '#6366F1', unlocked: true, active: true, skills: { working: '酸性泡泡', workingEn: 'Acid Bubbles', tool: '酸性泡泡连吐', toolEn: 'Bubble Barrage', thinking: '', thinkingEn: '' } }],
+          stages: [{ index: 0, stageId: 'botamon', name: '黑球兽', nameEn: 'Botamon', level: '幼年期Ⅰ', levelEn: 'Baby I', threshold: 0, accentHex: '#F5B82E', unlocked: true, active: true, skills: { working: '酸性泡泡', workingEn: 'Acid Bubbles', tool: '酸性泡泡连吐', toolEn: 'Bubble Barrage', thinking: '', thinkingEn: '' } }],
         };
         case 'pets.digimon.configure': {
           const cur = this.engine('pets.digimon.status');
           if (typeof p.enabled === 'boolean') cur.enabled = p.enabled;
           if (typeof p.alwaysShowProgress === 'boolean') cur.alwaysShowProgress = p.alwaysShowProgress;
           if ('previewStage' in p) cur.previewStage = p.previewStage ?? null;
+          if (typeof p.devEvolvePrompt === 'boolean') {
+            cur.devEvolvePrompt = p.devEvolvePrompt;
+            cur.canEvolve = p.devEvolvePrompt;
+          }
           return { digimon: cur, selection: this.engine('pets.current') };
+        }
+        case 'pets.digimon.evolve': {
+          const cur = this.engine('pets.digimon.status');
+          const from = cur.activeStageIndex ?? 0;
+          const to = (from + 1) % 7;
+          cur.activeStageIndex = to;
+          cur.evolvedStageIndex = Math.max(cur.evolvedStageIndex ?? 0, to);
+          cur.naturalStageIndex = cur.evolvedStageIndex;
+          cur.canEvolve = false;
+          cur.devEvolvePrompt = false;
+          return { digimon: cur, selection: this.engine('pets.current'), evolvedFromStageIndex: from, evolvedToStageIndex: to, simulated: !!p.devSimulate };
         }
         case 'operations.status': return { busy: false, operations: [] };
         case 'quotaResetNotifications.take': return [];

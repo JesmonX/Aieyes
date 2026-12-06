@@ -8,12 +8,18 @@ use std::{
 const THREAD: &str = "00000000-0000-7000-8000-000000000001";
 const TURN: &str = "00000000-0000-7000-8000-000000000002";
 const NEW: &str = "00000000-0000-7000-8000-000000000003";
+#[cfg(all(target_os = "macos", debug_assertions))]
+const NEXT: &str = "00000000-0000-7000-8000-000000000004";
 
 struct State {
     allowed: Value,
     user: &'static str,
     latest: &'static str,
+    root_turn: Option<&'static str>,
+    status: &'static str,
     error: &'static str,
+    model_provider: &'static str,
+    originator: &'static str,
     queue: Vec<Value>,
     delivered: Vec<Value>,
 }
@@ -24,7 +30,11 @@ impl Default for State {
             allowed: json!(false),
             user: "original-user",
             latest: TURN,
+            root_turn: None,
+            status: "failed",
             error: "usageLimitExceeded",
+            model_provider: "openai",
+            originator: "codex_cli_rs",
             queue: vec![],
             delivered: vec![],
         }
@@ -64,10 +74,12 @@ fn serve(root: &Path, state: Arc<Mutex<State>>) -> (mpsc::Sender<()>, std::threa
                             }
                             "thread/read" => json!({"thread":{
                                 "id":THREAD, "source":"cli", "status":{"type":"systemError"},
-                                "canAcceptDirectInput":true, "modelProvider":"openai", "ephemeral":false
+                                "canAcceptDirectInput":true, "modelProvider":state.model_provider,
+                                "originator":state.originator, "ephemeral":false
                             }}),
                             "thread/turns/list" => json!({"data":[{
-                                "id":state.latest, "status":"failed", "error":{"codexErrorInfo":state.error}
+                                "id":state.latest, "status":state.status, "rootTurnId":state.root_turn,
+                                "error":{"codexErrorInfo":state.error}
                             }]}),
                             "account/read" => {
                                 json!({"userId":state.user,"account":{"type":"chatgpt"}})
@@ -108,6 +120,98 @@ fn only_open_panes_can_prove_the_thread_is_displayed() {
     assert_eq!(rows.len(), 1);
     assert!(rows[0].shows(THREAD));
     assert!(!rows[0].shows("00000000-0000-7000-8000-110000000001"));
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+fn dev_retries_failed_continuations_without_repeating_the_same_turn() {
+    let temporary = tempfile::tempdir_in("/tmp").unwrap();
+    let home = temporary.path().join("codex");
+    let data = temporary.path().join("data");
+    let state = Arc::new(Mutex::new(State {
+        status: "completed",
+        error: "serverOverloaded",
+        model_provider: "custom",
+        ..Default::default()
+    }));
+    let (stop, worker) = serve(&home, state.clone());
+    let store = Store::open(&data).unwrap();
+    let mut settings = Settings {
+        sources: vec![Source {
+            id: "codex-fixture".into(),
+            path: home.to_string_lossy().into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let open = parse_panes(&format!("%1\t/dev/ttys001\t0\tcodex\t{THREAD}"));
+    let run = |store: &Store, settings: &Settings| {
+        reconcile(store, settings, &|| Ok(open.clone()), &Snapshot::default()).unwrap();
+    };
+    let count = || state.lock().unwrap().delivered.len();
+    assert!(!settings.codex_failure_auto_resume);
+    state.lock().unwrap().status = "interrupted";
+    run(&store, &settings);
+    assert_eq!(count(), 0);
+
+    settings.codex_failure_auto_resume = true;
+    state.lock().unwrap().status = "completed";
+    store.save_settings(&settings).unwrap();
+    run(&store, &settings);
+    assert_eq!(count(), 0);
+
+    state.lock().unwrap().status = "interrupted";
+    state.lock().unwrap().queue.push(json!({"id":"user-input"}));
+    run(&store, &settings);
+    assert_eq!(count(), 0);
+    state.lock().unwrap().queue.clear();
+
+    // A worker with outdated settings must recheck before sending.
+    let mut disabled = settings.clone();
+    disabled.codex_failure_auto_resume = false;
+    store.save_settings(&disabled).unwrap();
+    run(&store, &settings);
+    assert_eq!(count(), 0);
+    store.save_settings(&settings).unwrap();
+    run(&store, &settings);
+    assert_eq!(count(), 1);
+    assert_eq!(
+        state.lock().unwrap().delivered[0],
+        json!({
+            "threadId":THREAD,
+            "input":[{"type":"text","text":"继续","text_elements":[]}],
+        })
+    );
+
+    drop(store);
+    let store = Store::open(&data).unwrap();
+    run(&store, &settings);
+    assert_eq!(
+        count(),
+        1,
+        "the same interrupted turn is still deduplicated"
+    );
+    {
+        let mut state = state.lock().unwrap();
+        state.latest = NEW;
+        state.root_turn = Some(TURN);
+        state.status = "failed";
+    }
+    run(&store, &settings);
+    assert_eq!(count(), 2, "the failed continuation triggers another turn");
+    run(&store, &settings);
+    assert_eq!(count(), 2, "the same failed continuation is deduplicated");
+
+    state.lock().unwrap().latest = NEXT;
+    let no_panes = || Ok(vec![]);
+    state.lock().unwrap().originator = crate::session_events::CODEX_WORK_ORIGINATOR;
+    reconcile(&store, &settings, &no_panes, &Snapshot::default()).unwrap();
+    assert_eq!(count(), 2);
+    state.lock().unwrap().originator = "Codex Desktop";
+    reconcile(&store, &settings, &no_panes, &Snapshot::default()).unwrap();
+    assert_eq!(count(), 3, "later failures in the same chain can continue");
+    stop.send(()).unwrap();
+    worker.join().unwrap();
 }
 
 #[test]

@@ -40,11 +40,18 @@ struct WakeupsView: View {
     }
     private func taskCard(_ r: WakeRecord) -> some View {
         let needsDeploy = r.deployment == nil || r.deployment?.state == "deployment-unconfirmed" || store.statuses[r.id]?.installed == false
+        let identity = r.task.identity(in: model.settings)
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(r.task.name).font(AppFont.section); Spacer()
                 if store.operating.contains(r.id) || store.refreshing.contains(r.id) { ProgressView().controlSize(.small) }
                 Text(r.deployment.map { $0.state == "settings-pending" ? L("部署待同步") : $0.state == "pending-removal" ? L("待移除") : $0.state == "deployment-unconfirmed" ? L("部署待确认") : $0.enabled ? L("已部署") : L("已停用") } ?? L("未部署")).foregroundStyle(.secondary)
+            }
+            if !identity.label.isEmpty {
+                HStack(spacing: 6) {
+                    if let provider = identity.provider { ProviderMark(provider: provider, size: 16) }
+                    Text(identity.label).textSelection(.enabled)
+                }.font(AppFont.secondary).foregroundStyle(.secondary)
             }
             Text("\(r.task.times.joined(separator: "、")) · \(r.task.model) · \(r.task.effort.isEmpty ? L("默认推理强度") : r.task.effort)").textSelection(.enabled)
             if let d = r.deployment { Text(d.target + " · " + (store.statuses[r.id]?.timezone ?? d.timezone) + (d.changed ? L(" · 草稿待部署") : "")).font(AppFont.secondary).foregroundStyle(.secondary) }

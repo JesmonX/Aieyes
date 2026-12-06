@@ -12,6 +12,22 @@ import Darwin
         precondition(WakeSuggestion.text(suggested, loading: false, shared: true).contains("建议 06:15 唤醒") && WakeSuggestion.text(suggested, loading: false, shared: true).contains("不按账户档案拆分"))
         let few = try JSONDecoder().decode(WakeSuggestion.self, from: Data(#"{"insufficient":true,"reason":"days","days":3}"#.utf8))
         precondition(WakeSuggestion.text(few, loading: false, shared: false).contains("只有 3 个活跃日") && few.suggested == nil)
+        // Wakeup list cards resolve agent and account name for both direct and managed multi-account sources.
+        var identitySettings = Settings()
+        identitySettings.sources = [
+            AgentSource(id: "codex-src", name: "Codex Local", provider: "codex", accountId: "c1", path: "/fixture/codex", enabled: true),
+            AgentSource(agyHomeId: "home-1", id: "agy-src", name: "Antigravity Local", provider: "antigravity", accountId: "", path: "/fixture/agy", enabled: true),
+        ]
+        identitySettings.accounts = [
+            AgentAccount(id: "c1", name: "Work Codex", provider: "codex", quotaEnabled: true),
+            AgentAccount(connections: [AccountConnection(sourceId: "agy-src", profileId: "home-1:prof-a")], id: "a1", name: "alice@example.test", provider: "antigravity", quotaEnabled: true),
+        ]
+        let directIdentity = WakeTask(sourceId: "codex-src").identity(in: identitySettings)
+        precondition(directIdentity.provider == "codex" && directIdentity.label == "Codex · Work Codex", "Direct source resolves agent and account name")
+        let managedIdentity = WakeTask(codexProfileId: "home-1:prof-a", sourceId: "agy-src").identity(in: identitySettings)
+        precondition(managedIdentity.provider == "antigravity" && managedIdentity.label == "Antigravity · alice@example.test", "Managed profile resolves agent and account name")
+        let orphanIdentity = WakeTask(sourceId: "missing").identity(in: identitySettings)
+        precondition(orphanIdentity.provider == nil && orphanIdentity.label.isEmpty)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("aieyes-native-wakeups-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }

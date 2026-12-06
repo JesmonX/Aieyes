@@ -40,16 +40,8 @@ window.AieyesPetVfx = (() => {
   function cursorFor(state, elapsedMs) {
     if (!state || !window.AieyesPetAnimation) return { cycle: 0, isAlt: false, frameInRow: 0 };
     const primary = window.AieyesPetAnimation.durations(state);
-    const alt = state.altRow != null
-      ? window.AieyesPetAnimation.durations({
-          row: state.altRow,
-          frames: state.altFrames ?? state.frames,
-          frameDurationsMs: state.altFrameDurationsMs,
-          frameMs: state.frameMs,
-          columns: state.columns,
-        })
-      : [];
-    const cycleMs = primary.reduce((a, b) => a + b, 0) + alt.reduce((a, b) => a + b, 0);
+    const extras = window.AieyesPetAnimation.extraSegments ? window.AieyesPetAnimation.extraSegments(state) : [];
+    const cycleMs = primary.reduce((a, b) => a + b, 0) + extras.reduce((sum, seg) => sum + seg.durations.reduce((a, b) => a + b, 0), 0);
     if (cycleMs <= 0) return { cycle: 0, isAlt: false, frameInRow: 0 };
     const total = Math.max(0, Number(elapsedMs) || 0);
     const cycle = Math.floor(total / cycleMs);
@@ -58,9 +50,11 @@ window.AieyesPetVfx = (() => {
       if (rem < primary[i]) return { cycle, isAlt: false, frameInRow: i };
       rem -= primary[i];
     }
-    for (let i = 0; i < alt.length; i++) {
-      if (rem < alt[i]) return { cycle, isAlt: true, frameInRow: i };
-      rem -= alt[i];
+    for (const seg of extras) {
+      for (let i = 0; i < seg.durations.length; i++) {
+        if (rem < seg.durations[i]) return { cycle, isAlt: true, frameInRow: i };
+        rem -= seg.durations[i];
+      }
     }
     return { cycle, isAlt: false, frameInRow: 0 };
   }
@@ -94,10 +88,12 @@ window.AieyesPetVfx = (() => {
       reset();
       return;
     }
+    const extraSig = Array.isArray(state?.extraRows) ? state.extraRows.map((r) => `${r.row}:${r.frames}`).join(',') : '';
     const sig = [
       state?.row,
       state?.frames,
       state?.altRow ?? '',
+      extraSig,
       state?.vfx?.kind ?? '',
       state?.altVfx?.kind ?? '',
     ].join(':');

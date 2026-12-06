@@ -194,46 +194,104 @@ pub fn directory(root: &Path) -> Option<PathBuf> {
     };
     dir.is_dir().then_some(dir)
 }
-fn generators(db: &Connection) -> Result<BTreeMap<u64, String>> {
-    let mut models = BTreeMap::new();
+#[derive(Default)]
+struct ExecutorModels {
+    by_execution_id: BTreeMap<String, String>,
+    by_index: BTreeMap<u64, String>,
+}
+
+#[derive(Default)]
+struct GeneratorModels {
+    by_step: BTreeMap<u64, String>,
+    identities: BTreeMap<u64, std::collections::BTreeSet<String>>,
+}
+
+fn preferred_model_name(alias: Option<String>, full: Option<&String>) -> Option<String> {
+    match (alias, full) {
+        (Some(alias), Some(full)) if full.starts_with(&alias) => Some(full.clone()),
+        (Some(alias), _) => Some(alias),
+        (None, Some(full)) => Some(full.clone()),
+        (None, None) => None,
+    }
+}
+
+/// Resolve a numeric model ID only when every observed name in this database
+/// agrees on one concrete identity (either identical, or shorter prefixes of
+/// one full executor model name). Conflicting names remain unresolved.
+fn unique_identity(names: &std::collections::BTreeSet<String>) -> Option<String> {
+    let longest = names.iter().max_by_key(|name| name.len())?;
+    names
+        .iter()
+        .all(|name| longest.starts_with(name.as_str()))
+        .then(|| longest.clone())
+}
+
+fn generators(db: &Connection, executors: &ExecutorModels) -> Result<GeneratorModels> {
+    let mut result = GeneratorModels::default();
     let mut query = db.prepare("SELECT data FROM gen_metadata")?;
     for raw in query.query_map([], |r| r.get::<_, Vec<u8>>(0))? {
         let raw = raw?;
         let f = fields(&raw)?;
         let chat = data(&f, 1).map(fields).transpose()?.unwrap_or_default();
         let config = data(&f, 3).map(fields).transpose()?.unwrap_or_default();
-        let Some(model) = text(&chat, 19).or_else(|| text(&config, 28)) else {
+        let alias = text(&chat, 19).or_else(|| text(&config, 28));
+        let full = text(&f, 4).and_then(|id| executors.by_execution_id.get(&id));
+        let Some(model) = preferred_model_name(alias, full) else {
             continue;
         };
+        let numeric = number(&chat, 3);
+        if numeric > 0 {
+            result
+                .identities
+                .entry(numeric)
+                .or_default()
+                .insert(model.clone());
+        }
         for (key, value) in &f {
             if *key != 2 {
                 continue;
             }
             match value {
                 Wire::Number(index) => {
-                    models.insert(*index, model.clone());
+                    result.by_step.insert(*index, model.clone());
                 }
                 Wire::Bytes(indices) => {
                     let mut i = 0;
                     while i < indices.len() {
-                        models.insert(varint(indices, &mut i)?, model.clone());
+                        result
+                            .by_step
+                            .insert(varint(indices, &mut i)?, model.clone());
                     }
                 }
             }
         }
     }
-    Ok(models)
+    if executors.by_execution_id.is_empty() {
+        for (index, full_name) in &executors.by_index {
+            // Legacy fixtures without execution UUIDs key executor_metadata by step index.
+            if result
+                .by_step
+                .get(index)
+                .is_none_or(|alias| full_name.starts_with(alias))
+            {
+                result.by_step.insert(*index, full_name.clone());
+            }
+        }
+    }
+    Ok(result)
 }
 
 // Modern agy stores the full, non-truncated model name in the executor config.
-// Match only the executor's explicit step index; never infer from a nearby step.
-fn executor_models(db: &Connection) -> Result<BTreeMap<u64, String>> {
+// `executor_metadata.idx` is a 0-based turn counter, not a `steps.idx`; join
+// rows by execution UUID (`field 9` == `gen_metadata` `field 4`) and never
+// infer from a nearby step.
+fn executor_models(db: &Connection) -> Result<ExecutorModels> {
     let has_table: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='executor_metadata')",
         [],
         |r| r.get(0),
     )?;
-    let mut models = BTreeMap::new();
+    let mut models = ExecutorModels::default();
     if !has_table {
         return Ok(models);
     }
@@ -242,14 +300,19 @@ fn executor_models(db: &Connection) -> Result<BTreeMap<u64, String>> {
         let (index, raw) = row?;
         // Executor metadata is optional; an incompatible version must not
         // discard otherwise valid usage statistics.
-        let Some(name) = fields(&raw).ok().and_then(|envelope| {
+        let Some((execution_id, name)) = fields(&raw).ok().and_then(|envelope| {
             let config = fields(data(&envelope, 10)?).ok()?;
             let variant = fields(data(&config, 1)?).ok()?;
-            text(&variant, 28)
+            let name = text(&variant, 28)?;
+            Some((text(&envelope, 9), name))
         }) else {
             continue;
         };
-        models.insert(index, name);
+        if let Some(id) = execution_id {
+            models.by_execution_id.insert(id, name);
+        } else {
+            models.by_index.insert(index, name);
+        }
     }
     Ok(models)
 }
@@ -271,17 +334,9 @@ pub fn read_database_detailed(path: &Path) -> Result<DatabaseRead> {
     .context("无法只读打开 Antigravity 会话数据库")?;
     db.busy_timeout(std::time::Duration::from_secs(2))?;
     db.execute_batch("BEGIN")?;
-    let mut models = generators(&db)?;
-    for (index, full_name) in executor_models(&db)? {
-        // Generation metadata can contain only a 16-byte model prefix. Prefer
-        // the full name only when both sources agree on that prefix.
-        if models
-            .get(&index)
-            .is_none_or(|alias| full_name.starts_with(alias))
-        {
-            models.insert(index, full_name);
-        }
-    }
+    let executors = executor_models(&db)?;
+    let generated = generators(&db, &executors)?;
+    let models = generated.by_step;
     let session: String =
         db.query_row("SELECT cascade_id FROM trajectory_meta LIMIT 1", [], |r| {
             r.get(0)
@@ -299,8 +354,8 @@ pub fn read_database_detailed(path: &Path) -> Result<DatabaseRead> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     // A numeric model ID is usable only when this database associates it with
-    // exactly one actual generator model. Never infer from the previous step.
-    let mut identities: BTreeMap<u64, std::collections::BTreeSet<String>> = BTreeMap::new();
+    // one unambiguous actual generator model. Never infer from the previous step.
+    let mut identities = generated.identities;
     for (index, _, raw) in &rows {
         if let Some(model) = models.get(index)
             && let Ok(f) = fields(raw)
@@ -343,16 +398,13 @@ pub fn read_database_detailed(path: &Path) -> Result<DatabaseRead> {
             let start = stamp(&f, 1)?;
             ensure!(start > 0 && end >= start, "Antigravity 调用时间范围缺失");
             let numeric = number(&stats, 1);
-            let model = models
-                .get(&index)
-                .cloned()
-                .or_else(|| {
-                    identities
-                        .get(&numeric)
-                        .filter(|names| names.len() == 1)
-                        .and_then(|names| names.first().cloned())
-                })
-                .unwrap_or_else(|| format!("antigravity-unknown-{numeric}"));
+            let identity = identities.get(&numeric).and_then(unique_identity);
+            let model = match (models.get(&index), identity) {
+                (Some(alias), Some(full)) if full.starts_with(alias.as_str()) => full,
+                (Some(model), _) => model.clone(),
+                (None, Some(model)) => model,
+                (None, None) => format!("antigravity-unknown-{numeric}"),
+            };
             let request = text(&stats, 7).or_else(|| text(&stats, 11));
             let inheritance = request.as_ref().map(|id| UsageInheritance {
                 origin: format!("request:{id}:{start}:{end}"),
@@ -412,7 +464,7 @@ fn scan_mode(store: &Store, settings: &Settings, source: &Source, full: bool) ->
     let mut failed_files = 0;
     for path in &paths {
         let signature = format!(
-            "antigravity-v3:{}:{}:",
+            "antigravity-v4:{}:{}:",
             settings.precise_counting, settings.counting_generation
         ) + &[
             path.clone(),

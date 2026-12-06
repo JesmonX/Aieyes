@@ -117,13 +117,21 @@ fn lock(store: &Store) -> Result<FileLock> {
         }
     }
 }
-fn commit(store: &Store, library: &Library, selected: Option<&ImportedPet>) -> Result<()> {
+fn commit(
+    store: &Store,
+    library: &Library,
+    selected: Option<&ImportedPet>,
+    disable_digimon: bool,
+) -> Result<()> {
     // Downloading, decoding and lock contention remain cancellable. Only this
     // short SQLite commit is protected from application-update cancellation.
     let tx = store.write_transaction()?;
     tx.execute("INSERT INTO kv(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [LIBRARY, &serde_json::to_string(library)?])?;
     if let Some(pet) = selected {
         tx.execute("INSERT INTO kv(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [CURRENT, &serde_json::to_string(pet)?])?;
+    }
+    if disable_digimon {
+        crate::digimon::disable_in_tx(&tx)?;
     }
     tx.commit()?;
     Ok(())
@@ -410,7 +418,7 @@ fn migrate_locked(store: &Store) -> Result<Library> {
             }),
         }
     }
-    commit(store, &library, current.as_ref())?;
+    commit(store, &library, current.as_ref(), false)?;
     Ok(library)
 }
 fn ensure_library(store: &Store) -> Result<Library> {
@@ -469,7 +477,7 @@ pub(super) fn install(
             pet.creator = creator;
         }
         library.pets[index] = pet.clone();
-        commit(store, &library, Some(&pet))?;
+        commit(store, &library, Some(&pet), !only_if_empty)?;
         return Ok(pet);
     }
     let root = store.root.join("pets");
@@ -525,7 +533,7 @@ pub(super) fn install(
         } else {
             library.pets.push(pet.clone());
         }
-        commit(store, &library, Some(&pet))
+        commit(store, &library, Some(&pet), !only_if_empty)
     })();
     if result.is_err() {
         let _ = fs::remove_dir_all(&staging);
@@ -569,8 +577,11 @@ pub(super) fn current(store: &Store, include_image: bool) -> Result<Value> {
     Ok(result.unwrap_or_else(|error| json!({"pet":null,"error":format!("{error:#}")})))
 }
 pub(super) fn list(store: &Store) -> Result<Value> {
-    // First use still installs the offline default through the same importer.
-    current(store, false)?;
+    // Ensure the offline fallback pet is installed in the library even when Digimon is active.
+    if selected(store)?.is_none() {
+        let (m, bytes) = archive(BUNDLED)?;
+        let _ = super::install(store, m, bytes, true, true);
+    }
     let mut library = ensure_library(store)?;
     for pet in &library.pets {
         if let Err(error) = image_fingerprint(store, pet) {
@@ -585,9 +596,14 @@ pub(super) fn list(store: &Store) -> Result<Value> {
             .cmp(&a.imported_at)
             .then_with(|| a.library_id.cmp(&b.library_id))
     });
-    let selected_id = selected(store)?
-        .and_then(|raw| serde_json::from_str::<ImportedPet>(&raw).ok())
-        .map(|p| p.library_id);
+    let digimon_enabled = crate::digimon::load_config(store).is_ok_and(|c| c.enabled);
+    let selected_id = if digimon_enabled {
+        None
+    } else {
+        selected(store)?
+            .and_then(|raw| serde_json::from_str::<ImportedPet>(&raw).ok())
+            .map(|p| p.library_id)
+    };
     Ok(json!({"pets":library.pets,"selectedLibraryId":selected_id,"warnings":library.warnings}))
 }
 pub(super) fn select(store: &Store, id: &str) -> Result<Value> {
@@ -598,8 +614,11 @@ pub(super) fn select(store: &Store, id: &str) -> Result<Value> {
         .iter()
         .find(|p| p.library_id == id)
         .context("桌宠不在库中，请刷新列表")?;
-    let result = value(store, pet.clone(), false)?;
-    commit(store, &library, Some(pet))?;
+    let mut result = value(store, pet.clone(), false)?;
+    commit(store, &library, Some(pet), true)?;
+    if let Ok(digimon) = crate::digimon::status(store) {
+        result["digimon"] = serde_json::to_value(digimon)?;
+    }
     Ok(result)
 }
 pub(super) fn asset(store: &Store, id: &str) -> Result<Value> {
@@ -936,7 +955,7 @@ mod tests {
                 "cancel before decoding or updating the library"
             );
             assert!(
-                commit(&store, &Library::default(), None).is_err(),
+                commit(&store, &Library::default(), None, false).is_err(),
                 "a cancelled operation cannot begin a commit"
             );
         }

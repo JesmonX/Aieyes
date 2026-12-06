@@ -6,6 +6,42 @@ struct WakeTask: Codable, Identifiable, Equatable {
     var id = "", name = L("订阅唤醒"), sourceId = "", times = ["08:00"], model = "", effort = "low"
     var prompt = "Hi. Reply only OK. Do not use any tools.", binary = ""
     var parameters: [String: Any] { (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(self))) as? [String: Any] ?? [:] }
+    func identity(in settings: Settings) -> WakeTaskIdentity {
+        let source = settings.sources.first { $0.id == sourceId }
+        let profile = codexProfileId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let account: AgentAccount?
+        if let profile, !profile.isEmpty {
+            account = settings.accounts.first {
+                (source == nil || CoreContract.sameAgent($0.provider, source!.provider))
+                    && $0.profileRefs.contains(profile)
+            }
+        } else if let source, !source.accountId.isEmpty {
+            account = settings.accounts.first {
+                $0.id == source.accountId && CoreContract.sameAgent($0.provider, source.provider)
+            }
+        } else if let source {
+            account = settings.accounts.first {
+                CoreContract.sameAgent($0.provider, source.provider)
+                    && ($0.connections ?? []).contains { $0.sourceId == source.id }
+            }
+        } else {
+            account = nil
+        }
+        let provider = source?.provider ?? account?.provider
+        let accountName = account.map {
+            let trimmed = $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? $0.id : trimmed
+        }
+        return WakeTaskIdentity(provider: provider, accountName: accountName)
+    }
+}
+struct WakeTaskIdentity: Equatable {
+    var provider: String?
+    var accountName: String?
+    var agentName: String? { provider.map { Format.provider($0) } }
+    var label: String {
+        [agentName, accountName].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
 }
 struct WakeDeployment: Decodable { var task: WakeTask, deployedAt: Double, enabled: Bool, state: String, timezone: String, target: String, changed: Bool }
 struct WakeRecord: Decodable, Identifiable { var task: WakeTask, deployment: WakeDeployment?; var id: String { task.id } }

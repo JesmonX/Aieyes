@@ -180,6 +180,8 @@ function fixture(){
    await page.setViewportSize({width:1120,height:850});
 await page.locator('#editor-form button[type=submit]').click();await page.waitForFunction(()=>!document.querySelector('#editor').open);
    assert.deepEqual(await page.evaluate(()=>testFeature.tasks[0].task.times),['00:00','13:30'],'Selected components save as target-machine wall clock times');
+   assert.equal(await page.locator('[data-wake-row="wake-test"] .wake-task-identity').textContent(),'Codex · 订阅账户','Wakeup list displays agent and account name');
+   assert.equal(await page.locator('[data-wake-row="wake-test"] .wake-task-identity .provider-mark').count(),1,'Wakeup list displays provider icon');
    await page.locator('[data-wake-action=edit]').click();
    assert.equal(await page.locator('[data-wake-time="0"][data-time-part="hour"]').inputValue(),'00');
    assert.equal(await page.locator('[data-wake-time="1"][data-time-part="hour"]').inputValue(),'13');

@@ -37,7 +37,7 @@ def call_stage(args):
         return '读取 CLI 帮助'
     if args == ['exec', '--help']:
         return '检查 Codex exec 能力'
-    if args[:2] == ['auth', 'status']:
+    if args[:2] == ['auth', 'status'] or args[-2:] == ['usage', '--json'] or args[:2] == ['--print', '/usage']:
         return '检查订阅登录'
     if args == ['models']:
         return '读取模型列表'
@@ -66,15 +66,20 @@ def atomic(path, data):
             temp.unlink()
 
 
-def call(m, args, cwd=None, timeout=20):
+def call(m, args, cwd=None, timeout=20, include_stderr=False, extra_env=None):
     env = dict(os.environ)
     for key in CLEAR_ENV:
         env.pop(key, None)
-    env['PATH'] = os.path.expanduser('~/.local/bin:~/bin:~/.codex/packages/standalone/current/bin').replace(':~/', ':' + os.path.expanduser('~/')) + ':/usr/local/bin:/usr/bin:/bin:' + env.get('PATH', '')
+    env['PATH'] = os.path.expanduser('~/.local/bin:~/bin:~/.codex/packages/standalone/current/bin').replace(':~/', ':' + os.path.expanduser('~/')) + ':/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:' + env.get('PATH', '')
     if m['provider'] == 'codex':
         env['CODEX_HOME'] = m['configPath']
     if m['provider'] == 'claude':
         env['CLAUDE_CONFIG_DIR'] = m['configPath']
+    if m['provider'] in ('agy', 'antigravity'):
+        env['AGY_CLI_DISABLE_AUTO_UPDATE'] = 'true'
+        env['AIEYES_INTERNAL'] = '1'
+    if extra_env:
+        env.update(extra_env)
     # Legacy remote proxy fields are ignored. The account's pre-command owns
     # initialization, including whether to inherit, clear or replace proxy env.
     argv = shell_argv(m, [m['binary']] + args, diagnostic=True)
@@ -86,9 +91,24 @@ def call(m, args, cwd=None, timeout=20):
             raise ValueError('%s：前置命令未完成（退出码 %s）；请检查脚本、shell 及非交互环境' % (call_stage(args), process.returncode))
         if process.returncode:
             raise ValueError('%s失败（退出码 %s）；请检查 CLI 路径、运行环境及配置' % (call_stage(args), process.returncode))
+        if include_stderr:
+            cli_errors = errors
+            if m.get('preCommand', '').strip():
+                marker = CLI_READY + b'\n'
+                index = cli_errors.rfind(marker)
+                if index != -1:
+                    cli_errors = cli_errors[index + len(marker):]
+                else:
+                    index = cli_errors.rfind(CLI_READY)
+                    if index != -1:
+                        cli_errors = cli_errors[index + len(CLI_READY):]
+            if cli_errors:
+                if output and not output.endswith(b'\n'):
+                    output += b'\n'
+                output += cli_errors
         if len(output) > 4 * 1024 * 1024:
             raise ValueError('CLI 输出超过限制')
-        return output.decode('utf-8')
+        return output.decode('utf-8', 'replace')
     except subprocess.TimeoutExpired:
         os.killpg(process.pid, signal.SIGKILL)
         process.communicate()
@@ -162,7 +182,15 @@ def resolve(m):
     m = dict(m)
     m['configPath'] = os.path.expanduser(m['configPath'])
     binary = os.path.expanduser(m['binary'])
-    candidates = [binary, os.path.expanduser('~/.local/bin/' + binary), os.path.expanduser('~/.codex/packages/standalone/current/bin/' + binary), shutil.which(binary)]
+    candidates = [
+        binary,
+        os.path.expanduser('~/.local/bin/' + binary),
+        os.path.expanduser('~/bin/' + binary),
+        os.path.expanduser('~/.codex/packages/standalone/current/bin/' + binary),
+        '/opt/homebrew/bin/' + binary,
+        '/usr/local/bin/' + binary,
+        shutil.which(binary),
+    ]
     found = next((str(pathlib.Path(p).absolute()) for p in candidates if p and pathlib.Path(p).is_file()), None)
     if not found:
         raise ValueError('目标机器找不到 CLI；请填写可执行文件完整路径')
@@ -170,22 +198,260 @@ def resolve(m):
     return m
 
 
+def _agy_safe(path):
+    path = pathlib.Path(path)
+    if '..' in path.parts:
+        raise ValueError('管理路径不能包含上级目录')
+    for parent in (path, *path.parents):
+        if parent.is_symlink():
+            raise ValueError('管理路径不能包含符号链接')
+    return path
+
+
+def _agy_decode_blob(raw):
+    import base64
+    if len(raw) > 1024 * 1024:
+        raise ValueError('凭据格式无法识别')
+    raw = raw.strip()
+    if raw.startswith(b'go-keyring-base64:'):
+        raw = base64.b64decode(raw.split(b':', 1)[1], validate=True)
+    value = json.loads(raw)
+    if not isinstance(value, dict):
+        raise ValueError('凭据格式无法识别')
+    return value
+
+
+def _agy_jwt_key(cred):
+    import base64
+    if cred.get('auth_method') not in (None, '', 'consumer'):
+        return None
+    token = cred.get('id_token', '')
+    parts = token.split('.') if isinstance(token, str) else []
+    if len(parts) != 3:
+        return None
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(parts[1] + '=' * (-len(parts[1]) % 4)))
+    except Exception:
+        return None
+    sub = claims.get('sub')
+    if (claims.get('iss') in ('accounts.google.com', 'https://accounts.google.com')
+            and claims.get('email_verified') in (True, 'true')
+            and isinstance(sub, str) and 0 < len(sub) <= 255):
+        return 'google:' + hashlib.sha256(sub.encode()).hexdigest()
+    return None
+
+
+def _agy_same_owner(left, right):
+    import hmac
+    a, b = _agy_jwt_key(left), _agy_jwt_key(right)
+    if a and b:
+        return a == b
+    for field in ('access_token', 'refresh_token'):
+        x = (left.get('token') or {}).get(field)
+        y = (right.get('token') or {}).get(field)
+        if isinstance(x, str) and isinstance(y, str) and x and y and hmac.compare_digest(x.encode(), y.encode()):
+            return True
+    return False
+
+
+def _agy_expiry(raw):
+    raw = re.sub(r'\.(\d+)(?=Z|[+-]\d{2}:\d{2}$)', lambda match: '.' + match.group(1)[:6].ljust(6, '0'), raw)
+    return datetime.datetime.fromisoformat(raw.replace('Z', '+00:00')).timestamp()
+
+
+def _agy_has_usable_credential(cred):
+    if cred.get('auth_method') not in (None, '', 'consumer'):
+        return False
+    token_obj = cred.get('token') or {}
+    refresh = token_obj.get('refresh_token')
+    if isinstance(refresh, str) and refresh.strip():
+        return True
+    access = token_obj.get('access_token', '')
+    if not isinstance(access, str) or not re.fullmatch(r'[A-Za-z0-9._~+/=-]+', access):
+        return False
+    expiry = token_obj.get('expiry')
+    if expiry:
+        try:
+            if _agy_expiry(expiry) <= time.time() + 60:
+                return False
+        except Exception:
+            return False
+    return True
+
+
+def _agy_freshest(creds):
+    def rank(cred):
+        token_obj = cred.get('token') or {}
+        raw = token_obj.get('expiry')
+        try:
+            exp = _agy_expiry(raw) if raw else 0
+        except Exception:
+            exp = 0
+        access = token_obj.get('access_token', '')
+        valid = bool(isinstance(access, str) and re.fullmatch(r'[A-Za-z0-9._~+/=-]+', access) and (not raw or exp > time.time() + 60))
+        return (valid, exp, bool(token_obj.get('refresh_token')))
+    return max(creds, key=rank)
+
+
+def _agy_revision(cred):
+    return hashlib.sha256(json.dumps(cred, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode('utf-8')).hexdigest()
+
+
+@contextmanager
+def _agy_lock(lock_path, patience=0, busy_message='此 Antigravity 目录有正在执行的账户操作，请稍后重试'):
+    import fcntl
+    private_dir(lock_path.parent)
+    fd = os.open(str(_agy_safe(lock_path)), os.O_RDWR | os.O_CREAT, 0o600)
+    deadline = time.monotonic() + patience
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise ValueError(busy_message)
+                time.sleep(0.05)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        os.close(fd)
+
+
+def invoke_agy_profile(m, args, cwd=None, timeout=20, kind='probe'):
+    reference = m.get('codexProfileId') or ''
+    if ':' not in reference:
+        raise ValueError('账户档案引用无效')
+    profile = reference.split(':', 1)[1]
+    if not re.fullmatch(r'[A-Za-z0-9-]{1,80}', profile) or not re.fullmatch(r'[A-Za-z0-9-]{1,80}', kind):
+        raise ValueError('管理标识无效')
+    root = _agy_safe(pathlib.Path(m['configPath']))
+    coord_lock = root / '.aieyes' / 'state' / 'coordinator.lock'
+    with _agy_lock(coord_lock, patience=25):
+        meta_path = _agy_safe(root / '.aieyes' / 'accounts' / profile / 'metadata.json')
+        cred_path = _agy_safe(root / '.aieyes' / 'accounts' / profile / 'credential.json')
+        meta = json.loads(meta_path.read_text(encoding='utf-8'))
+        if meta.get('id') != profile:
+            raise ValueError('账户档案标识不匹配')
+        vault = json.loads(cred_path.read_text(encoding='utf-8'))
+        if not isinstance(vault, dict):
+            raise ValueError('已保存凭据格式无效')
+        candidates = [vault]
+        token_paths = [root / 'antigravity-oauth-token']
+        if root.name == 'antigravity-cli' and root.parent.name == '.gemini':
+            token_paths.append(root.parent / 'antigravity-oauth-token')
+        elif (root / '.gemini').is_dir():
+            token_paths.extend([root / '.gemini' / 'antigravity-cli' / 'antigravity-oauth-token', root / '.gemini' / 'antigravity-oauth-token'])
+        for candidate_path in token_paths:
+            if candidate_path.is_file():
+                try:
+                    act = _agy_decode_blob(_agy_safe(candidate_path).read_bytes())
+                    identity_key = (meta.get('identity') or {}).get('key')
+                    if (identity_key and _agy_jwt_key(act) == identity_key) or _agy_same_owner(act, vault):
+                        candidates.append(act)
+                except Exception:
+                    pass
+        cred = _agy_freshest(candidates)
+        if cred.get('auth_method') not in (None, '', 'consumer'):
+            raise ValueError('此登录方式暂不支持多账号切换，目前仅支持个人 Google 账户')
+        if not _agy_has_usable_credential(cred):
+            raise ValueError('目标账户凭据已失效，请重新登录')
+    isolated_home = root / '.aieyes' / 'runtime' / profile / kind
+    private_dir(isolated_home)
+    seed_dir = isolated_home / '.gemini' / 'antigravity-cli'
+    seed_path = seed_dir / 'antigravity-oauth-token'
+    legacy_seed = isolated_home / '.gemini' / 'antigravity-oauth-token'
+    with _agy_lock(isolated_home / 'query.lock', patience=0, busy_message='此账户已有查询，等待下次刷新'):
+        private_dir(seed_dir)
+        atomic(seed_path, json.dumps(cred, separators=(',', ':'), ensure_ascii=False))
+        try:
+            output = call(m, args, cwd=cwd, timeout=timeout, extra_env={
+                'HOME': str(isolated_home),
+                'AGY_CLI_FORCE_FILE_TOKEN_STORAGE': 'true',
+                'AGY_CLI_DISABLE_AUTO_UPDATE': 'true',
+                'AIEYES_INTERNAL': '1',
+            })
+        finally:
+            refreshed = None
+            for candidate_path in (seed_path, legacy_seed):
+                if candidate_path.is_file():
+                    try:
+                        raw = _agy_safe(candidate_path).read_bytes()
+                        if raw.strip():
+                            refreshed = _agy_decode_blob(raw)
+                            break
+                    except Exception:
+                        pass
+            if refreshed is not None and _agy_same_owner(cred, refreshed) and _agy_revision(refreshed) != _agy_revision(cred):
+                try:
+                    with _agy_lock(coord_lock, patience=25):
+                        atomic(cred_path, json.dumps(refreshed, separators=(',', ':'), ensure_ascii=False))
+                except Exception:
+                    pass
+            for candidate_path in (seed_path, legacy_seed):
+                if candidate_path.is_file():
+                    try:
+                        candidate_path.unlink()
+                    except OSError:
+                        pass
+        return output
+
+
+def parse_agy_models(output):
+    models = []
+    for raw in output.splitlines():
+        line = raw.rsplit('\r', 1)[-1].strip()
+        if '\t' in line:
+            identifier = line.split('\t', 1)[0].strip()
+        elif '  ' in line:
+            identifier = line.split('  ', 1)[0].strip()
+        else:
+            continue
+        if not re.fullmatch('[a-zA-Z0-9._/-]+', identifier):
+            continue
+        suffix = identifier.rsplit('-', 1)[-1]
+        efforts = [suffix] if suffix in ('low', 'medium', 'high', 'xhigh', 'max') else []
+        models.append({'id': identifier, 'efforts': efforts, 'defaultEffort': efforts[0] if efforts else None})
+    return models
+
+
 def auth(m):
     if m['provider'] == 'claude':
         v = json.loads(call(m, ['auth', 'status']))
         if not v.get('loggedIn') or v.get('authMethod') not in ('claude.ai', 'oauth_token'):
             raise ValueError('目标 Claude CLI 未使用订阅登录')
-    if m['provider'] in ('agy', 'antigravity'):
-        if pathlib.Path(m['configPath']) != pathlib.Path.home() / '.gemini/antigravity-cli':
+    if m['provider'] in ('agy', 'antigravity') and not m.get('codexProfileId'):
+        config = pathlib.Path(m['configPath'])
+        default = pathlib.Path.home() / '.gemini/antigravity-cli'
+        same_root = config == default
+        if not same_root:
+            try:
+                same_root = config.resolve() == default.resolve()
+            except OSError:
+                same_root = False
+        if not same_root:
             raise ValueError('agy 唤醒仅支持目标用户的默认登录目录')
-        rows = [json.loads(l) for l in call(m, ['--print', '/usage', '--output-format', 'json', '--print-timeout', '20s'], timeout=25).splitlines() if l.startswith('{')]
+        try:
+            raw = call(m, ['--log-file', '/dev/null', 'usage', '--json'], timeout=25)
+        except ValueError:
+            raw = call(m, ['--print', '/usage', '--output-format', 'json', '--print-timeout', '20s'], timeout=25)
+        rows = []
+        for line in raw.splitlines():
+            if line.startswith('{'):
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    pass
         if not any(v.get('status') == 'SUCCESS' and v.get('command', {}).get('name') == 'usage' for v in rows):
             raise ValueError('目标 agy CLI 未提供订阅额度')
 
 
 def probe(m):
     m = resolve(m)
-    help_text = call(m, ['--help'])
+    help_text = call(m, ['--help'], include_stderr=True)
     if '--model' not in help_text:
         raise ValueError('请升级 CLI 以支持指定模型')
     auth(m)
@@ -194,22 +460,18 @@ def probe(m):
         account = codex_rpc(m, 'account/read', {'refreshToken': False})
         if (account.get('account') or {}).get('type') not in ('chatgpt', 'chatgptAuthTokens'):
             raise ValueError('Codex 唤醒需要 ChatGPT 订阅登录')
-        if '--ignore-user-config' not in call(m, ['exec', '--help']):
+        if '--ignore-user-config' not in call(m, ['exec', '--help'], include_stderr=True):
             raise ValueError('请升级 Codex CLI 以支持隔离唤醒配置')
         for row in codex_rpc(m, 'model/list', {'includeHidden': False}).get('data', []):
             models.append({'id': row.get('model') or row.get('id'), 'efforts': [v['reasoningEffort'] for v in row.get('supportedReasoningEfforts', [])], 'defaultEffort': row.get('defaultReasoningEffort')})
     elif m['provider'] == 'claude' and ('--safe-mode' not in help_text or '--tools' not in help_text):
         raise ValueError('请升级 Claude Code CLI')
     if m['provider'] in ('agy', 'antigravity'):
-        for line in call(m, ['models']).splitlines():
-            if '\t' not in line:
-                continue
-            identifier = line.split('\t')[0]
-            if not re.fullmatch('[a-zA-Z0-9._/-]+', identifier):
-                continue
-            suffix = identifier.rsplit('-', 1)[-1]
-            efforts = [suffix] if suffix in ('low', 'medium', 'high', 'xhigh', 'max') else []
-            models.append({'id': identifier, 'efforts': efforts, 'defaultEffort': efforts[0] if efforts else None})
+        if m.get('codexProfileId'):
+            output = invoke_agy_profile(m, ['models'], timeout=20, kind='probe')
+        else:
+            output = call(m, ['models'])
+        models = parse_agy_models(output)
     if m.get('model') and models:
         selected = next((r for r in models if r['id'] == m['model']), None)
         if not selected or (m.get('effort') and m['effort'] not in selected['efforts']):
@@ -314,10 +576,15 @@ def tick(root, manual=None):
             auth(m)
             stage = 'model-request'
             if m.get('codexProfileId'):
-                stage = 'codex-turn'
-                identity['complete'] = True  # Explicitly ephemeral Codex thread.
-                auth_helper().wakeup(auth_location(m), m['codexProfileId'].split(':', 1)[1], m, cwd)
-                output = '{"type":"turn.completed"}'
+                if m['provider'] in ('agy', 'antigravity'):
+                    stage = 'model-request'
+                    identity['complete'] = True
+                    output = invoke_agy_profile(m, m['args'], cwd=cwd, timeout=120, kind='wake')
+                else:
+                    stage = 'codex-turn'
+                    identity['complete'] = True  # Explicitly ephemeral Codex thread.
+                    auth_helper().wakeup(auth_location(m), m['codexProfileId'].split(':', 1)[1], m, cwd)
+                    output = '{"type":"turn.completed"}'
             else:
                 if m['provider'] == 'codex' and (pathlib.Path(m['configPath']) / '.aieyes/state/home.json').exists():
                     raise ValueError('旧唤醒任务需绑定账户后重新部署')

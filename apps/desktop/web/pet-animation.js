@@ -5,6 +5,10 @@ window.AieyesPetAnimation=(()=>{
     const value=Math.trunc(Number(state?.columns));
     return Number.isFinite(value)&&value>0?value:8;
   }
+  function rowIndex(value){
+    const n=Math.trunc(Number(value));
+    return Number.isFinite(n)&&n>=0?n:0;
+  }
   function rowDurations(row,frames,supplied,frameMs,cols){
     const count=Math.max(1,Math.min(cols,Math.trunc(Number(frames))||1));
     if(uniform)return Array(count).fill(100);
@@ -14,27 +18,46 @@ window.AieyesPetAnimation=(()=>{
   }
   function durations(state){
     const cols=columns(state);
-    return rowDurations(state.row,state.frames,state.frameDurationsMs,state.frameMs,cols);
+    return rowDurations(rowIndex(state.row),state.frames,state.frameDurationsMs,state.frameMs,cols);
   }
-  function altDurations(state){
-    if(state?.altRow==null)return [];
+  function extraSegments(state){
     const cols=columns(state);
-    return rowDurations(state.altRow,state.altFrames??state.frames,state.altFrameDurationsMs,state.frameMs,cols);
+    if(Array.isArray(state?.extraRows)&&state.extraRows.length){
+      return state.extraRows.map(entry=>{
+        const row=rowIndex(entry.row);
+        return {row,durations:rowDurations(row,entry.frames??state.frames,entry.frameDurationsMs,state.frameMs,cols)};
+      });
+    }
+    if(state?.altRow!=null){
+      const row=rowIndex(state.altRow);
+      return [{row,durations:rowDurations(row,state.altFrames??state.frames,state.altFrameDurationsMs,state.frameMs,cols)}];
+    }
+    return [];
   }
   function frame(state,elapsed,still=false){
-    const row=Math.max(0,Math.min(8,Number(state.row)||0));
+    const row=rowIndex(state.row);
     const cols=columns(state);
     if(still)return row*cols;
-    const primary=durations(state),alt=altDurations(state);
-    const cycle=primary.reduce((n,ms)=>n+ms,0)+alt.reduce((n,ms)=>n+ms,0);
+    const primary=durations(state),extras=extraSegments(state);
+    const cycle=primary.reduce((n,ms)=>n+ms,0)+extras.reduce((sum,seg)=>sum+seg.durations.reduce((n,ms)=>n+ms,0),0);
     let time=Math.max(0,Number(elapsed)||0)%cycle;
     for(let index=0;index<primary.length;index++){if(time<primary[index])return row*cols+index;time-=primary[index];}
-    if(state?.altRow!=null){
-      const altRow=Math.max(0,Math.min(8,Number(state.altRow)||0));
-      for(let index=0;index<alt.length;index++){if(time<alt[index])return altRow*cols+index;time-=alt[index];}
+    for(const seg of extras){
+      for(let index=0;index<seg.durations.length;index++){if(time<seg.durations[index])return seg.row*cols+index;time-=seg.durations[index];}
     }
     return row*cols;
   }
   function idle(){const timing=window.AieyesContract.petFrameDurations?.[0];return {row:0,frames:timing?.length??6,frameDurationsMs:timing,frameMs:100};}
-  return {setUniform:value=>{uniform=!!value;},durations,frame,idle,signature:state=>{const cols=columns(state),alt=altDurations(state);return [state.row,...(cols===8?[]:['c'+cols]),...durations(state),...(alt.length?['a'+state.altRow,...alt]:[])].join(':');}};
+  return {
+    setUniform:value=>{uniform=!!value;},
+    durations,
+    extraSegments,
+    frame,
+    idle,
+    signature:state=>{
+      const cols=columns(state),extras=extraSegments(state);
+      const extraParts=extras.flatMap(seg=>['a'+seg.row,...seg.durations]);
+      return [rowIndex(state.row),...(cols===8?[]:['c'+cols]),...durations(state),...extraParts].join(':');
+    },
+  };
 })();

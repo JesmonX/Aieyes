@@ -36,6 +36,10 @@ fn entry_size(app: &AppHandle) -> (f64, f64) {
                 let scale = aieyes_core::pets::normalized_scale(state.preferences.pet_scale);
                 let pet = project_pet(&state);
                 let digimon_pad = if state.digimon_status["enabled"] == true
+                    && state.digimon_status["canEvolve"] == true
+                {
+                    crate::pet_digimon::EVOLVE_BUBBLE_WIDTH + crate::pet_digimon::EVOLVE_BUBBLE_GAP
+                } else if state.digimon_status["enabled"] == true
                     && state.digimon_status["alwaysShowProgress"] == true
                     && state.orbit_agents.is_empty()
                 {
@@ -2497,6 +2501,9 @@ pub fn desktop_info(app: AppHandle) -> Result<Value, String> {
             pet.alt_frame_durations_ms =
                 vec![100; usize::from(pet.alt_frames.unwrap_or(pet.frames))];
         }
+        for extra in &mut pet.extra_rows {
+            extra.frame_durations_ms = vec![100; usize::from(extra.frames.max(1))];
+        }
     }
     Ok(json!({
         "materials": {"main": materials.main.kind, "floating": materials.floating.kind},
@@ -3049,6 +3056,50 @@ pub(crate) fn action(app: &AppHandle, action: &str) -> Result<(), String> {
                     .map_err(|e| e.to_string())
             }
         }
+        "digimon-evolve" => {
+            let root = app
+                .state::<Desktop>()
+                .path
+                .parent()
+                .ok_or("数据目录不可用")?
+                .to_path_buf();
+            let store = Store::open(&root).map_err(|e| e.to_string())?;
+            let result =
+                aieyes_core::digimon::evolve(&store, &json!({})).map_err(|e| e.to_string())?;
+            trigger_digimon_evolution(app, &result);
+            Ok(())
+        }
+        "digimon-dev-evolve" => {
+            let root = app
+                .state::<Desktop>()
+                .path
+                .parent()
+                .ok_or("数据目录不可用")?
+                .to_path_buf();
+            let store = Store::open(&root).map_err(|e| e.to_string())?;
+            let result = aieyes_core::digimon::evolve(&store, &json!({"devSimulate": true}))
+                .map_err(|e| e.to_string())?;
+            trigger_digimon_evolution(app, &result);
+            Ok(())
+        }
+        "digimon-dev-prompt" => {
+            let root = app
+                .state::<Desktop>()
+                .path
+                .parent()
+                .ok_or("数据目录不可用")?
+                .to_path_buf();
+            let store = Store::open(&root).map_err(|e| e.to_string())?;
+            let cur = aieyes_core::digimon::status(&store)
+                .map(|s| s.dev_evolve_prompt)
+                .unwrap_or(false);
+            let _ = aieyes_core::digimon::configure(&store, &json!({"devEvolvePrompt": !cur}))
+                .map_err(|e| e.to_string())?;
+            refresh_digimon(app);
+            Ok(())
+        }
+        "digimon-intro" => open_digimon_intro(app, false),
+        "digimon-intro-preview" => open_digimon_intro(app, true),
         "open-panel" => set_panel(app, true),
         "sampling" => show_main(app, "sampling"),
         "check-updates" => {
@@ -3095,6 +3146,78 @@ pub(crate) fn action(app: &AppHandle, action: &str) -> Result<(), String> {
         _ => Err("未知操作".into()),
     }
 }
+pub(crate) fn refresh_digimon(app: &AppHandle) {
+    let Some(desktop) = app.try_state::<Desktop>() else {
+        return;
+    };
+    let Some(root) = desktop.path.parent().map(Path::to_path_buf) else {
+        return;
+    };
+    let Ok(store) = Store::open(&root) else {
+        return;
+    };
+    let next_digimon = aieyes_core::digimon::status(&store)
+        .ok()
+        .and_then(|s| serde_json::to_value(s).ok())
+        .unwrap_or(Value::Null);
+    let next_asset = aieyes_core::pet_import::current(&store, false).unwrap_or(Value::Null);
+    if let Ok(mut state) = desktop.state.lock() {
+        state.digimon_status = next_digimon;
+        if !next_asset.is_null() && next_asset["error"].is_null() {
+            state.pet_asset = next_asset;
+        }
+    }
+    if let Ok(info) = desktop_info(app.clone()) {
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        if let Some(pet_window) = app.try_state::<crate::native_pet::NativePet>() {
+            pet_window.status(info.clone());
+        }
+        let _ = app.emit("desktop:status", info);
+    }
+}
+
+pub(crate) fn trigger_digimon_evolution(app: &AppHandle, payload: &Value) {
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    if let Some(pet_window) = app.try_state::<crate::native_pet::NativePet>() {
+        pet_window.evolve(payload.clone());
+    }
+    let _ = app.emit("desktop:digimon-evolve", payload);
+    refresh_digimon(app);
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn helper_evolve(app: &AppHandle, payload: Value) {
+    if let Some(pet_window) = app.try_state::<crate::native_pet::NativePet>() {
+        pet_window.evolve(payload);
+    }
+}
+
+pub(crate) fn open_digimon_intro(app: &AppHandle, preview: bool) -> Result<(), String> {
+    if let Some(existing) = app.get_webview_window("digimon-intro") {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+    let url = if preview {
+        "digimon-intro.html?preview=1"
+    } else {
+        "digimon-intro.html"
+    };
+    let window = WebviewWindowBuilder::new(app, "digimon-intro", WebviewUrl::App(url.into()))
+        .title(crate::localization::label("数码兽桌宠"))
+        .inner_size(560.0, 520.0)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .center()
+        .visible(true)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let _ = window.set_focus();
+    Ok(())
+}
+
 pub(crate) fn show_main(app: &AppHandle, page: &str) -> Result<(), String> {
     let _ = set_panel(app, false);
     if let Ok(mut state) = app.state::<Desktop>().state.lock() {
@@ -3255,7 +3378,56 @@ fn build_context_menu(
             None::<&str>,
         )?)?;
     }
+    let dev_mode = pet
+        && app
+            .try_state::<Desktop>()
+            .and_then(|d| {
+                d.state
+                    .lock()
+                    .ok()
+                    .map(|s| s.digimon_status["devMode"] == true)
+            })
+            .unwrap_or(false);
+    let dev_prompt = dev_mode
+        && app
+            .try_state::<Desktop>()
+            .and_then(|d| {
+                d.state
+                    .lock()
+                    .ok()
+                    .map(|s| s.digimon_status["devEvolvePrompt"] == true)
+            })
+            .unwrap_or(false);
     for row in crate::context_menu::entries(pet, visible, can_hide, sampling) {
+        if row.action == "quit" && dev_mode {
+            let prompt_label = if dev_prompt {
+                crate::localization::label("取消可进化提示")
+            } else {
+                crate::localization::label("模拟可进化提示")
+            };
+            menu.append(&MenuItem::with_id(
+                app,
+                "digimon-dev-prompt",
+                prompt_label,
+                true,
+                None::<&str>,
+            )?)?;
+            menu.append(&MenuItem::with_id(
+                app,
+                "digimon-dev-evolve",
+                crate::localization::label("测试进化动画"),
+                true,
+                None::<&str>,
+            )?)?;
+            menu.append(&MenuItem::with_id(
+                app,
+                "digimon-intro-preview",
+                crate::localization::label("预览更新介绍弹窗"),
+                true,
+                None::<&str>,
+            )?)?;
+            menu.append(&PredefinedMenuItem::separator(app)?)?;
+        }
         if row.action == "separator" {
             menu.append(&PredefinedMenuItem::separator(app)?)?;
         } else {
@@ -3568,6 +3740,9 @@ pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
             } else if let Some(main) = window.app_handle().get_webview_window("main") {
                 let _ = fit_main_window(&main);
             }
+        }
+        tauri::WindowEvent::CloseRequested { .. } if window.label() == "digimon-intro" => {
+            // Standalone Digimon intro popup closes directly without hiding the app.
         }
         tauri::WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();

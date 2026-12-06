@@ -439,6 +439,8 @@ impl LocalMonitor {
 pub struct Settings {
     pub session_sounds: crate::session_sounds::Preferences,
     pub quota_auto_resume: bool,
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    pub codex_failure_auto_resume: bool,
     pub native_connections: Vec<crate::account_scan::NativeConnection>,
     /// macOS Keychain consent for Claude Code. Never holds the token.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -485,6 +487,8 @@ impl Default for Settings {
         Self {
             session_sounds: Default::default(),
             quota_auto_resume: false,
+            #[cfg(all(target_os = "macos", debug_assertions))]
+            codex_failure_auto_resume: false,
             native_connections: vec![],
             claude_keychain: None,
             quota_reset_notifications: Default::default(),
@@ -862,6 +866,9 @@ pub struct ParseState {
     /// First main-chain Qoder model, including requests whose counters are hidden.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub qoder_main_model: String,
+    /// Latest concrete Qoder model selected via `runtime-config` or `user.businessModelKey`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub qoder_selected_model: String,
     pub turn_id: String,
     pub parser_version: u32,
     // Absent in legacy cursors, which must be replayed once with the saved mode.

@@ -1421,4 +1421,78 @@ mod tests {
             })
         );
     }
+
+    #[test]
+    fn qoder_auto_attribution_handles_oversized_user_lines_and_residuals() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        let source = Source {
+            id: "qoder-cn".into(),
+            provider: "qoder-cn".into(),
+            path: root.path().to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let settings = save_source(&store, &source);
+        let key = [41u8; 32];
+        fs::create_dir_all(root.path().join("bin/qoderclicn")).unwrap();
+        fs::write(
+            root.path().join("bin/qoderclicn/fixture"),
+            format!(
+                "Buffer.from([{}])",
+                key.iter().map(u8::to_string).collect::<Vec<_>>().join(",")
+            ),
+        )
+        .unwrap();
+
+        // 1. Main session with oversized user line (>64KB) + assistant auto usage.
+        let project = root.path().join("projects/p");
+        fs::create_dir_all(&project).unwrap();
+        let huge_prompt = "x".repeat(70 * 1024);
+        let main_transcript = project.join("s-main.jsonl");
+        fs::write(
+            &main_transcript,
+            format!(
+                "{}\n{}\n",
+                json!({"type":"user","sessionId":"s-main","businessIdentity":{"model_key":"kmodel_latest","id":"u1"},"message":{"role":"user","content":huge_prompt}}),
+                json!({"type":"assistant","timestamp":"2026-11-30T12:10:00Z","sessionId":"s-main","message":{"id":"m1","model":"auto","usage":{"input_tokens":100,"output_tokens":20,"cache_read_input_tokens":40,"cache_creation_input_tokens":0}}}),
+            ),
+        )
+        .unwrap();
+
+        // 2. Hidden-usage session with runtime-config + assistant auto (no usage) + state.json residual.
+        let hidden_dir = project.join("s-hidden");
+        fs::create_dir_all(&hidden_dir).unwrap();
+        let state = encrypt(
+            &key,
+            "s-hidden",
+            root.path().to_str().unwrap(),
+            r#"{"total":{"input_tokens":200,"cache_read_input_tokens":50,"output_tokens":30}}"#,
+        );
+        fs::write(hidden_dir.join("state.json"), state.to_string()).unwrap();
+        fs::write(
+            project.join("s-hidden.jsonl"),
+            format!(
+                "{}\n{}\n",
+                json!({"type":"runtime-config","sessionId":"s-hidden","model":"mmodel_latest","timestamp":1796355159005u64}),
+                json!({"type":"assistant","timestamp":"2026-12-04T03:34:38Z","sessionId":"s-hidden","message":{"id":"m2","model":"auto"}}),
+            ),
+        )
+        .unwrap();
+
+        crate::import::scan(&store, &settings, &source).unwrap();
+        let dashboard = store
+            .dashboard(&Filter {
+                date_range: Some(DateRange::All),
+                ..Default::default()
+            })
+            .unwrap();
+        let models: BTreeMap<_, _> = dashboard
+            .models
+            .iter()
+            .map(|m| (m.key.clone(), m.total))
+            .collect();
+        assert_eq!(models.get("kmodel_latest"), Some(&120));
+        assert_eq!(models.get("mmodel_latest"), Some(&230));
+        assert!(!models.contains_key("auto"));
+    }
 }

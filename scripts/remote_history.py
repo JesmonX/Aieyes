@@ -48,10 +48,14 @@ def _history_action(provider, path, key):
     if provider in ('claude', 'qoder', 'qoder-cn'):
         if path == ():
             if key == 'message': return 'filter'
+            if provider in ('qoder', 'qoder-cn') and key == 'businessIdentity': return 'filter'
+            if provider in ('qoder', 'qoder-cn') and key == 'businessModelKey': return 'keep'
             if key in ('type', 'isApiErrorMessage', 'isSidechain', 'modelSource', 'uuid', 'requestId', 'requestRef') or key in _NORMALIZED_ROOT:
                 return 'keep'
             return 'skip'
         if path == ('message',): return 'keep' if key in ('id', 'model', 'usage') else 'skip'
+        if provider in ('qoder', 'qoder-cn') and path == ('businessIdentity',):
+            return 'keep' if key == 'model_key' else 'skip'
         return 'skip'
     if provider in ('pi', 'omp'):
         if path == ():
@@ -680,18 +684,54 @@ def _agy_database_detailed(path):
         else: issues.append(row['issue'])
     return dict(events=events, issues=issues)
 
+def _agy_unique_identity(names):
+    if not names:
+        return None
+    longest = max(names, key=len)
+    return longest if all(longest.startswith(name) for name in names) else None
+
 def _agy_iter(path):
     import pathlib
     import sqlite3
     db = sqlite3.connect(pathlib.Path(path).absolute().as_uri() + '?mode=ro', uri=True, timeout=2)
     try:
         db.execute('BEGIN')
+        # Newer agy executor metadata supplies the complete (not 16-byte
+        # truncated) model name. `executor_metadata.idx` is a 0-based turn
+        # counter, not a `steps.idx`; join rows by execution UUID (`field 9`
+        # == `gen_metadata` `field 4`), falling back to `idx` only for legacy
+        # fixtures without execution UUIDs.
+        exec_by_id = {}
+        exec_by_index = {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='executor_metadata'").fetchone():
+            for index, raw in db.execute('SELECT idx,data FROM executor_metadata'):
+                try:
+                    envelope = _agy_fields(raw)
+                    config = _agy_message(envelope, 10)
+                    name = _agy_text(_agy_message(config, 1), 28)
+                    execution_id = _agy_text(envelope, 9)
+                except (ValueError, TypeError, IndexError, UnicodeDecodeError):
+                    # An optional, incompatible executor envelope must not lose usage.
+                    continue
+                if not name:
+                    continue
+                if execution_id:
+                    exec_by_id[execution_id] = name
+                else:
+                    exec_by_index[index] = name
         models = {}
+        identities = {}
         for (raw,) in db.execute('SELECT data FROM gen_metadata'):
             row = _agy_fields(raw)
-            model = _agy_text(_agy_message(row, 1), 19) or _agy_text(_agy_message(row, 3), 28)
+            chat = _agy_message(row, 1)
+            alias = _agy_text(chat, 19) or _agy_text(_agy_message(row, 3), 28)
+            full = exec_by_id.get(_agy_text(row, 4))
+            model = full if (full and (not alias or full.startswith(alias))) else alias
             if not model:
                 continue
+            gnum = chat.get(3, [0])[0]
+            if isinstance(gnum, int) and gnum > 0:
+                identities.setdefault(gnum, set()).add(model)
             for index in row.get(2, []):
                 if isinstance(index, int):
                     models[index] = model
@@ -699,24 +739,14 @@ def _agy_iter(path):
                     pos = 0
                     while pos < len(index):
                         step, pos = _agy_varint(index, pos); models[step] = model
-        # Newer agy executor metadata supplies the complete (not 16-byte
-        # truncated) model name. Join by explicit step index only.
-        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='executor_metadata'").fetchone():
-            for index, raw in db.execute('SELECT idx,data FROM executor_metadata'):
-                try:
-                    envelope = _agy_fields(raw)
-                    config = _agy_message(envelope, 10)
-                    name = _agy_text(_agy_message(config, 1), 28)
-                except (ValueError, TypeError, IndexError):
-                    # An optional, incompatible executor envelope must not lose usage.
-                    continue
-                if name and (index not in models or name.startswith(models[index])):
+        if not exec_by_id:
+            for index, name in exec_by_index.items():
+                if index not in models or name.startswith(models[index]):
                     models[index] = name
         session = db.execute('SELECT cascade_id FROM trajectory_meta LIMIT 1').fetchone()[0]
         if not session:
             raise ValueError('Antigravity 会话标识缺失')
         rows = 'SELECT idx,status,metadata FROM steps WHERE length(metadata)>0 ORDER BY idx'
-        identities = {}
         for index, _, raw in db.execute(rows):
             try:
                 numeric = _agy_message(_agy_fields(raw), 9).get(1, [0])[0]
@@ -740,8 +770,14 @@ def _agy_iter(path):
                 if start <= 0 or end < start or tokens['reasoning'] > tokens['output']:
                     raise ValueError('Antigravity 调用时间或 Token 口径无效')
                 numeric = usage.get(1, [0])[0]
-                names = identities.get(numeric, set())
-                model = models.get(index) or (next(iter(names)) if len(names) == 1 else 'antigravity-unknown-' + str(numeric))
+                identity = _agy_unique_identity(identities.get(numeric, set()))
+                step_model = models.get(index)
+                if step_model:
+                    model = identity if (identity and identity.startswith(step_model)) else step_model
+                elif identity:
+                    model = identity
+                else:
+                    model = 'antigravity-unknown-' + str(numeric)
                 if model.startswith('antigravity-unknown-'):
                     yield {'issue': dict(step=index, code='unknownModel', message='模型身份未知；已保留 Token，暂不计价')}
                 request = _agy_text(usage, 7) or _agy_text(usage, 11)
@@ -1119,6 +1155,18 @@ def _project(value, provider):
         message = value.get("message") or {}
         if provider == 'claude' and value.get('type') == 'api-request':
             event = {k: value[k] for k in ('type', 'id', 'timestamp') if k in value}
+        elif provider in ('qoder', 'qoder-cn') and value.get('type') == 'runtime-config' and isinstance(value.get('model'), str):
+            event = {k: value[k] for k in ('type', 'sessionId', 'model') if k in value}
+        elif provider in ('qoder', 'qoder-cn') and value.get('type') == 'user':
+            bmk = value.get('businessModelKey') if isinstance(value.get('businessModelKey'), str) else None
+            bid = value.get('businessIdentity') if isinstance(value.get('businessIdentity'), dict) else {}
+            mk = bid.get('model_key') if isinstance(bid.get('model_key'), str) else None
+            if bmk is not None or mk is not None:
+                event = {k: value[k] for k in ('type', 'sessionId') if k in value}
+                if bmk is not None:
+                    event['businessModelKey'] = bmk
+                if mk is not None:
+                    event['businessIdentity'] = {'model_key': mk}
         elif value.get("type") == "assistant" and (message.get("usage") or provider in ('qoder','qoder-cn') and isinstance(message.get('model'), str)):
             event = {k: value.get(k) for k in ("type", "timestamp", "sessionId", "requestId", "requestRef", "uuid", "isApiErrorMessage")}
             usage=message.get('usage') or {}

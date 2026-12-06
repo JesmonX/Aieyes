@@ -33,7 +33,24 @@ pub fn open_external(cmd: Command) -> Result<Vec<u8>> {
     run(cmd, vec![], Duration::from_secs(10))
 }
 
-pub fn run(mut cmd: Command, input: Vec<u8>, timeout: Duration) -> Result<Vec<u8>> {
+pub fn run(cmd: Command, input: Vec<u8>, timeout: Duration) -> Result<Vec<u8>> {
+    run_internal(cmd, input, timeout, false).map(|(stdout, _)| stdout)
+}
+
+pub(crate) fn run_output(
+    cmd: Command,
+    input: Vec<u8>,
+    timeout: Duration,
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    run_internal(cmd, input, timeout, true)
+}
+
+fn run_internal(
+    mut cmd: Command,
+    input: Vec<u8>,
+    timeout: Duration,
+    capture_stderr_on_success: bool,
+) -> Result<(Vec<u8>, Vec<u8>)> {
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -100,8 +117,19 @@ pub fn run(mut cmd: Command, input: Vec<u8>, timeout: Duration) -> Result<Vec<u8
             status.code()
         ));
     }
+    let error = if capture_stderr_on_success {
+        match error_rx.recv_timeout(timeout.saturating_sub(start.elapsed())) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                kill(&mut child);
+                anyhow::bail!("查询超时");
+            }
+        }
+    } else {
+        Vec::new()
+    };
     anyhow::ensure!(output.len() <= 64 * 1024 * 1024, "查询结果超过 64 MB");
-    Ok(output)
+    Ok((output, error))
 }
 
 /// NDJSON transport with bounded buffering and cleanup on parser/consumer failure.

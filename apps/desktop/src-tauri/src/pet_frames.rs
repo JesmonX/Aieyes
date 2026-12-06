@@ -119,7 +119,7 @@ impl Sprite {
         if cell_width == 0
             || cell_height == 0
             || rows == 0
-            || u64::from(width) * u64::from(height) > 16_000_000
+            || u64::from(width) * u64::from(height) > 64_000_000
             || width != cell_width.checked_mul(columns)?
             || height != cell_height.checked_mul(rows)?
         {

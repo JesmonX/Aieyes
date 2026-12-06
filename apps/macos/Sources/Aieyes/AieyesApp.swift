@@ -50,6 +50,8 @@ struct AieyesCommands: Commands {
     private var appearanceController: AppAppearanceController?
     private var detailWindow: NSWindow?
     private var accountSwitchWindow: NSWindow?
+    private var digimonIntroWindow: NSWindow?
+    private var digimonIntroIsPreview = false
     private var globalClickMonitor: Any?
     private var localEventMonitor: Any?
     private var estimateWindows: [String: NSWindow] = [:]
@@ -98,6 +100,7 @@ struct AieyesCommands: Commands {
         }.store(in: &cancellables)
         model.showEstimate = { [weak self] quota, credits, group in self?.openEstimate(quota, credits: credits, group: group) }
         model.showAccountSwitch = { [weak self] key in self?.openAccountSwitch(key) }
+        model.showDigimonIntro = { [weak self] isPreview in self?.openDigimonIntro(isPreview: isPreview) }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
             button.target = self; button.action = #selector(togglePopover)
@@ -393,7 +396,7 @@ struct AieyesCommands: Commands {
         DispatchQueue.main.async { [weak self] in self?.model.interaction.drainAutoPopup() }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        let windows = [detailWindow, accountSwitchWindow].compactMap { $0 } + Array(estimateWindows.values)
+        let windows = [detailWindow, accountSwitchWindow, digimonIntroWindow].compactMap { $0 } + Array(estimateWindows.values)
         if let window = windows.first(where: { $0.isKeyWindow }) ?? windows.first(where: { $0.isVisible || $0.isMiniaturized }) {
             showWindow(window)
         } else { showPopover() }
@@ -435,6 +438,7 @@ struct AieyesCommands: Commands {
         measuredMenu = nil
         scheduleTitleUpdate()
         accountSwitchWindow?.title = L("切换账户")
+        digimonIntroWindow?.title = L("数码兽桌宠")
         for (key, window) in estimateWindows {
             if let quota = model.dashboard.quotas.first(where: { key == $0.id + ":credits" || key == $0.id + ":quota" }) {
                 window.title = quota.name + (key.hasSuffix(":credits") ? L(" · credit 价值") : L(" · 额度估值"))
@@ -583,6 +587,35 @@ struct AieyesCommands: Commands {
         if accountSwitchWindow == nil { window.center(); window.setFrameAutosaveName("AieyesAccountSwitch") }
         accountSwitchWindow = window; accountSwitchKey = key; fitToVisibleScreen(window); showWindow(window)
     }
+    private func openDigimonIntro(isPreview: Bool) {
+        if let existing = digimonIntroWindow, existing.isVisible || existing.isMiniaturized {
+            digimonIntroIsPreview = isPreview
+            showWindow(existing)
+            return
+        }
+        digimonIntroIsPreview = isPreview
+        let window = digimonIntroWindow ?? NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 560, height: 500),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = L("数码兽桌宠")
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        let hosting = NSHostingView(rootView: DigimonIntroView(
+            model: model,
+            isPreview: isPreview,
+            onClose: { [weak window] in window?.close() }
+        ))
+        let fitting = hosting.fittingSize
+        window.setContentSize(NSSize(width: 560, height: max(460, ceil(fitting.height))))
+        window.contentView = hosting
+        if digimonIntroWindow == nil { window.center() }
+        digimonIntroWindow = window
+        fitToVisibleScreen(window)
+        showWindow(window)
+    }
     private func fitToVisibleScreen(_ window: NSWindow) {
         guard let screen = window.screen ?? NSScreen.main else { return }
         let visible = screen.visibleFrame.insetBy(dx: 8, dy: 8)
@@ -633,6 +666,12 @@ struct AieyesCommands: Commands {
         }
         if (notification.object as? NSWindow) === detailWindow { model.setWindowVisible(false, window: "detail") }
         if (notification.object as? NSWindow) === detailWindow { model.settingsWindowVisible = false }
+        if let window = notification.object as? NSWindow, window === digimonIntroWindow {
+            window.contentView = nil
+            if !digimonIntroIsPreview {
+                Task { await model.dismissDigimonIntro() }
+            }
+        }
     }
     private func rememberEstimateSize(_ window: NSWindow) {
         guard estimateWindows.values.contains(where: { $0 === window }) else { return }
@@ -650,6 +689,12 @@ struct AieyesCommands: Commands {
     func windowDidMiniaturize(_ notification: Notification) {
         if (notification.object as? NSWindow) === detailWindow { model.setWindowVisible(false, window: "detail") }
         if (notification.object as? NSWindow) === detailWindow { model.settingsWindowVisible = false }
+        if let window = notification.object as? NSWindow, window === digimonIntroWindow {
+            window.contentView = nil
+            if !digimonIntroIsPreview {
+                Task { await model.dismissDigimonIntro() }
+            }
+        }
     }
     func windowDidDeminiaturize(_ notification: Notification) {
         if (notification.object as? NSWindow) === detailWindow { model.setWindowVisible(true, window: "detail") }

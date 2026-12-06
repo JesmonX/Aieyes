@@ -25,6 +25,16 @@ pub struct NativePet {
     app: AppHandle,
     stopped: Arc<AtomicBool>,
 }
+struct EvolutionState {
+    from_bgra: Vec<u8>,
+    from_w: usize,
+    from_h: usize,
+    to_bgra: Vec<u8>,
+    to_w: usize,
+    to_h: usize,
+    accent_rgb: [u8; 3],
+    started: Instant,
+}
 struct Surface {
     window: gtk::ApplicationWindow,
     area: gtk::DrawingArea,
@@ -37,6 +47,7 @@ struct Surface {
     hover: bool,
     digimon_flip_left: bool,
     vfx_flip_left: bool,
+    evolution: Option<EvolutionState>,
     shape_flipped: bool,
     vfx_engine: crate::digimon_vfx::VfxEngine,
     vfx_atlas: Option<crate::digimon_vfx::VfxAtlas>,
@@ -167,6 +178,7 @@ impl NativePet {
             hover: false,
             digimon_flip_left: false,
             vfx_flip_left: false,
+            evolution: None,
             shape_flipped: false,
             vfx_engine: crate::digimon_vfx::VfxEngine::default(),
             vfx_atlas: None,
@@ -332,6 +344,23 @@ impl NativePet {
                     let mut s = s.borrow_mut();
                     let pressed = s.press.take().is_some();
                     let scale = normalized_scale(s.info["petScale"].as_f64().unwrap_or(1.0));
+                    let hud = crate::pet_digimon::parse_hud(&s.info);
+                    let hovered = s.hover && !s.dragged;
+                    let (orbit_x, pad_top) = orbit_padding(!s.orbit_agents.is_empty());
+                    if s.evolution.is_none()
+                        && crate::pet_digimon::hit_test_evolve(
+                            hud.as_ref(),
+                            hovered,
+                            s.digimon_flip_left,
+                            orbit_x,
+                            pad_top,
+                            lx,
+                            ly,
+                            scale,
+                        )
+                    {
+                        return (pressed, s.dragged, Some("__evolve__".to_owned()));
+                    }
                     let extra_left = digimon_extra_padding(&s).0;
                     let hit = crate::pet_orbit::hit_test(
                         lx - extra_left * scale,
@@ -343,7 +372,9 @@ impl NativePet {
                     (pressed, s.dragged, hit)
                 });
                 if let Some((true, false, hit)) = outcome {
-                    if let Some(provider) = hit {
+                    if hit.as_deref() == Some("__evolve__") {
+                        dispatch(&handle, "digimon-evolve");
+                    } else if let Some(provider) = hit {
                         dispatch(&handle, &format!("orbit-agent:{provider}"));
                     } else {
                         dispatch(&handle, "toggle-panel");
@@ -375,6 +406,50 @@ impl NativePet {
             watch_outside(app.clone(), stopped.clone());
         }
         Ok(Self { app, stopped })
+    }
+    pub fn evolve(&self, payload: Value) {
+        let _ = self.app.run_on_main_thread(move || {
+            with_surface(|surface| {
+                if reduced() {
+                    return;
+                }
+                let flip = surface.borrow().vfx_flip_left;
+                let Some(from_sprite) = crate::pet_frames::Sprite::load(&payload["fromPet"]) else {
+                    return;
+                };
+                let Some(to_sprite) = crate::pet_frames::Sprite::load(&payload["toPet"]) else {
+                    return;
+                };
+                let (Some((from_bgra, from_w, from_h)), Some((to_bgra, to_w, to_h))) = (
+                    crate::pet_digimon::extract_body_frame0(&from_sprite, flip),
+                    crate::pet_digimon::extract_body_frame0(&to_sprite, flip),
+                ) else {
+                    return;
+                };
+                let accent = crate::pet_digimon::parse_hex_rgb(
+                    payload["digimon"]["accentHex"]
+                        .as_str()
+                        .unwrap_or("#f59e0b"),
+                );
+                {
+                    let mut s = surface.borrow_mut();
+                    s.evolution = Some(EvolutionState {
+                        from_bgra,
+                        from_w,
+                        from_h,
+                        to_bgra,
+                        to_w,
+                        to_h,
+                        accent_rgb: accent,
+                        started: Instant::now(),
+                    });
+                    stop_vfx(&mut s);
+                    apply_surface_size(&mut s, false);
+                    s.area.queue_draw();
+                }
+                schedule(surface);
+            });
+        });
     }
     pub fn status(&self, info: Value) {
         let _ = self.app.run_on_main_thread(move || {
@@ -579,9 +654,13 @@ fn schedule(surface: &Rc<RefCell<Surface>>) {
     }
     let delay = if s.visible {
         let is_reduced = reduced();
+        let evolving = s.evolution.is_some();
+        let can_evolve = s.info["digimon"]["canEvolve"] == true;
         let frame_delay =
             next_frame_delay(&s.state, s.start.elapsed().as_millis() as u64, is_reduced);
-        if !is_reduced && !s.orbit_agents.is_empty() {
+        if !is_reduced && evolving {
+            Some(16)
+        } else if !is_reduced && (!s.orbit_agents.is_empty() || can_evolve) {
             Some(frame_delay.map_or(crate::pet_orbit::PULSE_FRAME_MS, |d| {
                 d.min(crate::pet_orbit::PULSE_FRAME_MS)
             }))
@@ -600,6 +679,13 @@ fn schedule(surface: &Rc<RefCell<Surface>>) {
                     {
                         let mut s = surface.borrow_mut();
                         s.timer = None;
+                        if let Some(evo) = &s.evolution
+                            && evo.started.elapsed().as_millis() as u64
+                                >= crate::pet_digimon::EVOLUTION_DURATION_MS
+                        {
+                            s.evolution = None;
+                            apply_surface_size(&mut s, false);
+                        }
                         s.area.queue_draw();
                     }
                     sync_vfx(&surface);
@@ -983,6 +1069,9 @@ fn rounded(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
     cr.close_path();
 }
 fn digimon_extra_padding(s: &Surface) -> (f64, f64) {
+    if s.evolution.is_some() {
+        return (0.0, 0.0);
+    }
     let hud = crate::pet_digimon::parse_hud(&s.info);
     crate::pet_digimon::extra_padding(hud.as_ref(), s.hover && !s.dragged, s.digimon_flip_left)
 }
@@ -1051,34 +1140,134 @@ fn paint(s: &Surface, cr: &cairo::Context) -> Result<(), cairo::Error> {
     let (extra_left, _) = digimon_extra_padding(s);
     let pad_x = orbit_x + extra_left;
     let index = frame(&s.state, s.start.elapsed().as_millis() as u64, reduced()) as usize;
-    if let Some(image) = s.frames.get(index) {
-        cr.save()?;
-        cr.rectangle(pad_x + 6.0, pad_top, 132.0, 143.0);
-        cr.clip();
-        let (ax, ay, aw, ah) = if sprite_is_wide(s) {
-            let (ax, ay, aw, ah) = s.sprite_anchor;
-            (f64::from(ax), f64::from(ay), f64::from(aw), f64::from(ah))
-        } else {
-            (
-                0.0,
-                0.0,
-                f64::from(image.width()),
-                f64::from(image.height()),
-            )
-        };
-        if s.vfx_flip_left {
-            cr.translate(pad_x + 6.0 + 132.0, pad_top);
-            cr.scale(-132.0 / aw, 143.0 / ah);
-            cr.translate(-ax, -ay);
-        } else {
-            cr.translate(pad_x + 6.0, pad_top);
-            cr.scale(132.0 / aw, 143.0 / ah);
-            cr.translate(-ax, -ay);
+    let hud_opt = if s.evolution.is_some() {
+        None
+    } else {
+        crate::pet_digimon::parse_hud(&s.info)
+    };
+    if let Some(evo) = &s.evolution {
+        let ew = 196usize;
+        let eh = 196usize;
+        let mut buf = vec![0u8; ew * eh * 4];
+        let t = (evo.started.elapsed().as_millis() as f32
+            / crate::pet_digimon::EVOLUTION_DURATION_MS as f32)
+            .clamp(0.0, 1.0);
+        crate::pet_digimon::compose_evolution_frame(
+            &mut buf,
+            ew,
+            eh,
+            ew as f32 / 2.0,
+            eh as f32 / 2.0,
+            132.0,
+            143.0,
+            &evo.from_bgra,
+            evo.from_w,
+            evo.from_h,
+            &evo.to_bgra,
+            evo.to_w,
+            evo.to_h,
+            t,
+            evo.accent_rgb,
+        );
+        if let Ok(surf) = cairo::ImageSurface::create_for_data(
+            buf,
+            cairo::Format::ARgb32,
+            ew as i32,
+            eh as i32,
+            (ew * 4) as i32,
+        ) {
+            cr.save()?;
+            cr.set_source_surface(
+                &surf,
+                pad_x + 72.0 - ew as f64 / 2.0,
+                pad_top + 71.5 - eh as f64 / 2.0,
+            )?;
+            cr.paint()?;
+            cr.restore()?;
         }
-        cr.set_source_surface(image, 0.0, 0.0)?;
-        cr.source().set_filter(cairo::Filter::Best);
-        cr.paint()?;
-        cr.restore()?;
+    } else if let Some(image) = s.frames.get(index) {
+        let can_evolve = hud_opt.as_ref().is_some_and(|h| h.can_evolve);
+        if can_evolve {
+            let gw = 160i32;
+            let gh = 171i32;
+            if let Ok(mut tmp) = cairo::ImageSurface::create(cairo::Format::ARgb32, gw, gh) {
+                if let Ok(tcr) = cairo::Context::new(&tmp) {
+                    let (ax, ay, aw, ah) = if sprite_is_wide(s) {
+                        let (ax, ay, aw, ah) = s.sprite_anchor;
+                        (f64::from(ax), f64::from(ay), f64::from(aw), f64::from(ah))
+                    } else {
+                        (
+                            0.0,
+                            0.0,
+                            f64::from(image.width()),
+                            f64::from(image.height()),
+                        )
+                    };
+                    let _ = tcr.save();
+                    tcr.rectangle(14.0, 14.0, 132.0, 143.0);
+                    tcr.clip();
+                    if s.vfx_flip_left {
+                        tcr.translate(14.0 + 132.0, 14.0);
+                        tcr.scale(-132.0 / aw, 143.0 / ah);
+                        tcr.translate(-ax, -ay);
+                    } else {
+                        tcr.translate(14.0, 14.0);
+                        tcr.scale(132.0 / aw, 143.0 / ah);
+                        tcr.translate(-ax, -ay);
+                    }
+                    let _ = tcr.set_source_surface(image, 0.0, 0.0);
+                    tcr.source().set_filter(cairo::Filter::Best);
+                    let _ = tcr.paint();
+                    let _ = tcr.restore();
+                }
+                tmp.flush();
+                if let Ok(mut data) = tmp.data() {
+                    let pulse = crate::pet_digimon::evolve_glow_pulse(
+                        s.orbit_start.elapsed().as_millis() as u64,
+                        reduced(),
+                    );
+                    crate::pet_digimon::apply_white_edge_glow(
+                        &mut data,
+                        gw as usize,
+                        gh as usize,
+                        pulse,
+                    );
+                }
+                tmp.mark_dirty();
+                cr.save()?;
+                cr.set_source_surface(&tmp, pad_x + 6.0 - 14.0, pad_top - 14.0)?;
+                cr.paint()?;
+                cr.restore()?;
+            }
+        } else {
+            cr.save()?;
+            cr.rectangle(pad_x + 6.0, pad_top, 132.0, 143.0);
+            cr.clip();
+            let (ax, ay, aw, ah) = if sprite_is_wide(s) {
+                let (ax, ay, aw, ah) = s.sprite_anchor;
+                (f64::from(ax), f64::from(ay), f64::from(aw), f64::from(ah))
+            } else {
+                (
+                    0.0,
+                    0.0,
+                    f64::from(image.width()),
+                    f64::from(image.height()),
+                )
+            };
+            if s.vfx_flip_left {
+                cr.translate(pad_x + 6.0 + 132.0, pad_top);
+                cr.scale(-132.0 / aw, 143.0 / ah);
+                cr.translate(-ax, -ay);
+            } else {
+                cr.translate(pad_x + 6.0, pad_top);
+                cr.scale(132.0 / aw, 143.0 / ah);
+                cr.translate(-ax, -ay);
+            }
+            cr.set_source_surface(image, 0.0, 0.0)?;
+            cr.source().set_filter(cairo::Filter::Best);
+            cr.paint()?;
+            cr.restore()?;
+        }
     }
     if s.info["showCount"] == true
         && let Some(count) = s.info["activeCount"].as_u64().filter(|n| *n > 0)
@@ -1111,8 +1300,8 @@ fn paint(s: &Surface, cr: &cairo::Context) -> Result<(), cairo::Error> {
         paint_orbit_nodes(s, cr, dark)?;
         cr.restore()?;
     }
-    if let Some(hud) = crate::pet_digimon::parse_hud(&s.info) {
-        paint_digimon_hud(s, cr, &hud, pad_x, pad_top, dark)?;
+    if let Some(hud) = &hud_opt {
+        paint_digimon_hud(s, cr, hud, pad_x, pad_top, dark)?;
     }
     let label = crate::localization::text(&s.state.label);
     let layout = s.area.create_pango_layout(Some(&label));
@@ -1166,6 +1355,83 @@ fn paint_digimon_hud(
     );
     let hovered = s.hover && !s.dragged;
     if !hovered {
+        if hud.can_evolve {
+            let bw = crate::pet_digimon::EVOLVE_BUBBLE_WIDTH;
+            let bh = crate::pet_digimon::EVOLVE_BUBBLE_HEIGHT;
+            let bx = if s.digimon_flip_left {
+                0.0
+            } else {
+                origin_x + 144.0 + crate::pet_digimon::EVOLVE_BUBBLE_GAP
+            };
+            let by = pad_top + 28.0;
+            rounded(cr, bx, by, bw, bh, 11.0);
+            if dark {
+                cr.set_source_rgba(0.11, 0.14, 0.19, 0.95);
+            } else {
+                cr.set_source_rgba(0.97, 0.98, 0.99, 0.96);
+            }
+            cr.fill_preserve()?;
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.82);
+            cr.set_line_width(1.2);
+            cr.stroke()?;
+
+            let title = if hud.pending_evolutions > 1 {
+                format!(
+                    "✦ {} ×{}",
+                    crate::localization::label("可进化"),
+                    hud.pending_evolutions
+                )
+            } else {
+                format!("✦ {}", crate::localization::label("可进化"))
+            };
+            let title_layout = s.area.create_pango_layout(Some(&title));
+            title_layout.set_font_description(Some(&gtk::pango::FontDescription::from_string(
+                "HarmonyOS Sans SC Bold 8.5",
+            )));
+            if dark {
+                cr.set_source_rgb(0.96, 0.97, 0.99);
+            } else {
+                cr.set_source_rgb(0.12, 0.16, 0.23);
+            }
+            cr.move_to(bx + 9.0, by + 8.0);
+            pangocairo::functions::show_layout(cr, &title_layout);
+
+            if let Some(target) = &hud.evolve_target_name {
+                let sub = format!("→ {target}");
+                let sub_layout = s.area.create_pango_layout(Some(&sub));
+                sub_layout.set_font_description(Some(&gtk::pango::FontDescription::from_string(
+                    "HarmonyOS Sans SC 7.8",
+                )));
+                if dark {
+                    cr.set_source_rgb(0.62, 0.69, 0.79);
+                } else {
+                    cr.set_source_rgb(0.39, 0.45, 0.55);
+                }
+                cr.move_to(bx + 9.0, by + 25.0);
+                pangocairo::functions::show_layout(cr, &sub_layout);
+            }
+
+            rounded(cr, bx + 9.0, by + 46.0, bw - 18.0, 23.0, 7.0);
+            cr.set_source_rgb(r, g, b);
+            cr.fill_preserve()?;
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.65);
+            cr.set_line_width(0.9);
+            cr.stroke()?;
+            let btn_layout = s
+                .area
+                .create_pango_layout(Some(crate::localization::label("进化")));
+            btn_layout.set_font_description(Some(&gtk::pango::FontDescription::from_string(
+                "HarmonyOS Sans SC Bold 8.2",
+            )));
+            let (tw, th) = btn_layout.pixel_size();
+            cr.set_source_rgb(1.0, 1.0, 1.0);
+            cr.move_to(
+                bx + 9.0 + (bw - 18.0 - f64::from(tw)) / 2.0,
+                by + 46.0 + (23.0 - f64::from(th)) / 2.0,
+            );
+            pangocairo::functions::show_layout(cr, &btn_layout);
+            return Ok(());
+        }
         if !hud.always_show_progress {
             return Ok(());
         }
@@ -1304,8 +1570,28 @@ fn paint_digimon_hud(
     cr.move_to(inner_x, card_y + 58.0);
     pangocairo::functions::show_layout(cr, &token_layout);
 
-    // Active skill chip
-    if let Some(skill) = &hud.skill_text {
+    // Evolve CTA when ready, otherwise active skill chip
+    if hud.can_evolve {
+        rounded(cr, inner_x, card_y + 92.0, inner_w, 22.0, 6.0);
+        cr.set_source_rgb(r, g, b);
+        cr.fill_preserve()?;
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.65);
+        cr.set_line_width(0.8);
+        cr.stroke()?;
+        let btn_layout = s
+            .area
+            .create_pango_layout(Some(crate::localization::label("立即进化")));
+        btn_layout.set_font_description(Some(&gtk::pango::FontDescription::from_string(
+            "HarmonyOS Sans SC Bold 8",
+        )));
+        let (tw, th) = btn_layout.pixel_size();
+        cr.set_source_rgb(1.0, 1.0, 1.0);
+        cr.move_to(
+            inner_x + (inner_w - f64::from(tw)) / 2.0,
+            card_y + 92.0 + (22.0 - f64::from(th)) / 2.0,
+        );
+        pangocairo::functions::show_layout(cr, &btn_layout);
+    } else if let Some(skill) = &hud.skill_text {
         rounded(cr, inner_x, card_y + 82.0, inner_w, 22.0, 6.0);
         cr.set_source_rgba(r, g, b, if dark { 0.18 } else { 0.12 });
         cr.fill()?;
@@ -1591,6 +1877,8 @@ fn paint_orbit_nodes(s: &Surface, cr: &cairo::Context, dark: bool) -> Result<(),
 
 pub fn popup_menu(app: &AppHandle, event: Option<&gdk::EventButton>) {
     let info = crate::desktop::desktop_info(app.clone()).unwrap_or_default();
+    let dev_mode = info["digimon"]["devMode"] == true;
+    let dev_prompt = info["digimon"]["devEvolvePrompt"] == true;
     let menu = gtk::Menu::new();
     for row in crate::context_menu::entries(
         true,
@@ -1598,6 +1886,35 @@ pub fn popup_menu(app: &AppHandle, event: Option<&gdk::EventButton>) {
         info["trayAvailable"] == true,
         false,
     ) {
+        if row.action == "quit" && dev_mode {
+            let prompt_label = if dev_prompt {
+                crate::localization::label("取消可进化提示")
+            } else {
+                crate::localization::label("模拟可进化提示")
+            };
+            for (label, act) in [
+                (prompt_label, "digimon-dev-prompt"),
+                (
+                    crate::localization::label("测试进化动画"),
+                    "digimon-dev-evolve",
+                ),
+                (
+                    crate::localization::label("预览更新介绍弹窗"),
+                    "digimon-intro-preview",
+                ),
+            ] {
+                let item = gtk::MenuItem::with_label(label);
+                let handle = app.clone();
+                let action = act.to_string();
+                item.connect_activate(move |_| {
+                    if let Err(error) = crate::desktop::action(&handle, &action) {
+                        let _ = handle.emit("desktop:error", error);
+                    }
+                });
+                menu.append(&item);
+            }
+            menu.append(&gtk::SeparatorMenuItem::new());
+        }
         if row.action == "separator" {
             menu.append(&gtk::SeparatorMenuItem::new());
             continue;
@@ -1753,14 +2070,18 @@ fn update_shape(s: &mut Surface) {
     let (orbit_x, pad_top) = orbit_padding(has_orbit);
     let (extra_left, extra_right) = digimon_extra_padding(s);
     let pad_x = orbit_x + extra_left;
-    let digimon_hovered = s.hover && !s.dragged && crate::pet_digimon::parse_hud(&s.info).is_some();
+    let hud_now = crate::pet_digimon::parse_hud(&s.info);
+    let digimon_hovered = s.hover && !s.dragged && hud_now.is_some();
+    let digimon_evolve_bubble =
+        !digimon_hovered && s.evolution.is_none() && hud_now.as_ref().is_some_and(|h| h.can_evolve);
     let key = format!(
-        "{frame}:{composited}:{}:{}:{}:{}:{}:{}:{}",
+        "{frame}:{composited}:{}:{}:{}:{}:{}:{}:{}:{}",
         s.state.label,
         s.info["showCount"],
         s.info["activeCount"],
         s.orbit_agents.len(),
         digimon_hovered,
+        digimon_evolve_bubble,
         s.digimon_flip_left,
         extra_right > 0.0
     );
@@ -1823,6 +2144,19 @@ fn update_shape(s: &mut Surface) {
             ((pad_top + 12.0) * scale).floor() as i32,
             (card_w * scale).ceil() as i32,
             ((crate::pet_digimon::HOVER_CARD_HEIGHT + 8.0) * scale).ceil() as i32,
+        ));
+    } else if digimon_evolve_bubble {
+        let bx = if s.digimon_flip_left {
+            0.0
+        } else {
+            pad_x + 144.0
+        };
+        let bw = crate::pet_digimon::EVOLVE_BUBBLE_WIDTH + crate::pet_digimon::EVOLVE_BUBBLE_GAP;
+        let _ = region.union_rectangle(&cairo::RectangleInt::new(
+            (bx * scale).floor() as i32,
+            ((pad_top + 24.0) * scale).floor() as i32,
+            (bw * scale).ceil() as i32,
+            ((crate::pet_digimon::EVOLVE_BUBBLE_HEIGHT + 8.0) * scale).ceil() as i32,
         ));
     } else if extra_right > 0.0 && !composited {
         let _ = region.union_rectangle(&cairo::RectangleInt::new(

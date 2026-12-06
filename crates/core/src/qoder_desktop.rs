@@ -213,6 +213,7 @@ pub(crate) fn scan(
         };
         // Daemon transcript entries are appended. An anchor detects replacement
         // or truncation; counting/account changes replay all entries.
+        let mut session_states = std::collections::BTreeMap::<String, ParseState>::new();
         while offset < max {
             crate::operations::check()?;
             let rows = db.prepare(&format!("SELECT rowid,session_id,{column} FROM {table} WHERE rowid>?1 ORDER BY rowid LIMIT 512"))?.query_map([offset], |r| Ok((r.get::<_,u64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -240,11 +241,13 @@ pub(crate) fn scan(
                 if v["sessionId"].is_null() {
                     v["sessionId"] = json!(session);
                 }
-                let mut state = ParseState {
-                    session_id: session,
-                    ..Default::default()
-                };
-                if let Some(event) = crate::usage::parse(source, &mut state, &v) {
+                let state = session_states
+                    .entry(session.clone())
+                    .or_insert_with(|| ParseState {
+                        session_id: session,
+                        ..Default::default()
+                    });
+                if let Some(event) = crate::usage::parse(source, state, &v) {
                     events.push(event);
                 }
             }

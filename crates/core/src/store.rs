@@ -156,6 +156,7 @@ impl Store {
             billing_memory: Default::default(),
         };
         crate::history_counting::setup(&store)?;
+        crate::digimon::setup(&store)?;
         store.migrate_estimate_tables()?;
         store.migrate_antigravity()?;
         store.migrate_usage_ids()?;

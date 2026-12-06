@@ -172,5 +172,85 @@ class Collectors(unittest.TestCase):
             self.assertEqual(retry[-1]["partial"], True)
             self.assertEqual(next(f for f in retry if f["kind"] == "batch")["cursor"], None)
 
+    def test_antigravity_uuid_join_and_qoder_auto_projection(self):
+        def varint(n):
+            output = []
+            while n >= 128:
+                output.append((n & 127) | 128)
+                n >>= 7
+            return bytes(output + [n])
+        def num(field, value):
+            return varint(field << 3) + varint(value)
+        def blob(field, value):
+            return varint((field << 3) | 2) + varint(len(value)) + value
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            conversations = root / "conversations"
+            conversations.mkdir()
+            db_path = conversations / "uuid.db"
+            db = sqlite3.connect(db_path)
+            db.executescript("""
+                CREATE TABLE trajectory_meta(cascade_id TEXT);
+                INSERT INTO trajectory_meta VALUES('uuid-session');
+                CREATE TABLE gen_metadata(data BLOB);
+                CREATE TABLE executor_metadata(idx INTEGER, data BLOB);
+                CREATE TABLE steps(idx INTEGER, status INTEGER, metadata BLOB);
+            """)
+            db.execute("INSERT INTO executor_metadata VALUES(0, ?)",
+                       (blob(9, b"exec-high") + blob(10, blob(1, blob(28, b"gemini-4-neon-high"))),))
+            db.execute("INSERT INTO executor_metadata VALUES(1, ?)",
+                       (blob(9, b"exec-xhigh") + blob(10, blob(1, blob(28, b"gemini-4-neon-xhigh"))),))
+            db.execute("INSERT INTO gen_metadata VALUES(?)",
+                       (blob(1, num(3, 1532) + blob(19, b"gemini-4-neon")) + num(2, 1) + blob(4, b"exec-high"),))
+            db.execute("INSERT INTO gen_metadata VALUES(?)",
+                       (blob(1, num(3, 1535) + blob(19, b"gemini-4-neon")) + num(2, 10) + blob(4, b"exec-xhigh"),))
+            db.execute("INSERT INTO gen_metadata VALUES(?)",
+                       (blob(1, num(3, 1535) + blob(19, b"gemini-4-neon")) + num(2, 12) + blob(4, b"exec-missing"),))
+            for idx, numeric, uid in [(1, 1532, b"exec-high"), (5, 1532, b"exec-high"), (10, 1535, b"exec-xhigh"), (12, 1535, b"exec-missing"), (15, 1535, b"exec-xhigh"), (25, 1050, b"exec-high")]:
+                metadata = blob(1, num(1, 1000)) + blob(8, num(1, 1010)) + blob(9, num(1, numeric) + num(2, 100)) + blob(12, uid)
+                db.execute("INSERT INTO steps VALUES(?, 3, ?)", (idx, metadata))
+            db.commit()
+            db.close()
+
+            request = dict(path=str(root), provider="antigravity", cursors={})
+            code = "import runpy; runpy.run_path(" + repr(str(SCRIPTS / "remote_history.py")) + ", init_globals={'REQUEST': " + repr(request) + "})"
+            result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+            frames = [json.loads(line) for line in result.stdout.splitlines()]
+            batch = next(frame for frame in frames if frame["kind"] == "batch")
+            self.assertEqual(
+                [event["model"] for event in batch["events"]],
+                [
+                    "gemini-4-neon-high",
+                    "gemini-4-neon-high",
+                    "gemini-4-neon-xhigh",
+                    "gemini-4-neon-xhigh",
+                    "gemini-4-neon-xhigh",
+                    "antigravity-unknown-1050",
+                ],
+            )
+
+            # Remote Qoder projection retains runtime-config and user model hints even on oversized lines, without leaking prompt text.
+            qoder_root = root / "qoder-cn"
+            project = qoder_root / "projects" / "p"
+            project.mkdir(parents=True)
+            transcript = project / "s1.jsonl"
+            transcript.write_text("\n".join([
+                json.dumps({"type": "runtime-config", "sessionId": "s1", "model": "kmodel_latest", "timestamp": 1796040587719}),
+                json.dumps({"type": "user", "sessionId": "s1", "businessModelKey": "dfmodel", "businessIdentity": {"model_key": "dfmodel", "secret": "private-id"}, "message": {"role": "user", "content": "private-prompt-" + ("z" * 70000)}}),
+                json.dumps({"type": "assistant", "timestamp": "2026-11-30T12:10:00Z", "sessionId": "s1", "message": {"id": "m1", "model": "auto", "usage": {"input_tokens": 100, "output_tokens": 10, "cache_read_input_tokens": 20}}}),
+            ]) + "\n", encoding="utf-8")
+            qreq = dict(path=str(qoder_root), provider="qoder-cn", cursors={})
+            qcode = "import runpy; runpy.run_path(" + repr(str(SCRIPTS / "remote_history.py")) + ", init_globals={'REQUEST': " + repr(qreq) + "})"
+            qres = subprocess.run([sys.executable, "-c", qcode], capture_output=True, text=True, check=True)
+            qframes = [json.loads(line) for line in qres.stdout.splitlines()]
+            qbatch = next(frame for frame in qframes if frame["kind"] == "batch")
+            self.assertEqual([e["type"] for e in qbatch["events"]], ["runtime-config", "user", "assistant"])
+            self.assertEqual(qbatch["events"][0]["model"], "kmodel_latest")
+            self.assertEqual(qbatch["events"][1]["businessModelKey"], "dfmodel")
+            self.assertEqual(qbatch["events"][1]["businessIdentity"], {"model_key": "dfmodel"})
+            self.assertNotIn("private-prompt", qres.stdout)
+            self.assertNotIn("private-id", qres.stdout)
+
 if __name__ == "__main__":
     unittest.main()

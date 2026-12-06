@@ -17,7 +17,7 @@ pub fn parser_version(provider: &str) -> u32 {
         return 9;
     }
     if crate::qoder_family::is_qoder(provider) {
-        return 12;
+        return 13;
     }
     if provider == "deepseek-harness" {
         return 11;
@@ -29,7 +29,7 @@ pub fn parser_version(provider: &str) -> u32 {
         return 9;
     }
     if provider == "antigravity" {
-        return 8;
+        return 9;
     }
     if provider == "workbuddy" {
         return 8;
@@ -425,6 +425,33 @@ fn parse_codex(source: &Source, state: &mut ParseState, v: &Value) -> Option<Usa
     }
 }
 
+fn update_qoder_session(source: &Source, state: &mut ParseState, v: &Value) {
+    if let Some(id) = v["sessionId"].as_str().filter(|id| !id.is_empty()) {
+        let placeholder = state.session_id.is_empty()
+            || state
+                .session_id
+                .strip_prefix(&source.id)
+                .is_some_and(|rest| rest.starts_with(':'));
+        if !placeholder && state.session_id != id {
+            state.qoder_main_model.clear();
+            state.qoder_selected_model.clear();
+        }
+        state.session_id = id.into();
+    }
+}
+
+fn update_qoder_selected_model(state: &mut ParseState, selected: &str) {
+    let selected = selected.trim();
+    if selected.starts_with('<') {
+        return;
+    }
+    if selected.is_empty() || selected.eq_ignore_ascii_case("auto") {
+        state.qoder_selected_model.clear();
+    } else {
+        state.qoder_selected_model = selected.into();
+    }
+}
+
 fn parse_claude(source: &Source, state: &mut ParseState, v: &Value) -> Option<UsageEvent> {
     if source.provider == "claude" && v["type"] == "api-request" {
         if let (Some(id), Some(start)) = (v["id"].as_str(), millis(&v["timestamp"])) {
@@ -432,25 +459,61 @@ fn parse_claude(source: &Source, state: &mut ParseState, v: &Value) -> Option<Us
         }
         return None;
     }
+    if crate::qoder_family::is_qoder(&source.provider) {
+        // Qoder CLI 1.1.83–1.1.90 echoes the gateway's `"auto"` in assistant
+        // `message.model` even for explicitly selected models. Track the
+        // concrete model key written on `runtime-config` and `user` turns;
+        // genuine `"auto"` selections clear it so they remain `"auto"`.
+        match v["type"].as_str() {
+            Some("runtime-config") => {
+                update_qoder_session(source, state, v);
+                if let Some(selected) = v["model"].as_str() {
+                    update_qoder_selected_model(state, selected);
+                }
+                return None;
+            }
+            Some("user") => {
+                update_qoder_session(source, state, v);
+                if let Some(selected) = v["businessModelKey"]
+                    .as_str()
+                    .or_else(|| v["businessIdentity"]["model_key"].as_str())
+                {
+                    update_qoder_selected_model(state, selected);
+                }
+                return None;
+            }
+            _ => {}
+        }
+    }
     if v["type"] != "assistant" || v["isApiErrorMessage"] == true {
         return None;
     }
     let msg = &v["message"];
-    let model = msg["model"].as_str()?;
-    if model.starts_with('<') {
+    let raw_model = msg["model"].as_str()?;
+    if raw_model.starts_with('<') {
         return None;
     }
-    if crate::qoder_family::is_qoder(&source.provider) {
-        if let Some(id) = v["sessionId"].as_str() {
-            if state.session_id != id {
-                state.qoder_main_model.clear();
-            }
-            state.session_id = id.into();
+    let model: String = if crate::qoder_family::is_qoder(&source.provider) {
+        update_qoder_session(source, state, v);
+        let resolved = if raw_model.eq_ignore_ascii_case("auto")
+            && v["modelSource"].as_str() != Some("custom")
+            && !state.qoder_selected_model.is_empty()
+        {
+            state.qoder_selected_model.clone()
+        } else {
+            raw_model.to_owned()
+        };
+        if v["isSidechain"] != true
+            && (state.qoder_main_model.is_empty()
+                || (state.qoder_main_model.eq_ignore_ascii_case("auto")
+                    && !resolved.eq_ignore_ascii_case("auto")))
+        {
+            state.qoder_main_model = resolved.clone();
         }
-        if state.qoder_main_model.is_empty() && v["isSidechain"] != true {
-            state.qoder_main_model = model.into();
-        }
-    }
+        resolved
+    } else {
+        raw_model.to_owned()
+    };
     let u = &msg["usage"];
     if !u.is_object() {
         return None;
@@ -512,7 +575,7 @@ fn parse_claude(source: &Source, state: &mut ParseState, v: &Value) -> Option<Us
         {
             state.qoder_main_model.clone()
         } else {
-            model.into()
+            model
         },
         tokens,
         identity,
@@ -556,8 +619,12 @@ pub(crate) fn parse_normalized(
     let stamp = timestamp(&v["timestamp"])?;
     let id = v["id"].as_str()?;
     let session = v["sessionId"].as_str().unwrap_or("import");
-    if crate::qoder_family::is_qoder(&source.provider) && state.session_id != session {
+    if crate::qoder_family::is_qoder(&source.provider)
+        && !state.session_id.is_empty()
+        && state.session_id != session
+    {
         state.qoder_main_model.clear();
+        state.qoder_selected_model.clear();
     }
     state.session_id = session.into();
     let model = v["model"].as_str()?.to_string();
@@ -899,6 +966,118 @@ mod tests {
         let e = parse(&qoder, &mut ParseState::default(), &v).unwrap();
         assert_eq!((e.tokens.input, e.tokens.total()), (120, 230));
         assert_eq!(e.raw_tokens.unwrap().input, 120);
+    }
+
+    #[test]
+    fn qoder_auto_attributes_selected_models_and_keeps_genuine_auto() {
+        let qoder = Source {
+            id: "qoder-src".into(),
+            provider: "qoder-cn".into(),
+            ..source()
+        };
+        let mut state = ParseState {
+            session_id: "qoder-src:placeholder".into(),
+            ..Default::default()
+        };
+        // Initial default switched before first turn: qoder_main_model must not lock early.
+        assert!(
+            parse(
+                &qoder,
+                &mut state,
+                &json!({"type":"runtime-config","sessionId":"s1","model":"qfmodel"})
+            )
+            .is_none()
+        );
+        assert!(
+            parse(
+                &qoder,
+                &mut state,
+                &json!({"type":"runtime-config","sessionId":"s1","model":"kmodel_latest"})
+            )
+            .is_none()
+        );
+        assert!(
+            parse(
+                &qoder,
+                &mut state,
+                &json!({"type":"user","sessionId":"s1","businessModelKey":"kmodel_latest"})
+            )
+            .is_none()
+        );
+        // Tool-result user rows omit businessModelKey and must preserve the selected model.
+        assert!(parse(&qoder, &mut state, &json!({"type":"user","sessionId":"s1"})).is_none());
+
+        let first = parse(
+            &qoder,
+            &mut state,
+            &json!({"type":"assistant","timestamp":"2026-11-30T12:10:00Z","sessionId":"s1","message":{"id":"m1","model":"auto","usage":{"input_tokens":100,"output_tokens":10,"cache_read_input_tokens":20,"cache_creation_input_tokens":0}}}),
+        )
+        .unwrap();
+        assert_eq!(first.model, "kmodel_latest");
+        assert_eq!(state.qoder_main_model, "kmodel_latest");
+
+        // Mid-session switch to another concrete model updates subsequent auto rows.
+        assert!(
+            parse(
+                &qoder,
+                &mut state,
+                &json!({"type":"user","sessionId":"s1","businessIdentity":{"model_key":"dfmodel"}})
+            )
+            .is_none()
+        );
+        let second = parse(
+            &qoder,
+            &mut state,
+            &json!({"type":"assistant","timestamp":"2026-11-30T12:11:00Z","sessionId":"s1","message":{"id":"m2","model":"auto","usage":{"input_tokens":80,"output_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}),
+        )
+        .unwrap();
+        assert_eq!(second.model, "dfmodel");
+
+        // Explicit concrete model on assistant (e.g. CLI >= 1.1.92) is preserved as-is.
+        let concrete = parse(
+            &qoder,
+            &mut state,
+            &json!({"type":"assistant","timestamp":"2026-11-30T12:12:00Z","sessionId":"s1","message":{"id":"m3","model":"mmodel_latest","usage":{"input_tokens":50,"output_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}),
+        )
+        .unwrap();
+        assert_eq!(concrete.model, "mmodel_latest");
+
+        // Custom-provider rows must not inherit first-party selection.
+        let custom = parse(
+            &qoder,
+            &mut state,
+            &json!({"type":"assistant","timestamp":"2026-11-30T12:13:00Z","sessionId":"s1","modelSource":"custom","message":{"id":"m4","model":"auto","usage":{"input_tokens":50,"output_tokens":5}}}),
+        )
+        .unwrap();
+        assert_eq!(custom.model, "auto");
+
+        // Switching to genuine auto clears the tracked concrete selection.
+        assert!(
+            parse(
+                &qoder,
+                &mut state,
+                &json!({"type":"runtime-config","sessionId":"s1","model":"auto"})
+            )
+            .is_none()
+        );
+        let genuine_auto = parse(
+            &qoder,
+            &mut state,
+            &json!({"type":"assistant","timestamp":"2026-11-30T12:14:00Z","sessionId":"s1","message":{"id":"m5","model":"auto","usage":{"input_tokens":60,"output_tokens":6,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}),
+        )
+        .unwrap();
+        assert_eq!(genuine_auto.model, "auto");
+
+        // Subagent transcripts have no runtime-config and mark rows isSidechain=true.
+        let mut sub_state = ParseState::default();
+        assert!(parse(&qoder, &mut sub_state, &json!({"type":"user","sessionId":"s1","isSidechain":true,"businessModelKey":"qmodel_latest"})).is_none());
+        let sub = parse(
+            &qoder,
+            &mut sub_state,
+            &json!({"type":"assistant","timestamp":"2026-11-30T12:15:00Z","sessionId":"s1","isSidechain":true,"message":{"id":"m6","model":"auto","usage":{"input_tokens":40,"output_tokens":4,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}),
+        )
+        .unwrap();
+        assert_eq!(sub.model, "qmodel_latest");
     }
 
     #[test]

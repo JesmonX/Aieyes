@@ -71,11 +71,95 @@ fn command(m: &Manifest, args: &[String], cwd: &Path) -> Command {
     if m.provider == "claude" {
         cmd.env("CLAUDE_CONFIG_DIR", &m.config_path);
     }
+    if crate::providers::antigravity(&m.provider) {
+        cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+            .env("AIEYES_INTERNAL", "1");
+    }
     network::apply_env(&mut cmd, &m.proxy);
     cmd
 }
 pub(crate) fn invoke(m: &Manifest, args: &[String], cwd: &Path, seconds: u64) -> Result<Vec<u8>> {
     process::run(command(m, args, cwd), vec![], Duration::from_secs(seconds))
+}
+pub(crate) fn invoke_help(
+    m: &Manifest,
+    args: &[String],
+    cwd: &Path,
+    seconds: u64,
+) -> Result<String> {
+    let (stdout, stderr) =
+        process::run_output(command(m, args, cwd), vec![], Duration::from_secs(seconds))?;
+    let mut combined = String::from_utf8_lossy(&stdout).into_owned();
+    if !stderr.is_empty() {
+        if !combined.is_empty() && !combined.ends_with('\n') {
+            combined.push('\n');
+        }
+        combined.push_str(&String::from_utf8_lossy(&stderr));
+    }
+    Ok(combined)
+}
+pub(crate) fn invoke_agy_profile(
+    m: &Manifest,
+    profile: &str,
+    args: &[String],
+    cwd: &Path,
+    seconds: u64,
+    runtime_kind: &str,
+) -> Result<Vec<u8>> {
+    let root = PathBuf::from(&m.config_path);
+    let cred = {
+        let _lock =
+            crate::agy_auth::files::lock_patient(&root, crate::agy_auth::files::WAKE_LOCK_WAIT)?;
+        let profile_meta = crate::agy_auth::files::profile(&root, profile)?;
+        let vault = crate::agy_auth::files::read_profile_credential(&root, profile)?;
+        let active = crate::agy_auth::store::read_active(&root).ok().flatten();
+        let mut candidates = vec![vault.clone()];
+        if let Some(act) = active {
+            let same = crate::agy_auth::files::jwt_identity(&act)
+                .is_some_and(|id| id.key == profile_meta.identity.key)
+                || crate::agy_auth::files::same_owner(&act, &vault);
+            if same {
+                candidates.push(act);
+            }
+        }
+        let cred = crate::agy_auth::files::freshest(candidates).unwrap_or(vault);
+        crate::agy_auth::files::ensure_consumer_auth(&cred)?;
+        ensure!(
+            crate::agy_auth::files::has_usable_credential(&cred),
+            "目标账户凭据已失效，请重新登录"
+        );
+        cred
+    };
+    let isolated_home = crate::agy_auth::files::runtime_path(&root, profile, runtime_kind)?;
+    let _q_lock = crate::agy_auth::files::query_lock(&isolated_home)?;
+    crate::agy_auth::store::seed_isolated_home(&isolated_home, &cred)?;
+    let mut cmd = command(m, args, cwd);
+    cmd.env("HOME", &isolated_home)
+        .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "true")
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+        .env("AIEYES_INTERNAL", "1");
+    #[cfg(windows)]
+    cmd.env("USERPROFILE", &isolated_home);
+    let result = process::run(cmd, vec![], Duration::from_secs(seconds));
+    if let Ok(Some(updated)) = crate::agy_auth::store::read_isolated_home(&isolated_home)
+        && crate::agy_auth::files::same_owner(&cred, &updated)
+        && crate::agy_auth::files::credential_revision(&updated)
+            != crate::agy_auth::files::credential_revision(&cred)
+        && let Ok(_lock) =
+            crate::agy_auth::files::lock_patient(&root, crate::agy_auth::files::WAKE_LOCK_WAIT)
+    {
+        let _ = crate::agy_auth::files::update_profile_credential(&root, profile, &updated);
+    }
+    for rel in [
+        ".gemini/antigravity-cli/antigravity-oauth-token",
+        ".gemini/antigravity-oauth-token",
+    ] {
+        let path = isolated_home.join(rel);
+        if path.is_file() {
+            let _ = fs::remove_file(path);
+        }
+    }
+    result
 }
 pub(crate) fn response_ok(provider: &str, output: &[u8]) -> bool {
     String::from_utf8_lossy(output)
@@ -105,10 +189,13 @@ pub(crate) fn auth_check(m: &Manifest, cwd: &Path) -> Result<()> {
     }
     if crate::providers::antigravity(&m.provider) && m.codex_profile_id.is_none() {
         // Unmanaged agy wakeups run against the user's default login store.
-        ensure!(
-            Path::new(&m.config_path) == store::home().join(".gemini/antigravity-cli"),
-            "agy 唤醒当前仅支持目标用户的默认登录目录"
-        );
+        let default_root = store::home().join(".gemini/antigravity-cli");
+        let same_root = Path::new(&m.config_path) == default_root
+            || dunce::canonicalize(&m.config_path)
+                .ok()
+                .zip(dunce::canonicalize(&default_root).ok())
+                .is_some_and(|(left, right)| left == right);
+        ensure!(same_root, "agy 唤醒当前仅支持目标用户的默认登录目录");
         let bytes = invoke(
             m,
             &[
@@ -249,42 +336,10 @@ pub fn run(root: &Path, manual: Option<&str>) -> Result<()> {
                                 let (_, profile) =
                                     reference.split_once(':').context("账户档案引用无效")?;
                                 if crate::providers::antigravity(&m.provider) {
-                                    let root = PathBuf::from(&m.config_path);
-                                    let cred = {
-                                        let _lock = crate::agy_auth::files::lock_patient(
-                                            &root,
-                                            crate::agy_auth::files::WAKE_LOCK_WAIT,
-                                        )?;
-                                        crate::agy_auth::files::read_profile_credential(
-                                            &root, profile,
-                                        )?
-                                    };
-                                    let wake_home = crate::agy_auth::files::runtime_path(
-                                        &root, profile, "wake",
-                                    )?;
-                                    crate::agy_auth::store::seed_isolated_home(&wake_home, &cred)?;
                                     stage = "model-request";
-                                    let mut cmd = command(&m, &m.args, &cwd);
-                                    cmd.env("HOME", &wake_home)
-                                        .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "true")
-                                        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
-                                        .env("AIEYES_INTERNAL", "1");
-                                    let bytes =
-                                        process::run(cmd, vec![], Duration::from_secs(120))?;
-                                    if let Ok(Some(updated)) =
-                                        crate::agy_auth::store::read_isolated_home(&wake_home)
-                                        && crate::agy_auth::files::same_owner(&cred, &updated)
-                                        && crate::agy_auth::files::credential_revision(&updated)
-                                            != crate::agy_auth::files::credential_revision(&cred)
-                                        && let Ok(_lock) = crate::agy_auth::files::lock_patient(
-                                            &root,
-                                            crate::agy_auth::files::WAKE_LOCK_WAIT,
-                                        )
-                                    {
-                                        let _ = crate::agy_auth::files::update_profile_credential(
-                                            &root, profile, &updated,
-                                        );
-                                    }
+                                    let bytes = invoke_agy_profile(
+                                        &m, profile, &m.args, &cwd, 120, "wake",
+                                    )?;
                                     identity.complete = true;
                                     Ok(bytes)
                                 } else {

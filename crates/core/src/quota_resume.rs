@@ -1,4 +1,4 @@
-//! Submit a continuation to a live session after its subscription pool recovers.
+//! Submit a continuation to a live session after quota recovery or a development-only Codex failure.
 
 use rusqlite::{Connection, Result};
 
@@ -97,6 +97,7 @@ mod unix {
     enum OpenSession {
         Pane(Pane),
         Process(ControlProcess),
+        Desktop,
     }
 
     impl Pane {
@@ -197,6 +198,20 @@ mod unix {
         .flatten()
     }
 
+    fn interrupted_turn(turn: &Value) -> Option<&str> {
+        if !matches!(turn["status"].as_str(), Some("failed" | "interrupted")) {
+            return None;
+        }
+        turn["id"].as_str().filter(|id| valid_id(id))
+    }
+
+    fn failure_resume_enabled(_settings: &Settings) -> bool {
+        #[cfg(all(target_os = "macos", debug_assertions))]
+        return _settings.local_device_enabled && _settings.codex_failure_auto_resume;
+        #[cfg(not(all(target_os = "macos", debug_assertions)))]
+        false
+    }
+
     fn account_state(client: &mut Client) -> Result<(String, bool)> {
         let who = client.call("account/read", json!({"refreshToken":false}))?;
         let usage = client.call("account/rateLimits/read", Value::Null)?;
@@ -222,11 +237,17 @@ mod unix {
             thread["status"]["type"].as_str(),
             Some("idle" | "systemError")
         ) && matches!(thread["source"].as_str(), Some("cli" | "vscode"))
-            && thread["modelProvider"] == "openai"
             && thread["canAcceptDirectInput"] == true
             && thread["ephemeral"] == false
             && thread["parentThreadId"].is_null()
             && thread["attachedToThreadId"].is_null()
+    }
+
+    fn codex_desktop(thread: &Value) -> bool {
+        matches!(
+            thread["originator"].as_str(),
+            Some("Codex Desktop" | "codex_desktop")
+        )
     }
 
     struct Runtime {
@@ -236,16 +257,25 @@ mod unix {
         threads: Vec<String>,
     }
 
+    #[derive(Clone, Copy)]
+    enum Continuation<'a> {
+        Quota(&'a str),
+        Failure,
+    }
+
     fn tick(store: &Store, settings: &Settings, monitor: &mut SessionMonitor) -> Result<()> {
-        if !settings.quota_auto_resume || !settings.local_device_enabled {
+        let quota_enabled = settings.quota_auto_resume && settings.local_device_enabled;
+        if !quota_enabled {
             store
                 .db
                 .execute("DELETE FROM quota_resume_turns WHERE attempted=0", [])?;
             store
                 .db
                 .execute("DELETE FROM quota_resume_jobs WHERE attempted=0", [])?;
-            *monitor = SessionMonitor::default();
-            return Ok(());
+            if !failure_resume_enabled(settings) {
+                *monitor = SessionMonitor::default();
+                return Ok(());
+            }
         }
         if crate::operations::is_preparing() {
             return Ok(());
@@ -254,10 +284,12 @@ mod unix {
         else {
             return Ok(());
         };
-        let snapshot = monitor.quota_resume_sessions(settings, store);
+        let snapshot = monitor.quota_resume_sessions(settings, store, !quota_enabled);
         let codex = reconcile(store, settings, &panes, &snapshot);
-        let others = terminal::reconcile(store, settings, &snapshot);
-        codex.and(others)
+        if quota_enabled {
+            return codex.and(terminal::reconcile(store, settings, &snapshot));
+        }
+        codex
     }
 
     fn reconcile(
@@ -266,8 +298,10 @@ mod unix {
         open_panes: &impl Fn() -> Result<Vec<Pane>>,
         snapshot: &Snapshot,
     ) -> Result<()> {
+        let failure_enabled = failure_resume_enabled(settings);
         let first = open_panes().unwrap_or_default();
-        if first.is_empty()
+        if !failure_enabled
+            && first.is_empty()
             && !snapshot
                 .sessions
                 .iter()
@@ -315,6 +349,11 @@ mod unix {
         }
         for (index, runtime) in runtimes.iter().enumerate() {
             for thread in &runtime.threads {
+                if failure_enabled {
+                    matched
+                        .entry((index, thread.clone()))
+                        .or_insert(OpenSession::Desktop);
+                }
                 let Some(session) = terminal::exact_session(snapshot, "codex", thread) else {
                     continue;
                 };
@@ -334,20 +373,64 @@ mod unix {
         let mut accounts = HashMap::new();
         for ((index, thread), open_session) in matched {
             let runtime = &mut runtimes[index];
-            let Ok(Some(turn_id)) = failed_turn(&mut runtime.client, &thread) else {
+            let client = &mut runtime.client;
+            let Ok(session) = read_thread(client, &thread) else {
                 continue;
             };
-            let account = accounts
-                .entry(index)
-                .or_insert_with(|| account_state(&mut runtime.client).ok());
-            if let Some((account, allowed)) = account {
-                let _ = process_thread(
+            if session["id"] != thread
+                || !accepts_continuation(&session)
+                || matches!(open_session, OpenSession::Desktop) && !codex_desktop(&session)
+            {
+                continue;
+            }
+            let Ok(turn) = client.latest_turn(&thread) else {
+                continue;
+            };
+            if failure_enabled
+                && session["originator"] != crate::session_events::CODEX_WORK_ORIGINATOR
+                && let Some(turn_id) = interrupted_turn(&turn)
+                && !attempted(store, &thread, turn_id)?
+            {
+                let _ = send_continuation(
                     store,
                     runtime,
-                    (&thread, &turn_id),
+                    (&thread, turn_id),
                     &open_session,
+                    Continuation::Failure,
+                    open_panes,
+                );
+                continue;
+            }
+
+            let Some(turn_id) = is_quota_failure(&turn) else {
+                continue;
+            };
+            if !settings.quota_auto_resume
+                || matches!(open_session, OpenSession::Desktop)
+                || session["modelProvider"] != "openai"
+                || !visible_to_account(client, &thread).unwrap_or(false)
+            {
+                continue;
+            }
+            let account = accounts
+                .entry(index)
+                .or_insert_with(|| account_state(client).ok());
+            if let Some((account, allowed)) = account {
+                if !quota_ready(
+                    store,
+                    &runtime.identity,
+                    (&thread, turn_id),
                     account,
                     *allowed,
+                )? {
+                    continue;
+                }
+                let _ = send_continuation(
+                    store,
+                    runtime,
+                    (&thread, turn_id),
+                    &open_session,
+                    Continuation::Quota(account),
                     open_panes,
                 );
             }
@@ -363,52 +446,59 @@ mod unix {
             .clone())
     }
 
-    fn failed_turn(client: &mut Client, thread_id: &str) -> Result<Option<String>> {
+    fn visible_to_account(client: &mut Client, thread_id: &str) -> Result<bool> {
         // State-db lookup limits this to a non-archived conversation visible to this login.
         let visible = client.call(
             "thread/list",
             json!({"includedThreadIds":[thread_id],"limit":1,"currentAccountOnly":true,"useStateDbOnly":true}),
         )?;
-        if visible["data"][0]["id"] != thread_id {
-            return Ok(None);
-        }
-        let thread = read_thread(client, thread_id)?;
-        if thread["id"] != thread_id || !accepts_continuation(&thread) {
-            return Ok(None);
-        }
-        Ok(is_quota_failure(&client.latest_turn(thread_id)?).map(str::to_owned))
+        Ok(visible["data"][0]["id"] == thread_id)
     }
 
-    fn process_thread(
+    fn attempted(store: &Store, thread_id: &str, turn_id: &str) -> Result<bool> {
+        Ok(store.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM quota_resume_turns
+                WHERE thread_id=?1 AND turn_id=?2 AND attempted=1)",
+            params![thread_id, turn_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    fn quota_ready(
         store: &Store,
-        runtime: &mut Runtime,
+        runtime: &str,
         (thread_id, turn_id): (&str, &str),
-        open_session: &OpenSession,
         account: &str,
         allowed: bool,
-        open_panes: &impl Fn() -> Result<Vec<Pane>>,
-    ) -> Result<()> {
-        let client = &mut runtime.client;
+    ) -> Result<bool> {
         if !allowed {
             store.db.execute(
                 "INSERT INTO quota_resume_turns(thread_id,turn_id,runtime,account) VALUES(?1,?2,?3,?4)
                  ON CONFLICT(thread_id,turn_id) DO UPDATE SET runtime=excluded.runtime
                  WHERE quota_resume_turns.attempted=0 AND quota_resume_turns.account=excluded.account
                    AND quota_resume_turns.runtime<>excluded.runtime",
-                params![thread_id, turn_id, runtime.identity, account],
+                params![thread_id, turn_id, runtime, account],
             )?;
-            return Ok(());
+            return Ok(false);
         }
 
-        let pending: bool = store.db.query_row(
+        Ok(store.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM quota_resume_turns
                 WHERE thread_id=?1 AND turn_id=?2 AND runtime=?3 AND account=?4 AND attempted=0)",
-            params![thread_id, turn_id, runtime.identity, account],
+            params![thread_id, turn_id, runtime, account],
             |row| row.get(0),
-        )?;
-        if !pending {
-            return Ok(());
-        }
+        )?)
+    }
+
+    fn send_continuation(
+        store: &Store,
+        runtime: &mut Runtime,
+        (thread_id, turn_id): (&str, &str),
+        open_session: &OpenSession,
+        continuation: Continuation<'_>,
+        open_panes: &impl Fn() -> Result<Vec<Pane>>,
+    ) -> Result<()> {
+        let client = &mut runtime.client;
         let queue = client.call("thread/queue/list", json!({"threadId":thread_id,"limit":1}))?;
         if !queue["data"].as_array().is_some_and(Vec::is_empty) || !queue["nextCursor"].is_null() {
             return Ok(());
@@ -416,13 +506,13 @@ mod unix {
         let threads = loaded(client)?;
         if self::runtime(&runtime.root).as_deref() != Some(&runtime.identity)
             || !threads.iter().any(|id| id == thread_id)
-            || is_quota_failure(&client.latest_turn(thread_id)?) != Some(turn_id)
         {
             return Ok(());
         }
         let thread = read_thread(client, thread_id)?;
         if thread["id"] != thread_id
             || !accepts_continuation(&thread)
+            || matches!(continuation, Continuation::Quota(_)) && thread["modelProvider"] != "openai"
             || !match open_session {
                 OpenSession::Pane(pane) => {
                     threads
@@ -438,14 +528,19 @@ mod unix {
                         && focus["foreground"] == true
                         && focus["tty"].is_string()
                 }
+                OpenSession::Desktop => codex_desktop(&thread),
             }
         {
             return Ok(());
         }
 
-        let _operation = crate::operations::enter("quota auto resume")?;
+        let _operation = crate::operations::enter("session auto resume")?;
         let settings = store.settings()?;
-        if !settings.quota_auto_resume
+        let enabled = match continuation {
+            Continuation::Quota(_) => settings.quota_auto_resume && settings.local_device_enabled,
+            Continuation::Failure => failure_resume_enabled(&settings),
+        };
+        if !enabled
             || !settings
                 .sources
                 .iter()
@@ -453,19 +548,37 @@ mod unix {
         {
             return Ok(());
         }
-        if !account_state(client).is_ok_and(|(login, allowed)| allowed && login == account) {
+        if let Continuation::Quota(account) = continuation
+            && !account_state(client).is_ok_and(|(login, allowed)| allowed && login == account)
+        {
             return Ok(());
         }
+        let latest = client.latest_turn(thread_id)?;
 
         // Claim before writing to the socket. A connection loss can hide a successful
         // submission; restarting Aieyes or a second worker must not send it again.
-        let claimed = store.db.execute(
-            "UPDATE quota_resume_turns SET attempted=1
-             WHERE thread_id=?1 AND turn_id=?2 AND runtime=?3 AND account=?4 AND attempted=0",
-            params![thread_id, turn_id, runtime.identity, account],
-        )?;
-        if claimed == 1 {
-            let _ = client.start_turn(thread_id, "继续");
+        match continuation {
+            Continuation::Quota(account) if is_quota_failure(&latest) == Some(turn_id) => {
+                let claimed = store.db.execute(
+                    "UPDATE quota_resume_turns SET attempted=1
+                     WHERE thread_id=?1 AND turn_id=?2 AND runtime=?3 AND account=?4 AND attempted=0",
+                    params![thread_id, turn_id, runtime.identity, account],
+                )?;
+                if claimed == 1 {
+                    let _ = client.start_turn(thread_id, "继续");
+                }
+            }
+            Continuation::Failure if interrupted_turn(&latest) == Some(turn_id) => {
+                let claimed = store.db.execute(
+                    "INSERT INTO quota_resume_turns(thread_id,turn_id,runtime,account,attempted) VALUES(?1,?2,?3,'',1)
+                     ON CONFLICT(thread_id,turn_id) DO UPDATE SET attempted=1 WHERE quota_resume_turns.attempted=0",
+                    params![thread_id, turn_id, runtime.identity],
+                )?;
+                if claimed == 1 {
+                    let _ = client.start_turn(thread_id, "继续");
+                }
+            }
+            _ => {}
         }
         Ok(())
     }

@@ -216,12 +216,19 @@ impl VfxEngine {
             self.clear();
             return false;
         }
+        let extra_sig = state
+            .extra_rows
+            .iter()
+            .map(|r| format!("{}:{}", r.row, r.frames))
+            .collect::<Vec<_>>()
+            .join(",");
         let anim_sig = format!(
-            "{}:{}:{}:{}|{}|{}",
+            "{}:{}:{}:{}:{}|{}|{}",
             state.row,
             state.frames,
             state.alt_row.unwrap_or(255),
             state.alt_frames.unwrap_or(0),
+            extra_sig,
             state.vfx.as_ref().map_or("", |v| v.kind.as_str()),
             state.alt_vfx.as_ref().map_or("", |v| v.kind.as_str()),
         );
@@ -1301,6 +1308,7 @@ mod tests {
             alt_row: None,
             alt_frames: None,
             alt_frame_durations_ms: Vec::new(),
+            extra_rows: Vec::new(),
             skill_name: None,
             vfx: Some(DigimonVfxSpec {
                 kind: kind.into(),

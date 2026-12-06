@@ -330,20 +330,25 @@ fn source_for(s: &Settings, id: &str, profile: Option<&str>) -> Result<Source> {
     Ok(source)
 }
 fn config_root(source: &Source) -> String {
-    let root = source.path.trim_end_matches('/');
-    let root = if source.provider == "codex" {
-        root.strip_suffix("/sessions")
-            .or_else(|| root.strip_suffix("/archived_sessions"))
-            .unwrap_or(root)
-    } else if source.provider == "claude" {
-        root.strip_suffix("/projects").unwrap_or(root)
+    let normalized = if crate::providers::antigravity(&source.provider) {
+        crate::agy_auth::files::home_path(&source.path)
     } else {
-        root
+        let root = source.path.trim_end_matches('/');
+        if source.provider == "codex" {
+            root.strip_suffix("/sessions")
+                .or_else(|| root.strip_suffix("/archived_sessions"))
+                .unwrap_or(root)
+        } else if source.provider == "claude" {
+            root.strip_suffix("/projects").unwrap_or(root)
+        } else {
+            root
+        }
+        .into()
     };
     if source.host_id.is_none() {
-        store::expand(root).to_string_lossy().into()
+        store::expand(&normalized).to_string_lossy().into()
     } else {
-        root.into()
+        normalized
     }
 }
 fn manifest(task: &Task, source: &Source, settings: &Settings) -> Result<Manifest> {
@@ -491,10 +496,16 @@ fn resolve_binary(binary: &str) -> Result<String> {
     let mut candidates = vec![
         path.clone(),
         store::home().join(".local/bin").join(binary),
+        store::home().join("bin").join(binary),
         store::home()
             .join(".codex/packages/standalone/current/bin")
             .join(binary),
     ];
+    #[cfg(unix)]
+    {
+        candidates.push(PathBuf::from("/opt/homebrew/bin").join(binary));
+        candidates.push(PathBuf::from("/usr/local/bin").join(binary));
+    }
     candidates.extend(
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
             .map(|dir| dir.join(binary)),
@@ -520,12 +531,32 @@ fn resolve_binary(binary: &str) -> Result<String> {
     anyhow::bail!("目标机器找不到 CLI；请填写可执行文件的完整路径")
 }
 fn agy_models(output: &str) -> Vec<Value> {
-    output.lines().filter_map(|line| {
-        let (id, _) = line.split_once('\t')?;
-        if id.is_empty() || !id.bytes().all(|c| c.is_ascii_alphanumeric() || b"-._/".contains(&c)) { return None; }
-        let effort = id.rsplit_once('-').map(|(_,e)| e).filter(|e| ["low","medium","high","xhigh","max"].contains(e));
-        Some(json!({"id":id,"efforts":effort.into_iter().collect::<Vec<_>>(),"defaultEffort":effort}))
-    }).collect()
+    output
+        .lines()
+        .filter_map(|raw| {
+            let line = raw.rsplit('\r').next().unwrap_or(raw).trim();
+            let id = line
+                .split_once('\t')
+                .map(|(id, _)| id.trim())
+                .or_else(|| line.split_once("  ").map(|(id, _)| id.trim()))?;
+            if id.is_empty()
+                || !id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-._/".contains(&c))
+            {
+                return None;
+            }
+            let effort = id
+                .rsplit_once('-')
+                .map(|(_, e)| e)
+                .filter(|e| ["low", "medium", "high", "xhigh", "max"].contains(e));
+            Some(json!({
+                "id": id,
+                "efforts": effort.into_iter().collect::<Vec<_>>(),
+                "defaultEffort": effort
+            }))
+        })
+        .collect()
 }
 
 fn remote(host: &Host, mut request: Value) -> Result<Value> {
@@ -902,8 +933,7 @@ impl Engine {
         result
     }
     fn local_probe(&self, m: &Manifest, source: &Source, settings: &Settings) -> Result<Value> {
-        let help = runner::invoke(m, &["--help".into()], &std::env::temp_dir(), 15)?;
-        let help = String::from_utf8_lossy(&help);
+        let help = runner::invoke_help(m, &["--help".into()], &std::env::temp_dir(), 15)?;
         ensure!(help.contains("--model"), "CLI 版本不支持指定模型，请升级");
         runner::auth_check(m, &std::env::temp_dir())?;
         let mut models = vec![];
@@ -945,14 +975,14 @@ impl Engine {
             for row in v["data"].as_array().into_iter().flatten() {
                 models.push(json!({"id":row["model"].as_str().or(row["id"].as_str()).unwrap_or(""),"efforts":row["supportedReasoningEfforts"].as_array().map(|a|a.iter().filter_map(|v|v["reasoningEffort"].as_str()).collect::<Vec<_>>()).unwrap_or_default(),"defaultEffort":row["defaultReasoningEffort"]}));
             }
-            let exec = runner::invoke(
+            let exec = runner::invoke_help(
                 m,
                 &["exec".into(), "--help".into()],
                 &std::env::temp_dir(),
                 15,
             )?;
             ensure!(
-                String::from_utf8_lossy(&exec).contains("--ignore-user-config"),
+                exec.contains("--ignore-user-config"),
                 "请升级 Codex CLI 以支持隔离唤醒配置"
             );
         } else if source.provider == "claude" {
@@ -962,7 +992,19 @@ impl Engine {
             );
         }
         if crate::providers::antigravity(&source.provider) {
-            let output = runner::invoke(m, &["models".into()], &std::env::temp_dir(), 20)?;
+            let output = if let Some(reference) = &m.codex_profile_id {
+                let (_, profile) = reference.split_once(':').context("账户档案引用无效")?;
+                runner::invoke_agy_profile(
+                    m,
+                    profile,
+                    &["models".into()],
+                    &std::env::temp_dir(),
+                    20,
+                    "probe",
+                )?
+            } else {
+                runner::invoke(m, &["models".into()], &std::env::temp_dir(), 20)?
+            };
             models = agy_models(&String::from_utf8_lossy(&output));
         }
         if !m.model.is_empty() && !models.is_empty() {
@@ -1835,5 +1877,163 @@ exit 1
         runner::atomic_json(&root.join("tasks/wake-missed.json"), &m).unwrap();
         runner::run(&root, None).unwrap();
         assert!(runner::history(&root, &task.id).unwrap().is_empty());
+    }
+    #[test]
+    fn agy_models_parses_tab_space_and_carriage_return_outputs() {
+        let output = concat!(
+            "\rFetching available models...\n",
+            "gemini-4-neon-high\tGemini 4 Neon (High)\r\n",
+            "gemini-4-neon-low\tGemini 4 Neon (Low)\n",
+            "gemini-pro-orchestrator\tOrchestrator (Carbon)\n",
+            "\rspinner\rclaude-sonnet-5-5-medium       Claude Sonnet 5.5 (Medium)\n",
+            "not a model line\n",
+        );
+        let parsed = agy_models(output);
+        let ids: Vec<&str> = parsed.iter().filter_map(|row| row["id"].as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "gemini-4-neon-high",
+                "gemini-4-neon-low",
+                "gemini-pro-orchestrator",
+                "claude-sonnet-5-5-medium",
+            ]
+        );
+        assert_eq!(parsed[0]["efforts"], json!(["high"]));
+        assert_eq!(parsed[0]["defaultEffort"], json!("high"));
+        assert_eq!(parsed[2]["efforts"], json!([]));
+        assert!(parsed[2]["defaultEffort"].is_null());
+        assert_eq!(parsed[3]["efforts"], json!(["medium"]));
+    }
+    #[test]
+    fn agy_config_root_normalizes_conversations_and_empty_path() {
+        let remote = Source {
+            provider: "antigravity".into(),
+            host_id: Some("remote".into()),
+            path: "~/.gemini/antigravity-cli/conversations/".into(),
+            ..Default::default()
+        };
+        assert_eq!(config_root(&remote), "~/.gemini/antigravity-cli");
+        let empty = Source {
+            provider: "antigravity".into(),
+            host_id: Some("remote".into()),
+            path: String::new(),
+            ..Default::default()
+        };
+        assert_eq!(config_root(&empty), "~/.gemini/antigravity-cli");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn local_agy_managed_probe_reads_stderr_help_and_isolates_profile_models() {
+        use base64::Engine as _;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let agy_home = root.join("agy-home");
+        std::fs::create_dir_all(agy_home.join("conversations")).unwrap();
+        let binary = root.join("fake-agy");
+        std::fs::write(
+            &binary,
+            r#"#!/usr/bin/env python3
+import json, os, pathlib, sys
+assert os.environ.get('AGY_CLI_DISABLE_AUTO_UPDATE') == 'true'
+assert os.environ.get('AIEYES_INTERNAL') == '1'
+if '--help' in sys.argv:
+    sys.stderr.write('Usage of agy:\n  --model  Model\n  --effort Reasoning effort\n')
+    sys.exit(0)
+if 'models' in sys.argv:
+    assert os.environ.get('AGY_CLI_FORCE_FILE_TOKEN_STORAGE') == 'true'
+    token_file = pathlib.Path(os.environ['HOME']) / '.gemini/antigravity-cli/antigravity-oauth-token'
+    cred = json.loads(token_file.read_text())
+    assert cred['token']['access_token'] == 'ya29.profile-token'
+    cred['token']['access_token'] = 'ya29.refreshed-token'
+    token_file.write_text(json.dumps(cred))
+    sys.stderr.write('Fetching available models...\n')
+    sys.stdout.write('gemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-pro-orchestrator\tOrchestrator\n')
+    sys.exit(0)
+sys.exit(1)
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+            json!({
+                "iss": "https://accounts.google.com",
+                "sub": "agy-user-1",
+                "email": "agy@example.test",
+                "email_verified": true
+            })
+            .to_string(),
+        );
+        let ident = crate::agy_auth::files::Identity {
+            key: format!("google:{}", hash("agy-user-1")),
+            email: "agy@example.test".into(),
+            plan: String::new(),
+            auth_method: "consumer".into(),
+        };
+        let cred = json!({
+            "auth_method": "consumer",
+            "id_token": format!("h.{claims}.s"),
+            "token": {
+                "access_token": "ya29.profile-token",
+                "refresh_token": "1//refresh-agy",
+                "expiry": "2099-01-01T00:00:00Z"
+            }
+        });
+        crate::agy_auth::files::save_profile(&agy_home, "prof-a", "Profile A", ident, &cred)
+            .unwrap();
+        let mut engine = Engine::open(&root.join("db")).unwrap();
+        let source = Source {
+            id: "agy-src".into(),
+            provider: "antigravity".into(),
+            path: agy_home.join("conversations").to_string_lossy().into(),
+            agy_binary: binary.to_string_lossy().into(),
+            agy_home_id: Some("agyhome".into()),
+            ..Default::default()
+        };
+        let settings = Settings {
+            sources: vec![source],
+            accounts: vec![Account {
+                id: "acc-a".into(),
+                provider: "antigravity".into(),
+                name: "Account A".into(),
+                connections: vec![AccountConnection {
+                    source_id: "agy-src".into(),
+                    profile_id: Some("agyhome:prof-a".into()),
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        engine.store.save_settings(&settings).unwrap();
+        let task = Task {
+            source_id: "agy-src".into(),
+            codex_profile_id: Some("agyhome:prof-a".into()),
+            effort: String::new(),
+            ..Default::default()
+        };
+        let info = engine
+            .wakeup_call("wakeups.probe", json!({"task":task}))
+            .unwrap();
+        let ids: Vec<&str> = info["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["id"].as_str())
+            .collect();
+        assert_eq!(ids, vec!["gemini-4-neon-low", "gemini-pro-orchestrator"]);
+        assert_eq!(
+            info["efforts"],
+            json!(["low", "medium", "high", "xhigh", "max"])
+        );
+        let updated = crate::agy_auth::files::read_profile_credential(&agy_home, "prof-a").unwrap();
+        assert_eq!(updated["token"]["access_token"], "ya29.refreshed-token");
+        assert!(
+            !agy_home
+                .join(
+                    ".aieyes/runtime/prof-a/probe/.gemini/antigravity-cli/antigravity-oauth-token"
+                )
+                .exists()
+        );
     }
 }

@@ -708,7 +708,9 @@ struct AccountFlowResult {
         lineId: String? = nil,
         alwaysShowProgress: Bool? = nil,
         previewStage: Int? = nil,
-        updatePreview: Bool = false
+        updatePreview: Bool = false,
+        devEvolvePrompt: Bool? = nil,
+        introSeen: Bool? = nil
     ) async {
         guard !digimonBusy else { return }
         digimonBusy = true; digimonError = nil; petSelectionRevision += 1
@@ -718,12 +720,70 @@ struct AccountFlowResult {
         if let lineId { params["lineId"] = lineId }
         if let alwaysShowProgress { params["alwaysShowProgress"] = alwaysShowProgress }
         if updatePreview { params["previewStage"] = previewStage as Any? ?? NSNull() }
+        if let devEvolvePrompt { params["devEvolvePrompt"] = devEvolvePrompt }
+        if let introSeen { params["introSeen"] = introSeen }
         do {
             let result: DigimonConfigureResult = try await petEngine.call("pets.digimon.configure", params: params)
             applyDigimonStatus(result.digimon, triggerEvolution: false)
             if let pet = result.selection.pet { importedPet = pet }
         } catch {
             digimonError = error.localizedDescription
+        }
+    }
+    func evolveDigimon(devSimulate: Bool = false) async {
+        guard !digimonBusy, live.digimonEvolutionSequence == nil else { return }
+        digimonBusy = true; digimonError = nil; petSelectionRevision += 1
+        defer { digimonBusy = false }
+        let params: [String: Any] = devSimulate ? ["devSimulate": true] : [:]
+        do {
+            let result: DigimonEvolveResult = try await petEngine.call("pets.digimon.evolve", params: params)
+            let fromAsset = result.fromPet ?? importedPet
+            let toAsset = result.toPet ?? result.selection.pet
+            if !Motion.reduced, let fromAsset, let toAsset, fromAsset.contentHash != toAsset.contentHash {
+                let lang = UserDefaults.standard.string(forKey: "aieyes.language") ?? "zh-CN"
+                let fromStage = result.digimon.stages.first(where: { $0.index == result.evolvedFromStageIndex })
+                let toStage = result.digimon.stages.first(where: { $0.index == result.evolvedToStageIndex })
+                live.digimonEvolutionSequence = DigimonEvolutionSequence(
+                    id: UUID(),
+                    fromAsset: fromAsset,
+                    toAsset: toAsset,
+                    fromStageName: fromStage?.localizedName(lang) ?? "",
+                    toStageName: toStage?.localizedName(lang) ?? result.digimon.localizedStageName(lang),
+                    accentHex: toStage?.accentHex ?? result.digimon.accentHex
+                )
+            } else {
+                live.digimonEvolutions += 1
+            }
+            applyDigimonStatus(result.digimon, triggerEvolution: false)
+            if let pet = toAsset { importedPet = pet }
+        } catch {
+            digimonError = error.localizedDescription
+        }
+    }
+    func finishDigimonEvolutionSequence(_ id: UUID) {
+        guard live.digimonEvolutionSequence?.id == id else { return }
+        live.digimonEvolutionSequence = nil
+        live.digimonEvolutions += 1
+    }
+    func toggleDigimonDevEvolvePrompt() async {
+        let next = !(digimonStatus?.devEvolvePrompt == true)
+        await configureDigimon(devEvolvePrompt: next)
+    }
+    func dismissDigimonIntro() async {
+        do {
+            let _: DigimonConfigureResult = try await petEngine.call("pets.digimon.configure", params: ["introSeen": true])
+        } catch { /* Non-fatal; intro dismissal persists best-effort. */ }
+    }
+    func loadDigimonStageAsset(lineId: String, stageId: String) async -> ImportedPet? {
+        struct StageAssetResult: Decodable { var pet: ImportedPet? }
+        do {
+            let result: StageAssetResult = try await petEngine.call(
+                "pets.digimon.asset",
+                params: ["lineId": lineId, "stageId": stageId]
+            )
+            return result.pet
+        } catch {
+            return nil
         }
     }
     func loadPetLibrary() async {
@@ -800,8 +860,8 @@ struct AccountFlowResult {
             sessions = result.sessions; sessionSources = result.sources ?? []; sessionsUnavailable = result.unavailable; petState = result.pet ?? .unknown; coreSessionSummary = result.summary
             if let nextDigimon = result.digimon {
                 let stageChanged = nextDigimon.enabled && importedPet?.id != "digimon-\(nextDigimon.lineId)-\(nextDigimon.stageId)"
-                applyDigimonStatus(nextDigimon, triggerEvolution: true)
-                if stageChanged, !petImportBusy, petSelectionBusy == nil, !digimonBusy {
+                applyDigimonStatus(nextDigimon, triggerEvolution: false)
+                if stageChanged, !petImportBusy, petSelectionBusy == nil, !digimonBusy, live.digimonEvolutionSequence == nil {
                     Task { [weak self] in await self?.loadSelectedPet() }
                 }
             }
@@ -983,6 +1043,7 @@ struct AccountFlowResult {
     var showSettings: (() -> Void)?
     var showEstimate: ((Quota, Bool, String?) -> Void)?
     var showAccountSwitch: ((String) -> Void)?
+    var showDigimonIntro: ((Bool) -> Void)?
     /// Shows the release notes of the running version in the main window.
     func openWhatsNew() {
         outbound.showsWhatsNew = false; outbound.presentingWhatsNew = true

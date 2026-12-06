@@ -1,4 +1,4 @@
-/* Experimental Digimon evolution pet settings card (token-driven 6-stage Agumon line). */
+/* Digimon evolution pet settings card (token-driven 7-stage Agumon line). */
 window.AieyesDigimonSettings = (() => {
   const esc = (value) => (window.AieyesUI ? window.AieyesUI.escapeHTML(value ?? '') : String(value ?? ''));
   let status = null, busy = false, error = '', root = null;
@@ -20,10 +20,9 @@ window.AieyesDigimonSettings = (() => {
       <div class="between">
         <div class="digimon-settings-heading">
           <h3>${AieyesI18n.t("数码兽桌宠")}</h3>
-          <span class="digimon-beta-badge">${AieyesI18n.t("实验性")}</span>
         </div>
       </div>
-      <p class="muted tiny">${AieyesI18n.t("从启用时起累计 Token 驱动进化（0 → 10B），工作中与执行工具时释放数码兽招牌技能。")}</p>
+      <p class="muted tiny">${AieyesI18n.t("从启用时起累计 Token 驱动进化（0 → 15B），达到阈值后闪烁白光提示进化，工作中与执行工具时释放数码兽招牌技能。")}</p>
       <div class="setting-item">
         <div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="digimon-enabled">${AieyesI18n.t("启用数码兽桌宠（亚古兽进化系）")}</label></div>
       </div>
@@ -55,15 +54,25 @@ window.AieyesDigimonSettings = (() => {
     const pct = status.isMaxStage ? 'MAX' : Math.round(Math.max(0, Math.min(1, Number(status.progress) || 0)) * 100) + '%';
     const stageName = localized(status.stageNameEn, status.stageName);
     const stageLevel = localized(status.stageLevelEn, status.stageLevel);
-    const remLine = status.isMaxStage
-      ? AieyesI18n.t("已达究极形态")
-      : status.nextThreshold != null
-        ? AieyesI18n.t("距下一阶段还差 {0}", compactTokens(status.tokensToNext))
-        : '';
+    const canEvolve = !!(status.enabled && status.canEvolve);
+    const targetName = localized(status.evolveTargetStageNameEn, status.evolveTargetStageName);
+    const overflow = Number(status.overflowTokens) || 0;
+    const remLine = canEvolve
+      ? (targetName ? AieyesI18n.t("已可进化为 {0}", targetName) : AieyesI18n.t("可进化"))
+      : status.isMaxStage
+        ? AieyesI18n.t("已达究极形态")
+        : status.nextThreshold != null
+          ? AieyesI18n.t("距下一阶段还差 {0}", compactTokens(status.tokensToNext))
+          : '';
     const skills = status.skills || {};
+    const workingAll = AieyesI18n.locale === 'en'
+      ? (Array.isArray(skills.workingAllEn) && skills.workingAllEn.length ? skills.workingAllEn : skills.workingAll)
+      : (Array.isArray(skills.workingAll) && skills.workingAll.length ? skills.workingAll : skills.workingAllEn);
     const workingBase = localized(skills.workingEn, skills.working);
     const workingAlt = localized(skills.workingAltEn, skills.workingAlt);
-    const workingSkill = workingBase && workingAlt ? `${workingBase} / ${workingAlt}` : workingBase;
+    const workingSkill = (Array.isArray(workingAll) && workingAll.length)
+      ? workingAll.filter(Boolean).join(' / ')
+      : (workingBase && workingAlt ? `${workingBase} / ${workingAlt}` : workingBase);
     const toolSkill = localized(skills.toolEn, skills.tool);
     const thinkingSkill = localized(skills.thinkingEn, skills.thinking);
     const stages = Array.isArray(status.stages) ? status.stages : [];
@@ -76,6 +85,30 @@ window.AieyesDigimonSettings = (() => {
     const lineDesc = activeLine ? localized(activeLine.descriptionEn, activeLine.description) : '';
     const lineSwitchHTML = status.enabled && lines.length > 1
       ? `<div class="setting-item"><div class="setting-row between"><span>${AieyesI18n.t("数码兽版本")}</span><div class="digimon-line-pills" role="group" aria-label="${AieyesI18n.t("数码兽版本")}">${lines.map((line) => `<button type="button" class="digimon-auto-btn" data-digimon-line="${esc(line.id)}" data-active="${line.id === status.lineId}" aria-pressed="${line.id === status.lineId}" ${busy ? 'disabled' : ''}>${esc(localized(line.nameEn, line.name))}</button>`).join('')}</div></div>${lineDesc ? `<p class="muted tiny">${esc(lineDesc)}</p>` : ''}</div>`
+      : '';
+
+    const evolveBannerHTML = canEvolve
+      ? `<div class="digimon-evolve-banner">
+          <div>
+            <strong>${targetName ? AieyesI18n.t("已达到进化条件：可进化为 {0}", targetName) : AieyesI18n.t("已达到进化条件")}</strong>
+            ${overflow > 0 ? `<div class="muted tiny">${AieyesI18n.t("进化前多消耗的 {0} Token 将自动计入下一阶段进度", compactTokens(overflow))}</div>` : ''}
+          </div>
+          <button type="button" class="primary" id="digimon-evolve-now" ${busy ? 'disabled' : ''}>${AieyesI18n.t("立即进化")}</button>
+        </div>`
+      : '';
+
+    const devControlsHTML = devMode && status.enabled
+      ? `<div class="digimon-dev-bar">
+          <div class="digimon-dev-head">
+            <span class="digimon-level-chip">DEV</span>
+            <strong>${AieyesI18n.t("开发调试 · 进化与弹窗")}</strong>
+          </div>
+          <div class="digimon-dev-actions">
+            <button type="button" id="digimon-dev-prompt" class="digimon-auto-btn" ${busy ? 'disabled' : ''}>${status.devEvolvePrompt ? AieyesI18n.t("取消可进化提示") : AieyesI18n.t("模拟可进化提示")}</button>
+            <button type="button" id="digimon-dev-evolve" class="digimon-auto-btn" ${busy ? 'disabled' : ''}>${AieyesI18n.t("测试进化动画")}</button>
+            <button type="button" id="digimon-dev-intro" class="digimon-auto-btn" ${busy ? 'disabled' : ''}>${AieyesI18n.t("预览更新介绍弹窗")}</button>
+          </div>
+        </div>`
       : '';
 
     const ladderHTML = visibleStages.map((stage) => {
@@ -93,6 +126,7 @@ window.AieyesDigimonSettings = (() => {
     details.innerHTML = `
       ${lineSwitchHTML}
       ${status.enabled ? `<div class="setting-item"><div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="digimon-always-progress" ${status.alwaysShowProgress ? 'checked' : ''} ${busy ? 'disabled' : ''}>${AieyesI18n.t("右侧常态显示微弱进化进度条")}</label></div><p class="muted tiny">${AieyesI18n.t("常态保持极简弱化显示；鼠标悬停在桌宠上时展示完整进化进度与技能详情。")}</p></div>` : ''}
+      ${evolveBannerHTML}
       <div class="digimon-progress-card">
         <div class="between">
           <div>
@@ -118,11 +152,30 @@ window.AieyesDigimonSettings = (() => {
         ${previewStage != null ? `<button type="button" id="digimon-clear-preview" class="digimon-auto-btn" ${busy ? 'disabled' : ''}>${AieyesI18n.t("恢复自动进化")}</button>` : ''}
       </div>
       <div class="digimon-stage-grid">${ladderHTML}</div>
+      ${devControlsHTML}
     `;
 
     const alwaysToggle = details.querySelector('#digimon-always-progress');
     if (alwaysToggle) {
       alwaysToggle.onchange = () => void configure({ alwaysShowProgress: alwaysToggle.checked });
+    }
+    const evolveNowBtn = details.querySelector('#digimon-evolve-now');
+    if (evolveNowBtn) {
+      evolveNowBtn.onclick = () => void evolve(false);
+    }
+    const devPromptBtn = details.querySelector('#digimon-dev-prompt');
+    if (devPromptBtn) {
+      devPromptBtn.onclick = () => void configure({ devEvolvePrompt: !status?.devEvolvePrompt });
+    }
+    const devEvolveBtn = details.querySelector('#digimon-dev-evolve');
+    if (devEvolveBtn) {
+      devEvolveBtn.onclick = () => void evolve(true);
+    }
+    const devIntroBtn = details.querySelector('#digimon-dev-intro');
+    if (devIntroBtn) {
+      devIntroBtn.onclick = () => {
+        window.__TAURI__?.core?.invoke('desktop_action', { action: 'digimon-intro-preview' }).catch(() => {});
+      };
     }
     const clearBtn = details.querySelector('#digimon-clear-preview');
     if (clearBtn) {
@@ -165,6 +218,25 @@ window.AieyesDigimonSettings = (() => {
     busy = true; error = ''; render();
     try {
       const result = await api('pets.digimon.configure', params);
+      if (result?.digimon) status = result.digimon;
+      if (window.__TAURI__?.core?.invoke) {
+        const info = await window.__TAURI__.core.invoke('desktop_info').catch(() => null);
+        if (info?.digimon) status = info.digimon;
+      }
+      if ('enabled' in params) void window.AieyesPetLibrary?.refresh?.(true);
+    } catch (err) {
+      error = String(err?.message ?? err);
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
+  async function evolve(devSimulate = false) {
+    if (busy || typeof api !== 'function') return;
+    busy = true; error = ''; render();
+    try {
+      const result = await api('pets.digimon.evolve', devSimulate ? { devSimulate: true } : {});
       if (result?.digimon) status = result.digimon;
       if (window.__TAURI__?.core?.invoke) {
         const info = await window.__TAURI__.core.invoke('desktop_info').catch(() => null);

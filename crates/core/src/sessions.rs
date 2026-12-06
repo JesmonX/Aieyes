@@ -2845,6 +2845,7 @@ impl SessionMonitor {
         &mut self,
         settings: &Settings,
         store: &crate::store::Store,
+        codex_only: bool,
     ) -> Snapshot {
         let sources: Vec<_> = settings
             .sources
@@ -2853,6 +2854,7 @@ impl SessionMonitor {
                 s.host_id.is_none()
                     && s.subscription.is_none()
                     && settings.source_enabled(s)
+                    && (!codex_only || s.provider == "codex")
                     && matches!(
                         s.provider.as_str(),
                         "codex" | "claude" | "antigravity" | "kimi" | "zcode"

@@ -438,6 +438,12 @@ struct DigimonVfxSpec: Decodable, Equatable {
     var accentHex: String
 }
 
+struct PetAnimationRow: Decodable, Equatable {
+    var row: Int
+    var frames: Int
+    var frameDurationsMs: [Int]? = nil
+}
+
 // Core-selected activity and shared sprite timing; no client-side priority rules.
 struct PetState: Decodable, Equatable {
     var behavior: String, label: String, row: Int, frames: Int, frameMs: Double, key: String
@@ -448,6 +454,7 @@ struct PetState: Decodable, Equatable {
     var altRow: Int? = nil
     var altFrames: Int? = nil
     var altFrameDurationsMs: [Int]? = nil
+    var extraRows: [PetAnimationRow]? = nil
     var skillName: String? = nil
     var vfx: DigimonVfxSpec? = nil
     var altVfx: DigimonVfxSpec? = nil
@@ -459,40 +466,49 @@ struct PetState: Decodable, Equatable {
         if supplied?.isEmpty != false, CoreContract.petFrameDurations.indices.contains(row), CoreContract.petFrameDurations[row].count == count { return CoreContract.petFrameDurations[row] }
         return Array(repeating: max(1, Int(frameMs.isFinite ? frameMs : 100)), count: max(1, count))
     }
-    var primaryDurations: [Int] { rowDurations(row: row, count: frames, supplied: frameDurationsMs) }
-    var altDurations: [Int] {
-        guard let altRow else { return [] }
-        let count = max(1, altFrames ?? frames)
-        return rowDurations(row: altRow, count: count, supplied: altFrameDurationsMs)
+    var resolvedExtraRows: [PetAnimationRow] {
+        if let extraRows, !extraRows.isEmpty { return extraRows }
+        if let altRow {
+            return [PetAnimationRow(row: altRow, frames: max(1, altFrames ?? frames), frameDurationsMs: altFrameDurationsMs)]
+        }
+        return []
     }
-    var durations: [Int] { primaryDurations + altDurations }
+    var primaryDurations: [Int] { rowDurations(row: row, count: frames, supplied: frameDurationsMs) }
+    var extraRowDurations: [(row: Int, durations: [Int])] {
+        resolvedExtraRows.map { entry in
+            let count = max(1, entry.frames)
+            return (entry.row, rowDurations(row: entry.row, count: count, supplied: entry.frameDurationsMs))
+        }
+    }
+    var altDurations: [Int] { extraRowDurations.first?.durations ?? [] }
+    var durations: [Int] { primaryDurations + extraRowDurations.flatMap(\.durations) }
     var animationIdentity: String {
         let base = "\(row):\(frames):\(columns ?? 8)"
-        let extra = altRow.map { "+\($0):\(altFrames ?? frames)" } ?? ""
+        let extra = resolvedExtraRows.map { "+\($0.row):\($0.frames)" }.joined()
         return "\(base)\(extra):" + durations.map(String.init).joined(separator: ",")
     }
     func frame(elapsed: TimeInterval, reduced: Bool) -> Int {
         let cols = max(1, columns ?? 8)
         if reduced { return row * cols }
-        let primary = primaryDurations, alt = altDurations
-        let cycle = primary.reduce(0, +) + alt.reduce(0, +)
+        let primary = primaryDurations, extras = extraRowDurations
+        let cycle = primary.reduce(0, +) + extras.reduce(0) { $0 + $1.durations.reduce(0, +) }
         guard cycle > 0 else { return row * cols }
         var position = max(0, elapsed.isFinite ? elapsed * 1000 : 0).truncatingRemainder(dividingBy: Double(cycle))
         for (index, duration) in primary.enumerated() {
             if position < Double(duration) { return row * cols + index }
             position -= Double(duration)
         }
-        if let altRow {
-            for (index, duration) in alt.enumerated() {
-                if position < Double(duration) { return altRow * cols + index }
+        for seg in extras {
+            for (index, duration) in seg.durations.enumerated() {
+                if position < Double(duration) { return seg.row * cols + index }
                 position -= Double(duration)
             }
         }
         return row * cols
     }
     func animationCursor(elapsed: TimeInterval) -> (cycle: Int, isAlt: Bool, frameInRow: Int) {
-        let primary = primaryDurations, alt = altDurations
-        let cycleMs = primary.reduce(0, +) + alt.reduce(0, +)
+        let primary = primaryDurations, extras = extraRowDurations
+        let cycleMs = primary.reduce(0, +) + extras.reduce(0) { $0 + $1.durations.reduce(0, +) }
         guard cycleMs > 0 else { return (0, false, 0) }
         let totalMs = max(0, elapsed.isFinite ? elapsed * 1000 : 0)
         let cycle = Int(totalMs / Double(cycleMs))
@@ -501,8 +517,8 @@ struct PetState: Decodable, Equatable {
             if position < Double(duration) { return (cycle, false, index) }
             position -= Double(duration)
         }
-        if altRow != nil {
-            for (index, duration) in alt.enumerated() {
+        for seg in extras {
+            for (index, duration) in seg.durations.enumerated() {
                 if position < Double(duration) { return (cycle, true, index) }
                 position -= Double(duration)
             }
@@ -568,6 +584,7 @@ struct PetLibrary: Decodable { var pets: [ImportedPet]; var selectedLibraryId: S
     @Published var pet = PetState.idle
     @Published var digimon: DigimonStatus?
     @Published var digimonEvolutions = 0
+    @Published var digimonEvolutionSequence: DigimonEvolutionSequence? = nil
     @Published var digimonFlippedLeft = false
     @Published var summary: String?
 }

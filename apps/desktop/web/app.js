@@ -245,7 +245,7 @@ const clearUsageSnapshots = () => {querySnapshots.clear();snapshotStatusVersions
 const usageVersion = () => JSON.stringify([localUsageEpoch, ...['settings', 'usage', 'prices'].map((key) => runtimeVersions[key] ?? 0), new Date().toDateString(), Intl.DateTimeFormat().resolvedOptions().timeZone]);
 const dashboardVersion = () => JSON.stringify([localDataEpoch, ...['settings', 'usage', 'quotas', 'estimates', 'prices', 'sources'].map((key) => runtimeVersions[key] ?? 0), new Date().toDateString(), Intl.DateTimeFormat().resolvedOptions().timeZone]);
 async function api(method, params = {}) {
-  const mutation = window.AieyesContract.methods[method]?.invalidates.length || ['pets.select', 'pets.import', 'pets.digimon.configure'].includes(method);
+  const mutation = window.AieyesContract.methods[method]?.invalidates.length || ['pets.select', 'pets.import', 'pets.digimon.configure', 'pets.digimon.evolve'].includes(method);
   const operationId = mutation ? params.operationId || crypto.randomUUID() : null;
   if (operationId) {ownedOperations.set(operationId, Date.now());if (ownedOperations.size > 256) ownedOperations.delete(ownedOperations.keys().next().value);}
   try {const result = await window.__TAURI__.core.invoke('engine_call', { method, params, ...(operationId ? { operationId } : {}) });return AieyesUI.canonicalPayload(result, result?.accountAliases ?? state.settings?.accountAliases ?? {});} finally

@@ -741,3 +741,154 @@ fn group_estimates_isolate_cost_capacity_and_reject_unknown_models() {
         "Migration is idempotent"
     );
 }
+
+#[test]
+fn executor_uuid_join_resolves_checkpoints_without_polluting_or_guessing() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("conversations");
+    std::fs::create_dir(&dir).unwrap();
+    let db_path = dir.join("session.db");
+    let db = Connection::open(&db_path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE trajectory_meta(cascade_id TEXT);
+        INSERT INTO trajectory_meta VALUES('uuid-session');
+        CREATE TABLE gen_metadata(data BLOB);
+        CREATE TABLE executor_metadata(idx INTEGER, data BLOB);
+        CREATE TABLE steps(idx INTEGER, status INTEGER, metadata BLOB);",
+    )
+    .unwrap();
+
+    // `executor_metadata.idx` is a 0-based turn counter (`0..4`), NOT a `steps.idx`.
+    // Turn 1 (`idx=1`) intentionally uses `xhigh` while step `idx=1` runs `high` (1532)
+    // to ensure turn indices never cross-contaminate step indices.
+    for (turn_idx, exec_id, full_model) in [
+        (0u64, b"exec-high" as &[u8], b"gemini-4-neon-high" as &[u8]),
+        (1, b"exec-xhigh", b"gemini-4-neon-xhigh"),
+        (2, b"exec-m467", b"gemini-4-neon-high"),
+        (3, b"exec-conflict-a", b"gemini-4-neon-high"),
+        (4, b"exec-conflict-b", b"gemini-4-neon-xhigh"),
+    ] {
+        let row = [
+            bytes(9, exec_id),
+            bytes(10, &bytes(1, &bytes(28, full_model))),
+        ]
+        .concat();
+        db.execute(
+            "INSERT INTO executor_metadata VALUES(?1, ?2)",
+            rusqlite::params![turn_idx, row],
+        )
+        .unwrap();
+    }
+
+    // Step 1 uses numeric 1532 under `exec-high`; gen_metadata has truncated prefix.
+    db.execute(
+        "INSERT INTO gen_metadata VALUES(?1)",
+        [[
+            bytes(1, &[number(3, 1532), bytes(19, b"gemini-4-neon")].concat()),
+            number(2, 1),
+            bytes(4, b"exec-high"),
+        ]
+        .concat()],
+    )
+    .unwrap();
+    // Step 10 uses numeric 1535 under `exec-xhigh`; step 12 is an interrupted turn
+    // whose executor_metadata was not flushed, leaving only the `gemini-4-neon` prefix.
+    db.execute(
+        "INSERT INTO gen_metadata VALUES(?1)",
+        [[
+            bytes(1, &[number(3, 1535), bytes(19, b"gemini-4-neon")].concat()),
+            number(2, 10),
+            bytes(4, b"exec-xhigh"),
+        ]
+        .concat()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO gen_metadata VALUES(?1)",
+        [[
+            bytes(1, &[number(3, 1535), bytes(19, b"gemini-4-neon")].concat()),
+            number(2, 12),
+            bytes(4, b"exec-unflushed"),
+        ]
+        .concat()],
+    )
+    .unwrap();
+    // Step 20 has `f1.19` absent and `f3` stripped (like M465/M467); UUID join recovers it.
+    db.execute(
+        "INSERT INTO gen_metadata VALUES(?1)",
+        [[
+            bytes(1, &number(3, 1467)),
+            number(2, 20),
+            bytes(4, b"exec-m467"),
+        ]
+        .concat()],
+    )
+    .unwrap();
+    // Numeric 1999 has genuinely conflicting full names in the same DB -> must not guess.
+    for (step_idx, exec_id) in [
+        (30u64, b"exec-conflict-a" as &[u8]),
+        (31, b"exec-conflict-b"),
+    ] {
+        db.execute(
+            "INSERT INTO gen_metadata VALUES(?1)",
+            [[
+                bytes(1, &[number(3, 1999), bytes(19, b"gemini-4-neon")].concat()),
+                number(2, step_idx),
+                bytes(4, exec_id),
+            ]
+            .concat()],
+        )
+        .unwrap();
+    }
+
+    let stamp = now() as u64 - 100;
+    for (step_idx, numeric, exec_id) in [
+        (1u64, 1532u64, b"exec-high" as &[u8]),
+        (5, 1532, b"exec-high"), // checkpoint step absent from gen_metadata
+        (10, 1535, b"exec-xhigh"),
+        (12, 1535, b"exec-unflushed"), // prefix upgraded via unique numeric identity
+        (15, 1535, b"exec-xhigh"),     // checkpoint step with prefix+full in identities
+        (20, 1467, b"exec-m467"),      // M467 step without gen_metadata f1.19/f3
+        (25, 1050, b"exec-high"),      // auxiliary model sharing turn UUID -> must stay unknown
+        (30, 1999, b"exec-conflict-a"),
+        (31, 1999, b"exec-conflict-b"),
+        (32, 1999, b"exec-conflict-a"), // checkpoint with conflicting identities -> unknown
+    ] {
+        let record = [
+            bytes(1, &number(1, stamp)),
+            bytes(8, &number(1, stamp + 10)),
+            bytes(9, &[number(1, numeric), number(2, 100)].concat()),
+            bytes(12, exec_id),
+        ]
+        .concat();
+        db.execute(
+            "INSERT INTO steps VALUES(?1, 3, ?2)",
+            rusqlite::params![step_idx, record],
+        )
+        .unwrap();
+    }
+
+    let read = antigravity::read_database_detailed(&db_path).unwrap();
+    let models: Vec<&str> = read
+        .events
+        .iter()
+        .map(|e| e["model"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        models,
+        vec![
+            "gemini-4-neon-high",
+            "gemini-4-neon-high",
+            "gemini-4-neon-xhigh",
+            "gemini-4-neon-xhigh",
+            "gemini-4-neon-xhigh",
+            "gemini-4-neon-high",
+            "antigravity-unknown-1050",
+            "gemini-4-neon-high",
+            "gemini-4-neon-xhigh",
+            "antigravity-unknown-1999",
+        ]
+    );
+    assert_eq!(read.issues.len(), 2);
+    assert!(read.issues.iter().all(|i| i["code"] == "unknownModel"));
+}

@@ -58,6 +58,8 @@ window.AieyesPetLibrary = (() => {
       revision++;library.selectedLibraryId = result.pet.libraryId;
       library.status = AieyesI18n.t("已导入并使用 ") + result.pet.displayName;
       if (library.input === input) {library.input = '';if (root?.isConnected) root.querySelector('#pet-import-input').value = '';}
+      if (result.digimon) window.AieyesDigimonSettings?.update?.(result.digimon);
+      else void window.AieyesDigimonSettings?.refresh?.();
       await refresh(true);
     } catch (error) {library.error = String(error.message ?? error);library.status = '';retryAction = () => importPet(input);retryKind = 'import';} finally
     {library.busy = false;status();}
@@ -68,6 +70,8 @@ window.AieyesPetLibrary = (() => {
       const result = await api('pets.select', { libraryId });if (result.error) throw new Error(result.error);
       if (!result.pet) throw new Error(AieyesI18n.t("此桌宠不可用，请重新导入。"));
       revision++;library.selectedLibraryId = result.pet.libraryId;library.status = AieyesI18n.t("正在使用 ") + result.pet.displayName;
+      if (result.digimon) window.AieyesDigimonSettings?.update?.(result.digimon);
+      else void window.AieyesDigimonSettings?.refresh?.();
       await refresh(true);
     } catch (error) {library.error = String(error.message ?? error);library.status = '';retryAction = () => select(libraryId);retryKind = 'select';} finally
     {library.busy = false;status();}

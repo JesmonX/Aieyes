@@ -42,10 +42,21 @@ pub const WIDTH: f64 = 144.0;
 pub const HEIGHT: f64 = 168.0;
 enum Command {
     Status(Value),
+    Evolve(Value),
     Visible(bool),
     Position(Option<(i32, i32)>),
     WatchPanel(Option<usize>),
     Stop,
+}
+struct EvolutionState {
+    from_bgra: Vec<u8>,
+    from_w: usize,
+    from_h: usize,
+    to_bgra: Vec<u8>,
+    to_w: usize,
+    to_h: usize,
+    accent_rgb: [u8; 3],
+    started: std::time::Instant,
 }
 pub struct NativePet {
     hwnd: usize,
@@ -119,6 +130,7 @@ struct Surface {
     hover: Cell<bool>,
     digimon_flip_left: Cell<bool>,
     vfx_flip_left: Cell<bool>,
+    evolution: RefCell<Option<EvolutionState>>,
     vfx_engine: RefCell<crate::digimon_vfx::VfxEngine>,
     vfx_atlas: RefCell<Option<crate::digimon_vfx::VfxAtlas>>,
     vfx_hwnd: Cell<Option<HWND>>,
@@ -203,6 +215,7 @@ impl NativePet {
                     hover: Cell::new(false),
                     digimon_flip_left: Cell::new(false),
                     vfx_flip_left: Cell::new(false),
+                    evolution: RefCell::new(None),
                     vfx_engine: RefCell::new(crate::digimon_vfx::VfxEngine::default()),
                     vfx_atlas: RefCell::new(None),
                     vfx_hwnd: Cell::new(None),
@@ -317,6 +330,9 @@ impl NativePet {
     }
     pub fn status(&self, info: Value) {
         self.send(Command::Status(info));
+    }
+    pub fn evolve(&self, payload: Value) {
+        self.send(Command::Evolve(payload));
     }
     pub fn visible(&self, visible: bool) {
         self.send(Command::Visible(visible));
@@ -498,7 +514,11 @@ unsafe fn animate(hwnd: HWND) {
         !visible || reduced,
     );
     let has_orbit = !surface.orbit_agents.borrow().is_empty();
-    let delay = if visible && !reduced && has_orbit {
+    let evolving = surface.evolution.borrow().is_some();
+    let can_evolve = surface.info.borrow()["digimon"]["canEvolve"] == true;
+    let delay = if visible && !reduced && evolving {
+        Some(16)
+    } else if visible && !reduced && (has_orbit || can_evolve) {
         Some(frame_delay.map_or(crate::pet_orbit::PULSE_FRAME_MS, |d| {
             d.min(crate::pet_orbit::PULSE_FRAME_MS)
         }))
@@ -581,6 +601,7 @@ unsafe fn set_vfx_timer(hwnd: HWND, surface: &Surface, ms: Option<u32>) {
 unsafe fn sync_wide_window(hwnd: HWND, surface: &Surface) {
     let sprite = surface.pet_sprite.borrow();
     if !sprite.is_wide()
+        || surface.evolution.borrow().is_some()
         || !IsWindowVisible(hwnd).as_bool()
         || surface.quiet.get()
         || surface.dragged.get()
@@ -777,7 +798,11 @@ unsafe fn pet_canvas_size(hwnd: HWND) -> (f64, f64, (f64, f64)) {
     let has_orbit = !surface.orbit_agents.borrow().is_empty();
     let (w, h) = aieyes_core::pets::canvas_size(&surface.pet_state.borrow(), has_orbit);
     let (orbit_x, orbit_top) = aieyes_core::pets::orbit_padding(has_orbit);
-    let hud = crate::pet_digimon::parse_hud(&surface.info.borrow());
+    let hud = if surface.evolution.borrow().is_some() {
+        None
+    } else {
+        crate::pet_digimon::parse_hud(&surface.info.borrow())
+    };
     let hovered = surface.hover.get() && !surface.dragged.get();
     let (extra_left, extra_right) =
         crate::pet_digimon::extra_padding(hud.as_ref(), hovered, surface.digimon_flip_left.get());
@@ -963,19 +988,46 @@ unsafe fn native_menu(hwnd: HWND, surface: &Surface) {
     let Ok(menu) = CreatePopupMenu() else { return };
     let info = surface.info.borrow().clone();
     let open = info["panelOpen"].as_bool().unwrap_or(false);
-    let rows = crate::context_menu::entries(true, true, info["trayAvailable"] == true, false);
-    for (i, row) in rows.iter().enumerate() {
+    let dev_mode = info["digimon"]["devMode"] == true;
+    let dev_prompt = info["digimon"]["devEvolvePrompt"] == true;
+    let base_rows = crate::context_menu::entries(true, true, info["trayAvailable"] == true, false);
+    let mut actions: Vec<&'static str> = Vec::new();
+    for row in base_rows {
+        if row.action == "quit" && dev_mode {
+            let prompt_label = if dev_prompt {
+                crate::localization::label("取消可进化提示")
+            } else {
+                crate::localization::label("模拟可进化提示")
+            };
+            for (label_str, act) in [
+                (prompt_label, "digimon-dev-prompt"),
+                (
+                    crate::localization::label("测试进化动画"),
+                    "digimon-dev-evolve",
+                ),
+                (
+                    crate::localization::label("预览更新介绍弹窗"),
+                    "digimon-intro-preview",
+                ),
+            ] {
+                actions.push(act);
+                let label: Vec<u16> = label_str.encode_utf16().chain(Some(0)).collect();
+                let _ = AppendMenuW(menu, MF_STRING, actions.len(), PCWSTR(label.as_ptr()));
+            }
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        }
         if row.action == "separator" {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             continue;
         }
+        actions.push(row.action);
         let label: Vec<u16> = row.label.encode_utf16().chain(Some(0)).collect();
         let flags = if row.enabled {
             MF_STRING
         } else {
             MF_STRING | MF_GRAYED
         };
-        let _ = AppendMenuW(menu, flags, i + 1, PCWSTR(label.as_ptr()));
+        let _ = AppendMenuW(menu, flags, actions.len(), PCWSTR(label.as_ptr()));
     }
     crate::desktop::native_interaction(&surface.app, true);
     let mut point = POINT::default();
@@ -997,9 +1049,9 @@ unsafe fn native_menu(hwnd: HWND, surface: &Surface) {
     let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
     crate::desktop::native_interaction(&surface.app, false);
     if selected > 0
-        && let Some(row) = rows.get(selected as usize - 1)
+        && let Some(action) = actions.get(selected as usize - 1)
     {
-        dispatch(surface, row.action);
+        dispatch(surface, action);
     } else if open {
         dispatch(surface, "focus-panel");
     }
@@ -1063,6 +1115,22 @@ unsafe extern "system" fn window_proc(
                             );
                         surface.pet_state.replace(state);
                         surface.info.replace(info);
+                        if !surface.hover.get()
+                            && crate::pet_digimon::parse_hud(&surface.info.borrow())
+                                .is_some_and(|h| h.can_evolve)
+                        {
+                            let work = area(hwnd);
+                            let mut rect = RECT::default();
+                            let _ = GetWindowRect(hwnd, &mut rect);
+                            let scale =
+                                GetDpiForWindow(hwnd).max(96) as f64 / 96.0 * pet_scale(hwnd);
+                            let need = (crate::pet_digimon::EVOLVE_BUBBLE_WIDTH
+                                + crate::pet_digimon::EVOLVE_BUBBLE_GAP)
+                                * scale;
+                            surface
+                                .digimon_flip_left
+                                .set((rect.right as f64 + need) > work.right as f64);
+                        }
                         let (next_width, next_height, _) = pet_canvas_size(hwnd);
                         if next_width != previous_width
                             || next_height != previous_height
@@ -1089,6 +1157,43 @@ unsafe extern "system" fn window_proc(
                         let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
                         let _ = SetWindowTextW(hwnd, PCWSTR(title.as_ptr()));
                         let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                    Command::Evolve(payload) => {
+                        if !pet::reduced_motion()
+                            && let Some(from_sprite) =
+                                crate::pet_frames::Sprite::load(&payload["fromPet"])
+                            && let Some(to_sprite) =
+                                crate::pet_frames::Sprite::load(&payload["toPet"])
+                        {
+                            let flip = surface.vfx_flip_left.get();
+                            if let (
+                                Some((from_bgra, from_w, from_h)),
+                                Some((to_bgra, to_w, to_h)),
+                            ) = (
+                                crate::pet_digimon::extract_body_frame0(&from_sprite, flip),
+                                crate::pet_digimon::extract_body_frame0(&to_sprite, flip),
+                            ) {
+                                let accent = crate::pet_digimon::parse_hex_rgb(
+                                    payload["digimon"]["accentHex"]
+                                        .as_str()
+                                        .unwrap_or("#f59e0b"),
+                                );
+                                *surface.evolution.borrow_mut() = Some(EvolutionState {
+                                    from_bgra,
+                                    from_w,
+                                    from_h,
+                                    to_bgra,
+                                    to_w,
+                                    to_h,
+                                    accent_rgb: accent,
+                                    started: std::time::Instant::now(),
+                                });
+                                stop_vfx(hwnd, surface);
+                                reshape(hwnd);
+                                animate(hwnd);
+                                let _ = InvalidateRect(Some(hwnd), None, false);
+                            }
+                        }
                     }
                     Command::Visible(show) => {
                         surface.wanted.set(show);
@@ -1160,13 +1265,39 @@ unsafe extern "system" fn window_proc(
             surface.timer_deadline.set(None);
             if IsWindowVisible(hwnd).as_bool() {
                 let reduced = pet::reduced_motion();
+                let mut evolution_finished = false;
+                let evolving = {
+                    let mut evo = surface.evolution.borrow_mut();
+                    if let Some(active) = evo.as_ref() {
+                        if active.started.elapsed().as_millis() as u64
+                            >= crate::pet_digimon::EVOLUTION_DURATION_MS
+                        {
+                            *evo = None;
+                            evolution_finished = true;
+                            false
+                        } else {
+                            true
+                        }
+                    } else {
+                        false
+                    }
+                };
+                if evolution_finished {
+                    reshape(hwnd);
+                    sync_vfx(hwnd, surface);
+                }
                 let frame = aieyes_core::pets::frame(
                     &surface.pet_state.borrow(),
                     surface.pet_start.get().elapsed().as_millis() as u64,
                     reduced,
                 );
                 let has_orbit = !surface.orbit_agents.borrow().is_empty();
-                if surface.painted_frame.get() != Some(frame) || (has_orbit && !reduced) {
+                let can_evolve = surface.info.borrow()["digimon"]["canEvolve"] == true;
+                if surface.painted_frame.get() != Some(frame)
+                    || evolving
+                    || evolution_finished
+                    || ((has_orbit || can_evolve) && !reduced)
+                {
                     let _ = InvalidateRect(Some(hwnd), None, false);
                 }
             }
@@ -1317,26 +1448,42 @@ unsafe extern "system" fn window_proc(
                     let local_x = (lparam.0 & 0xffff) as i16 as f64;
                     let local_y = ((lparam.0 >> 16) & 0xffff) as i16 as f64;
                     let scale = GetDpiForWindow(hwnd).max(96) as f64 / 96.0 * pet_scale(hwnd);
-                    let extra_left = crate::pet_digimon::extra_padding(
-                        crate::pet_digimon::parse_hud(&surface.info.borrow()).as_ref(),
-                        surface.hover.get() && !surface.dragged.get(),
-                        surface.digimon_flip_left.get(),
-                    )
-                    .0;
-                    let hit_provider = {
-                        let agents = surface.orbit_agents.borrow();
-                        crate::pet_orbit::hit_test(
-                            local_x - extra_left * scale,
+                    let hud = crate::pet_digimon::parse_hud(&surface.info.borrow());
+                    let hovered = surface.hover.get() && !surface.dragged.get();
+                    let flip = surface.digimon_flip_left.get();
+                    let (pad_x, pad_top) =
+                        aieyes_core::pets::orbit_padding(!surface.orbit_agents.borrow().is_empty());
+                    if surface.evolution.borrow().is_none()
+                        && crate::pet_digimon::hit_test_evolve(
+                            hud.as_ref(),
+                            hovered,
+                            flip,
+                            pad_x,
+                            pad_top,
+                            local_x,
                             local_y,
                             scale,
-                            &agents,
                         )
-                        .and_then(|idx| agents.get(idx).map(|a| a.provider.clone()))
-                    };
-                    if let Some(provider) = hit_provider {
-                        dispatch(surface, &format!("orbit-agent:{provider}"));
+                    {
+                        dispatch(surface, "digimon-evolve");
                     } else {
-                        dispatch(surface, "toggle-panel");
+                        let extra_left =
+                            crate::pet_digimon::extra_padding(hud.as_ref(), hovered, flip).0;
+                        let hit_provider = {
+                            let agents = surface.orbit_agents.borrow();
+                            crate::pet_orbit::hit_test(
+                                local_x - extra_left * scale,
+                                local_y,
+                                scale,
+                                &agents,
+                            )
+                            .and_then(|idx| agents.get(idx).map(|a| a.provider.clone()))
+                        };
+                        if let Some(provider) = hit_provider {
+                            dispatch(surface, &format!("orbit-agent:{provider}"));
+                        } else {
+                            dispatch(surface, "toggle-panel");
+                        }
                     }
                 }
             }
@@ -1434,6 +1581,22 @@ unsafe fn paint(hwnd: HWND, surface: &Surface) {
         surface.pet_start.get().elapsed().as_millis() as u64,
         pet::reduced_motion(),
     );
+    let evo_guard = surface.evolution.borrow();
+    let evo_render = evo_guard.as_ref().map(|e| {
+        let t = (e.started.elapsed().as_millis() as f32
+            / crate::pet_digimon::EVOLUTION_DURATION_MS as f32)
+            .clamp(0.0, 1.0);
+        pet::EvolutionRender {
+            from_bgra: &e.from_bgra,
+            from_w: e.from_w,
+            from_h: e.from_h,
+            to_bgra: &e.to_bgra,
+            to_w: e.to_w,
+            to_h: e.to_h,
+            t,
+            accent_rgb: e.accent_rgb,
+        }
+    });
     pet::paint(
         hwnd,
         &surface.pet_sprite.borrow(),
@@ -1447,10 +1610,12 @@ unsafe fn paint(hwnd: HWND, surface: &Surface) {
         surface.hover.get() && !surface.dragged.get(),
         surface.digimon_flip_left.get(),
         surface.vfx_flip_left.get(),
+        evo_render.as_ref(),
         &mut surface.renderer.borrow_mut(),
     );
+    drop(evo_guard);
     surface.painted_frame.set(Some(frame));
-    if surface.pet_sprite.borrow().is_wide() {
+    if surface.pet_sprite.borrow().is_wide() && surface.evolution.borrow().is_none() {
         sync_wide_window(hwnd, surface);
     }
     let _ = EndPaint(hwnd, &ps);

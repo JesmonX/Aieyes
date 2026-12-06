@@ -335,6 +335,19 @@ mod tests {
     fn bootstrap_is_offline_persistent_and_corruption_is_not_reset() {
         let root = tempfile::tempdir().unwrap();
         let store = Store::open(root.path()).unwrap();
+        // Brand-new users start with Digimon enabled as the default pet.
+        let initial = current(&store, true).unwrap();
+        assert_eq!(initial["pet"]["id"], "digimon-agumon-botamon");
+        assert_eq!(initial["digimon"]["enabled"], true);
+        assert!(
+            initial["imageDataUrl"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/png;base64,")
+        );
+
+        // Disabling Digimon falls back offline to the bundled classic pet (yuexinmiao1).
+        crate::digimon::configure(&store, &json!({"enabled": false})).unwrap();
         let first = current(&store, true).unwrap();
         assert_eq!(first["pet"]["id"], "yuexinmiao1");
         assert_eq!(first["pet"]["rows"], 9);
