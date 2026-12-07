@@ -263,7 +263,11 @@ pub fn observe(store: &Store, snapshot: &Snapshot) -> Result<()> {
         LAST_HOOK_SYNC.store(at, Ordering::Relaxed);
         let _ = claude::sync_hooks(store);
     }
-    let tx = store.db.unchecked_transaction()?;
+    // Acquire the write lock before reading so a concurrent writer (e.g. session
+    // usage import or a hook helper) waits on busy_timeout instead of rejecting a
+    // deferred WAL read-to-write upgrade immediately with SQLITE_BUSY.
+    let tx =
+        rusqlite::Transaction::new_unchecked(&store.db, rusqlite::TransactionBehavior::Immediate)?;
     for s in snapshot
         .sessions
         .iter()

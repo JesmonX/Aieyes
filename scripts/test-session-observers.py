@@ -826,7 +826,7 @@ class WorkForkTests(unittest.TestCase):
             term_blob = bytes([0x08, 0x01, 0x18, 0xed, 0x02])
             # trajectory_metadata_blob: field 5 = parent_id
             parent_blob = bytes([(5 << 3) | 2, len(parent_id)]) + parent_id.encode('ascii')
-            with sqlite3.connect(db_path) as db:
+            with contextlib.closing(sqlite3.connect(db_path)) as db, db:
                 db.executescript(
                     "CREATE TABLE trajectory_meta(cascade_id TEXT);"
                     "CREATE TABLE steps(idx INTEGER, step_type INTEGER, status INTEGER, metadata BLOB);"
@@ -841,6 +841,8 @@ class WorkForkTests(unittest.TestCase):
             self.assertEqual(batch['agyTermination'], [1, 365])
             self.assertEqual(batch['parentSession'], parent_id)
 
+            if os.name == 'nt':
+                return  # SSH hook helper uses POSIX file locks.
             # Hook parsing handles uppercase Antigravity terminationReason values.
             events_dir = root / '.aieyes' / 'session-events'
             events_dir.mkdir(parents=True)

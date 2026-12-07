@@ -111,7 +111,10 @@ pub(super) fn observe(store: &Store, snapshot: &Snapshot) -> Result<()> {
         return Ok(());
     }
     let at = now();
-    let tx = store.db.unchecked_transaction()?;
+    // Acquire the write lock before reading so a concurrent writer cannot cause an
+    // immediate SQLITE_BUSY on deferred WAL read-to-write upgrade.
+    let tx =
+        rusqlite::Transaction::new_unchecked(&store.db, rusqlite::TransactionBehavior::Immediate)?;
     for s in snapshot
         .sessions
         .iter()

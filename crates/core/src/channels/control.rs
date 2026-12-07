@@ -625,7 +625,8 @@ pub(super) fn process_event(store: &Store) -> Result<()> {
         && current
             .as_ref()
             .is_none_or(|s| s.state_key != target.state_key);
-    let tx = store.db.unchecked_transaction()?;
+    let tx =
+        rusqlite::Transaction::new_unchecked(&store.db, rusqlite::TransactionBehavior::Immediate)?;
     if !stale_question && configuration(&tx)?.epoch == c.epoch {
         let body = if target.session.phase == Phase::NeedsInput {
             question

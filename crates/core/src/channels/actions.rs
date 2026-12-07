@@ -251,7 +251,8 @@ pub(super) fn ingest(store: &Store, epoch: &str, event: &Value) -> Result<Value>
     if !submit && index.is_none() {
         return Ok(stale());
     }
-    let tx = store.db.unchecked_transaction()?;
+    let tx =
+        rusqlite::Transaction::new_unchecked(&store.db, rusqlite::TransactionBehavior::Immediate)?;
     let inbox_id = format!("button:{event_id}");
     if tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM channel_inbox WHERE id=?1)",
