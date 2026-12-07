@@ -403,7 +403,9 @@ unsafe fn draw_cached(
         crate::pet_digimon::extra_padding(digimon.as_ref(), hovered, flip_left);
     let origin_x = pad_x + extra_left;
     let logical_w = (aieyes_core::pets::BASE_WIDTH + pad_x * 2.0 + extra_left + extra_right) as f32;
-    let scale = width as f32 / logical_w;
+    let logical_h =
+        (168.0 + label.lines().count().saturating_sub(1) as f64 * 18.0 + pad_top) as f32;
+    let scale = (width as f32 / logical_w).min(height as f32 / logical_h);
     let dark = info["dark"] == true;
     let contrast = high_contrast();
     let selected_provider = info["orbitAgent"].as_str();
@@ -1463,7 +1465,9 @@ unsafe fn render_label(width: i32, height: i32, font: *mut GpFont, spec: &LabelS
         crate::pet_digimon::extra_padding(spec.digimon.as_ref(), spec.hovered, spec.flip_left);
     let origin_x = (pad_x + extra_left) as f32;
     let logical_w = (aieyes_core::pets::BASE_WIDTH + pad_x * 2.0 + extra_left + extra_right) as f32;
-    let scale = width as f32 / logical_w;
+    let logical_h =
+        (168.0 + spec.text.lines().count().saturating_sub(1) as f64 * 18.0 + pad_top) as f32;
+    let scale = (width as f32 / logical_w).min(height as f32 / logical_h);
     if GdipCreateBitmapFromScan0(
         width * 3,
         height * 3,

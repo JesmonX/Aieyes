@@ -288,6 +288,18 @@ import Darwin
             defaults.set(true, forKey: "aieyes.pet.enabled")
             NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: defaults)
             precondition(panel.isVisible)
+            func hasBackdropLayer(_ layer: CALayer) -> Bool {
+                let name = String(describing: type(of: layer))
+                if name.contains("Backdrop") || name.contains("Chameleon") { return true }
+                return (layer.sublayers ?? []).contains(where: hasBackdropLayer)
+            }
+            pump(0.1)
+            if let rootLayer = panel.contentView?.superview?.layer {
+                precondition(!hasBackdropLayer(rootLayer), "Animated transparent pet panel must not host CABackdropLayer/CAChameleonLayer")
+            }
+            var settled = false
+            _ = PetWindowController.settle(panel, preferredPoint: panel.frame.origin) { settled = true }
+            waitUntil("PetWindowController.settle must invoke its completion handler", condition: { settled })
             panel.level = .normal
             NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didActivateApplicationNotification, object: nil)
             precondition(panel.level == .floating && panel.isVisible, "Application switches restore pet ordering synchronously")

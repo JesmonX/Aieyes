@@ -71,19 +71,221 @@ for record in dashboard["creditEstimates"]:
 for row in data["wakeups"]:
     row["task"].update(name="Morning workspace", times=["08:30", "13:30"], model="gpt-5.1-codex", effort="medium")
     row["deployment"].update(task=row["task"], target="Local device", timezone="UTC+08:00")
-data["sessions"] = dict(sessions=[dict(id="preview-"+provider, sourceId=provider+"-source", source=label, provider=provider, machine="GPU Lab" if provider == "antigravity" else "Local device", machineId="preview-host" if provider == "antigravity" else "local", phase=phase, updatedAt=STAMP) for provider,label,phase in [("codex", "Personal workspace", "working"), ("claude", "Claude workspace", "needsInput"), ("antigravity", "Gemini workspace", "tool")]], sources=[], warnings=[], unavailable=False)
+local_label = "本机" if LANGUAGE == "zh-CN" else "Local device"
+session_meta = {
+    "codex": ("/demo/projects/aieyes-web", 192000, dict(sessionTokens=148200, turnTokens=24600, turnOutputTokens=4120, outputTokensPerSecond=86.0, measuredOutputTokensPerSecond=86.0, session=dict(input=58400, output=16200, cacheRead=68200, cacheWrite=5400), turn=dict(input=11200, output=4120, cacheRead=8400, cacheWrite=880))),
+    "claude": ("/demo/projects/api-gateway", 754000, dict(sessionTokens=214500, turnTokens=31800, turnOutputTokens=5240, outputTokensPerSecond=72.0, measuredOutputTokensPerSecond=72.0, session=dict(input=82100, output=28900, cacheRead=94300, cacheWrite=9200), turn=dict(input=14600, output=5240, cacheRead=10800, cacheWrite=1160))),
+    "antigravity": ("/srv/train/vision-lab", 67000, dict(sessionTokens=96400, turnTokens=18200, turnOutputTokens=2980, outputTokensPerSecond=94.0, measuredOutputTokensPerSecond=94.0, session=dict(input=39200, output=11800, cacheRead=41600, cacheWrite=3800), turn=dict(input=8100, output=2980, cacheRead=6400, cacheWrite=720))),
+}
+data["sessions"] = dict(
+    sessions=[
+        dict(
+            id="preview-" + provider,
+            sourceId=provider + "-source",
+            source=label,
+            provider=provider,
+            machine="GPU Lab" if provider == "antigravity" else local_label,
+            machineId="preview-host" if provider == "antigravity" else "local",
+            phase=phase,
+            updatedAt=STAMP,
+            workspace=session_meta[provider][0],
+            turnStartedAt=STAMP * 1000 - session_meta[provider][1],
+            usage=session_meta[provider][2],
+            inputKind="approval" if phase == "needsInput" else None,
+        )
+        for provider, label, phase in [
+            ("codex", names["codex"], "working"),
+            ("claude", names["claude"], "needsInput"),
+            ("antigravity", names["antigravity"], "tool"),
+        ]
+    ],
+    sources=[],
+    warnings=[],
+    unavailable=False,
+    digimon=None,
+)
 data["network"] = dict(testedAt=STAMP, mode="system", averageMs=32, status="ok", sites=[dict(url="https://api.github.com", latencyMs=32)])
 data["prices"] = [dict(id=key, name=key, input=.000003, output=.000015, cacheRead=.0000003, cacheWrite=.000003, fetchedAt=STAMP) for key,_,_ in models]
 sprite = ROOT / ".local/website/pet-sheet.png"
 data["petLibrary"] = {"pets": [], "warnings": []}
+data["digimonStatus"] = {
+    "enabled": True,
+    "lineId": "agumon",
+    "lineName": "亚古兽进化系",
+    "lineNameEn": "Agumon Line",
+    "availableLines": [
+        {
+            "id": "agumon",
+            "name": "亚古兽进化系",
+            "nameEn": "Agumon Line",
+            "description": "黑球兽 → 滚球兽 → 亚古兽 → 暴龙兽 → 机械暴龙兽 → 战斗暴龙兽 → 战斗暴龙兽X",
+            "descriptionEn": "Botamon → Koromon → Agumon → Greymon → MetalGreymon → WarGreymon → WarGreymon X",
+        }
+    ],
+    "alwaysShowProgress": True,
+    "previewStage": None,
+    "startedAt": STAMP - 86400 * 14,
+    "lifetimeTokens": 580_000_000,
+    "naturalStageIndex": 1,
+    "evolvedStageIndex": 1,
+    "reachableStageIndex": 1,
+    "activeStageIndex": 1,
+    "canEvolve": False,
+    "pendingEvolutions": 0,
+    "overflowTokens": 0,
+    "stageId": "koromon",
+    "stageName": "滚球兽",
+    "stageNameEn": "Koromon",
+    "stageLevel": "幼年期Ⅱ",
+    "stageLevelEn": "Baby II",
+    "accentHex": "#F472B6",
+    "currentThreshold": 300_000_000,
+    "nextThreshold": 1_000_000_000,
+    "nextStageName": "亚古兽",
+    "nextStageNameEn": "Agumon",
+    "nextStageLevel": "成长期",
+    "nextStageLevelEn": "Rookie",
+    "tokensInStage": 280_000_000,
+    "tokensToNext": 420_000_000,
+    "progress": 0.40,
+    "isMaxStage": False,
+    "skills": {
+        "working": "泡泡",
+        "workingEn": "Bubble Blow",
+        "tool": "滚球撞击",
+        "toolEn": "Koromon Tackle",
+        "thinking": "",
+        "thinkingEn": "",
+    },
+    "stages": [
+        {
+            "index": 0, "stageId": "botamon", "name": "黑球兽", "nameEn": "Botamon",
+            "level": "幼年期Ⅰ", "levelEn": "Baby I", "threshold": 0, "accentHex": "#F5B82E",
+            "unlocked": True, "active": False,
+            "skills": {"working": "酸性泡泡", "workingEn": "Acid Bubbles", "tool": "酸性泡泡连吐", "toolEn": "Bubble Barrage", "thinking": "", "thinkingEn": ""},
+        },
+        {
+            "index": 1, "stageId": "koromon", "name": "滚球兽", "nameEn": "Koromon",
+            "level": "幼年期Ⅱ", "levelEn": "Baby II", "threshold": 300_000_000, "accentHex": "#F472B6",
+            "unlocked": True, "active": True,
+            "skills": {"working": "泡泡", "workingEn": "Bubble Blow", "tool": "滚球撞击", "toolEn": "Koromon Tackle", "thinking": "", "thinkingEn": ""},
+        },
+        {
+            "index": 2, "stageId": "agumon", "name": "亚古兽", "nameEn": "Agumon",
+            "level": "成长期", "levelEn": "Rookie", "threshold": 1_000_000_000, "accentHex": "#F59E0B",
+            "unlocked": False, "active": False,
+            "skills": {"working": "小型火焰", "workingEn": "Baby Flame", "tool": "利爪斩击", "toolEn": "Sharp Claw", "thinking": "", "thinkingEn": ""},
+        },
+        {
+            "index": 3, "stageId": "greymon", "name": "暴龙兽", "nameEn": "Greymon",
+            "level": "成熟期", "levelEn": "Champion", "threshold": 2_500_000_000, "accentHex": "#EA580C",
+            "unlocked": False, "active": False,
+            "skills": {"working": "超级火焰", "workingEn": "Mega Flame", "tool": "巨角冲撞", "toolEn": "Great Antler", "thinking": "", "thinkingEn": ""},
+        },
+        {
+            "index": 4, "stageId": "metalgreymon", "name": "机械暴龙兽", "nameEn": "MetalGreymon",
+            "level": "完全体", "levelEn": "Ultimate", "threshold": 5_500_000_000, "accentHex": "#8B5CF6",
+            "unlocked": False, "active": False,
+            "skills": {"working": "千兆破坏炮", "workingEn": "Giga Destroyer", "workingAlt": "千兆风暴", "workingAltEn": "Giga Storm", "workingAll": ["千兆破坏炮", "千兆风暴"], "workingAllEn": ["Giga Destroyer", "Giga Storm"], "tool": "三叉戟臂", "toolEn": "Trident Arm", "thinking": "", "thinkingEn": ""},
+        },
+        {
+            "index": 5, "stageId": "wargreymon", "name": "战斗暴龙兽", "nameEn": "WarGreymon",
+            "level": "究极体", "levelEn": "Mega", "threshold": 10_000_000_000, "accentHex": "#EAB308",
+            "unlocked": False, "active": False,
+            "skills": {"working": "盖亚能量炮", "workingEn": "Gaia Force", "workingAlt": "恐龙克星", "workingAltEn": "Dramon Killer", "workingAll": ["盖亚能量炮", "恐龙克星"], "workingAllEn": ["Gaia Force", "Dramon Killer"], "tool": "战斗龙卷风", "toolEn": "Brave Tornado", "thinking": "", "thinkingEn": ""},
+        },
+        {
+            "index": 6, "stageId": "wargreymon-x", "name": "战斗暴龙兽X", "nameEn": "WarGreymon X",
+            "level": "究极体·X", "levelEn": "Mega X", "threshold": 15_000_000_000, "accentHex": "#0EA5E9",
+            "unlocked": False, "active": False,
+            "skills": {"working": "盖亚能量炮 ZERO", "workingEn": "Gaia Force ZERO", "workingAlt": "波塞冬能量炮", "workingAltEn": "Poseidon Force", "workingAll": ["盖亚能量炮 ZERO", "波塞冬能量炮", "后爆发"], "workingAllEn": ["Gaia Force ZERO", "Poseidon Force", "Afterburst"], "tool": "战斗龙卷风", "toolEn": "Brave Tornado", "thinking": "", "thinkingEn": ""},
+        },
+    ],
+}
 if sprite.exists():
-    dimensions = json.loads((sprite.parent / "pet-info.json").read_text())
-    pet = dict(id="yuexinmiao1", displayName="Yuexinmiao", contentHash="preview-original-kiffin", spritePath=str(sprite), spriteVersionNumber=1, rows=9, cellWidth=dimensions["width"]//8, cellHeight=dimensions["height"]//9, libraryId="preview-yuexinmiao", creator="kiffin", source="codex-pet.org", importedAt="2026-10-21T12:00:00Z")
-    data["petLibrary"] = dict(pets=[pet], selectedLibraryId=pet["libraryId"], warnings=[])
-    data["petAsset"] = dict(pet=pet, imageDataUrl="data:image/png;base64,"+base64.b64encode(sprite.read_bytes()).decode())
+    info = json.loads((sprite.parent / "pet-info.json").read_text())
+    lib_sprite = sprite.parent / "pet-library-sheet.png"
+    lib_pet = dict(
+        id="digimon-agumon-koromon",
+        displayName="滚球兽" if LANGUAGE == "zh-CN" else "Koromon",
+        contentHash="preview-digimon-koromon-lib",
+        spritePath=str(lib_sprite if lib_sprite.exists() else sprite),
+        spriteVersionNumber=1,
+        rows=4 if lib_sprite.exists() else info.get("rows", 9),
+        columns=6 if lib_sprite.exists() else info.get("columns", 8),
+        cellWidth=192 if lib_sprite.exists() else info.get("cellWidth", info["width"] // 8),
+        cellHeight=208 if lib_sprite.exists() else info.get("cellHeight", info["height"] // 9),
+        libraryId="preview-digimon-koromon",
+        creator="Aieyes",
+        source="数码兽 · 亚古兽进化系" if LANGUAGE == "zh-CN" else "Digimon Agumon Line",
+        importedAt="2026-12-06T12:00:00Z",
+    )
+    pet = dict(
+        id="digimon-agumon-koromon",
+        displayName="滚球兽" if LANGUAGE == "zh-CN" else "Koromon",
+        contentHash="preview-digimon-koromon",
+        spritePath=str(sprite),
+        spriteVersionNumber=1,
+        rows=info.get("rows", 9),
+        columns=info.get("columns", 8),
+        cellWidth=info.get("cellWidth", info["width"] // 8),
+        cellHeight=info.get("cellHeight", info["height"] // 9),
+        anchorWidth=info.get("anchorWidth", 192),
+        anchorHeight=info.get("anchorHeight", 208),
+        anchorX=info.get("anchorX", 0),
+        anchorY=info.get("anchorY", 48),
+        rowFrames=info.get("rowFrames", [6] * 9),
+        rowDurationsMs=info.get("rowDurationsMs", []),
+        libraryId="preview-digimon-koromon",
+        creator="Aieyes",
+        source="数码兽 · 亚古兽进化系" if LANGUAGE == "zh-CN" else "Digimon Agumon Line",
+        importedAt="2026-12-06T12:00:00Z",
+    )
+    data["petLibrary"] = dict(pets=[lib_pet], selectedLibraryId=lib_pet["libraryId"], warnings=[])
+    data["petAsset"] = dict(pet=pet, imageDataUrl="data:image/png;base64," + base64.b64encode(sprite.read_bytes()).decode())
+data["hostHistory"] = {"hosts": [{"id": h["id"], "points": [{"timestamp": STAMP - (11 - i) * 60, "cpu": max(5, min(95, (h["sample"]["cpu"][0]["utilization"] if h.get("sample", {}).get("cpu") else 30) + ((i * 7) % 11 - 5))), "memory": 40 + (i % 5), "gpu": max(5, min(98, (h["sample"]["gpu"][0]["utilization"] if h.get("sample", {}).get("gpu") else 0) + ((i * 5) % 9 - 4))) if h.get("sample", {}).get("gpu") else None} for i in range(12)]} for h in data["hosts"]]}
 if "--fixture" in sys.argv:
     print(json.dumps(data)); sys.exit(0)
-rpc = {"hello": {"version": "preview"}, "settings.get": settings, "dashboard": dashboard, "dashboard.summary": dashboard, "dashboard.status": dashboard, "prices.list": data["prices"], "hosts.sample": data["hosts"], "wakeups.list": data["wakeups"], "quotas.refresh": dashboard["quotas"], "sessions.list": data["sessions"], "sources.scan": [], "accounts.status.get": data["accountStatuses"], "accounts.cleanup.list": [], "accounts.targets": [], "network.status": data["network"], "network.test": data["network"], "pets.list": data["petLibrary"], "pets.current": data.get("petAsset", {}), "settings.patch": settings, "accounts.deployments.sync": {"failedTasks": []}, "codexApi.status": {"configRevision": "preview", "installed": True, "ready": True}}
+rpc = {
+    "hello": {"version": "preview", "runtimeInvalidations": True, "hostMonitoring": True},
+    "settings.get": settings,
+    "dashboard": dashboard,
+    "dashboard.summary": dashboard,
+    "dashboard.status": dashboard,
+    "prices.list": data["prices"],
+    "hosts.sample": data["hosts"],
+    "hosts.monitor.configure": {"rows": data["hosts"], "inFlight": [], "pending": [], "sampleSession": "preview", "version": 1, "paused": False},
+    "hosts.monitor.refresh": {"rows": data["hosts"], "inFlight": [], "pending": [], "sampleSession": "preview", "version": 1, "paused": False},
+    "hosts.history": data["hostHistory"],
+    "wakeups.list": data["wakeups"],
+    "quotas.refresh": dashboard["quotas"],
+    "quotas.schedule": {"nextDueAt": STAMP + 300},
+    "sessions.list": data["sessions"],
+    "sessions.interaction.status": {"enabled": True, "terminalAdapter": True},
+    "sources.scan": [],
+    "accounts.status.get": data["accountStatuses"],
+    "accounts.status.refreshBatch": data["accountStatuses"],
+    "accounts.status.refresh": data["accountStatuses"][0] if data["accountStatuses"] else {},
+    "accounts.cleanup.list": [],
+    "accounts.targets": [],
+    "network.status": data["network"],
+    "network.test": data["network"],
+    "pets.list": data["petLibrary"],
+    "pets.current": data.get("petAsset", {}),
+    "pets.digimon.status": data["digimonStatus"],
+    "pets.digimon.asset": data.get("petAsset", {}),
+    "channels.status": {"enabled": False, "appId": "", "hasSecret": False, "revision": 0, "paired": False, "allowTerminal": False, "connection": {"state": "disabled"}, "pending": 0, "undelivered": 0},
+    "channels.sessions": {"sessions": []},
+    "channels.commands": {"commands": []},
+    "operations.status": {"busy": False, "operations": []},
+    "quotaResetNotifications.take": [],
+    "hostAlerts.take": [],
+    "settings.patch": settings,
+    "accounts.deployments.sync": {"failedTasks": []},
+    "codexApi.status": {"configRevision": "preview", "installed": True, "ready": True},
+    "codexAuth.inspect": {"profiles": [], "processes": [], "storageMode": "file", "warnings": []},
+    "agyAuth.inspect": {"authenticated": False, "workspaces": [], "warnings": []},
+}
 rpc["wakeups.status"] = dict(installed=True, enabled=True, timezone="UTC+08:00", nextRunAt=1792629000, history=[dict(startedAt=1792542600, endedAt=1792542602, status="success", model="gpt-5.1-codex", effort="medium", message="Completed")])
 for line in sys.stdin:
     request = json.loads(line)

@@ -1,8 +1,8 @@
 {
   "本机": "Local",
   "额度恢复后自动继续会话（Beta）": "Resume sessions after quota recovery (Beta)",
-  "Codex 失败后自动继续（开发版）": "Resume Codex after failure (Development)",
-  "本机仍开着的 Codex 会话每次失败或中断后都会收到「继续」，包括续跑再次失败和手动中断。": "Open local Codex sessions receive a continuation after every failure or interruption, including failed continuations and manual stops.",
+  "Codex / Antigravity 失败后自动继续（开发版）": "Resume Codex & Antigravity after failure (Development)",
+  "本机仍开着的 Codex 与 Antigravity 会话每次失败或中断后都会收到「继续」，包括续跑再次失败和手动中断。": "Open local Codex and Antigravity sessions receive a continuation after every failure or interruption, including failed continuations and manual stops.",
   "支持本机 Codex、Claude Code、Antigravity、Kimi Code 和 ZCode 的 CLI 会话。原订阅额度恢复后，仍开着的中断会话会收到一次「继续」。": "Supports local CLI sessions for Codex, Claude Code, Antigravity, Kimi Code, and ZCode. An open interrupted session receives one continuation message when the original subscription quota recovers.",
   "继续": "Continue",
   "原生 API 连接": "Native API connections",

@@ -16,8 +16,12 @@ use serde_json::{Value, json};
 const MESSAGE: &str = "继续";
 const READY_SECONDS: i64 = 45;
 
-fn enabled(settings: &Settings) -> bool {
+fn quota_enabled(settings: &Settings) -> bool {
     settings.quota_auto_resume && settings.local_device_enabled
+}
+
+fn failure_enabled(settings: &Settings) -> bool {
+    super::failure_resume_enabled(settings)
 }
 
 fn source<'a>(settings: &'a Settings, target: &LiveSession) -> Option<&'a Source> {
@@ -39,12 +43,33 @@ pub(super) fn exact_session(snapshot: &Snapshot, provider: &str, id: &str) -> Op
         .filter(|s| s.provider == provider && s.native_session == id && s.parent_id.is_empty());
     let mut state = matches.next()?;
     let mut target = state.clone();
+    let mut background = state.background;
     for row in matches {
+        if provider == "antigravity" && row.evidence == "hook" && row.background {
+            background = true;
+        }
         let zcode_turn =
             provider == "zcode" && !row.turn_id.is_empty() && row.turn_id == state.turn_id;
         let settled = |row: &LiveSession| row.evidence == "database" && row.phase.terminal();
+        // AGY does not emit a Stop hook on manual cancellation, and on a fatal error while
+        // a background task is running it emits Stop(failed=true, fullyIdle=false). When the
+        // database records an explicit ERROR/USER_CANCELED termination at the final step,
+        // the main prompt is idle unless a newer turn started or it is waiting for input.
+        let agy_settled = |db: &LiveSession, other: &LiveSession| {
+            provider == "antigravity"
+                && db.evidence == "database"
+                && matches!(db.phase, Phase::Interrupted | Phase::Failed)
+                && other.evidence == "hook"
+                && other.phase != Phase::NeedsInput
+                && (db.phase == Phase::Interrupted
+                    || other.turn_started_at <= db.event_at.saturating_add(2_000))
+        };
         let newer = if zcode_turn && settled(row) != settled(state) {
             settled(row)
+        } else if agy_settled(row, state) {
+            true
+        } else if agy_settled(state, row) {
+            false
         } else {
             row.event_at > state.event_at
         };
@@ -70,14 +95,31 @@ pub(super) fn exact_session(snapshot: &Snapshot, provider: &str, id: &str) -> Op
     }
     target.phase = state.phase;
     target.input_kind.clone_from(&state.input_kind);
-    target.background = state.background;
+    target.background = if provider == "antigravity"
+        && state.evidence == "database"
+        && matches!(state.phase, Phase::Interrupted | Phase::Failed)
+    {
+        false
+    } else if provider == "antigravity" {
+        background
+    } else {
+        state.background
+    };
     let process = target.control_process.filter(|_| target.exact_process)?;
-    let unique = !snapshot.sessions.iter().any(|s| {
-        s.provider == provider
-            && s.parent_id.is_empty()
-            && s.native_session != id
-            && s.control_process == Some(process)
-    });
+    let subagents: std::collections::HashSet<&str> = snapshot
+        .sessions
+        .iter()
+        .filter(|s| s.provider == provider && !s.parent_id.is_empty())
+        .map(|s| s.native_session.as_str())
+        .collect();
+    let unique = !subagents.contains(id)
+        && !snapshot.sessions.iter().any(|s| {
+            s.provider == provider
+                && s.parent_id.is_empty()
+                && !subagents.contains(s.native_session.as_str())
+                && s.native_session != id
+                && s.control_process == Some(process)
+        });
     let idle_notice = provider == "claude" && target.input_kind == "notification";
     (unique
         && target.machine_id == "local"
@@ -264,7 +306,21 @@ fn message_target(mut session: LiveSession) -> Session {
     }
 }
 
-fn check_target(store: &Store, target: &Session, failure: &Failure) -> Result<bool> {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Mode {
+    #[default]
+    Quota,
+    Failure,
+}
+
+fn check_target(
+    store: &Store,
+    target: &Session,
+    failure: &Failure,
+    mode: Mode,
+    is_foreground: &impl Fn(&LiveSession) -> bool,
+) -> Result<bool> {
     let settings = store.settings()?;
     let Some(source) = source(&settings, &target.session) else {
         return Ok(false);
@@ -272,28 +328,140 @@ fn check_target(store: &Store, target: &Session, failure: &Failure) -> Result<bo
     let mut session = target.session.clone();
     session.path.clone_from(&target.path);
     session.log_paths.clone_from(&target.log_paths);
-    if !enabled(&settings)
-        || !foreground(&session)
-        || native::failure(source, &session).as_ref() != Some(failure)
-    {
-        return Ok(false);
+    match mode {
+        Mode::Failure => Ok(failure_enabled(&settings)
+            && source.provider == "antigravity"
+            && is_foreground(&session)
+            && native::dev_failure(source, &session).as_ref() == Some(failure)
+            && is_foreground(&session)),
+        Mode::Quota => {
+            if !quota_enabled(&settings)
+                || !is_foreground(&session)
+                || native::failure(source, &session).as_ref() != Some(failure)
+            {
+                return Ok(false);
+            }
+            let Some((row, account)) = login(&settings, source, failure) else {
+                return Ok(false);
+            };
+            Ok(recovered(store, row, account, source, failure)?
+                && crate::account_scan::same_native_login(store, &settings, source, row)
+                && native::failure(source, &session).as_ref() == Some(failure)
+                && is_foreground(&session))
+        }
     }
-    let Some((row, account)) = login(&settings, source, failure) else {
-        return Ok(false);
-    };
-    Ok(recovered(store, row, account, source, failure)?
-        && crate::account_scan::same_native_login(store, &settings, source, row)
-        && native::failure(source, &session).as_ref() == Some(failure)
-        && foreground(&session))
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Ready {
     target: Session,
     turn: String,
+    #[serde(default)]
+    mode: Mode,
+}
+
+fn valid_session_failure(source: &Source, session: &LiveSession, failure: &Failure) -> bool {
+    !session
+        .process_start
+        .is_none_or(|start| start as i64 > failure.at)
+        && (source.provider == "kimi"
+            || source.provider == "zcode"
+            || valid_id(&session.native_session))
+}
+
+fn job_key(source: &Source, session: &LiveSession, failure: &Failure) -> String {
+    format!(
+        "quota-{}",
+        hash(
+            &json!([
+                source.provider,
+                session.native_session,
+                failure.id,
+                failure.at
+            ])
+            .to_string()
+        )
+    )
+}
+
+fn job_done(store: &Store, key: &str) -> Result<bool> {
+    Ok(store.db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM quota_resume_jobs WHERE id=?1 AND (attempted=1 OR retry_at>?2))",
+        params![key, now()],
+        |r| r.get(0),
+    )?)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch(
+    store: &Store,
+    session: LiveSession,
+    failure: Failure,
+    mode: Mode,
+    key: &str,
+    account: &str,
+    is_foreground: &impl Fn(&LiveSession) -> bool,
+    deliver_tmux: &impl Fn(&Session, &str, &mut dyn FnMut() -> bool) -> Option<control::Outcome>,
+) -> Result<()> {
+    let target = message_target(session);
+    let _operation = crate::operations::enter(match mode {
+        Mode::Quota => "quota auto resume",
+        Mode::Failure => "session auto resume",
+    })?;
+    let mut claim = || {
+        // Revalidate the current turn and login/settings after preparing the buffer.
+        check_target(store, &target, &failure, mode, is_foreground).unwrap_or(false)
+            && claim_tmux(store, key).unwrap_or(false)
+    };
+    let outcome = deliver_tmux(&target, MESSAGE, &mut claim);
+    if cfg!(target_os = "macos") && outcome.is_none() {
+        let ready = Ready {
+            target,
+            turn: failure.id,
+            mode,
+        };
+        let sql = match mode {
+            Mode::Quota => {
+                "INSERT INTO quota_resume_jobs(id,account,ready_at,payload) VALUES(?1,?2,?3,?4)
+                 ON CONFLICT(id) DO UPDATE SET ready_at=excluded.ready_at,payload=excluded.payload
+                 WHERE quota_resume_jobs.attempted=0 AND quota_resume_jobs.account=excluded.account"
+            }
+            Mode::Failure => {
+                "INSERT INTO quota_resume_jobs(id,account,ready_at,payload) VALUES(?1,?2,?3,?4)
+                 ON CONFLICT(id) DO UPDATE SET account=excluded.account,ready_at=excluded.ready_at,payload=excluded.payload
+                 WHERE quota_resume_jobs.attempted=0"
+            }
+        };
+        store.db.execute(
+            sql,
+            params![key, account, now(), serde_json::to_string(&ready)?],
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn reconcile(store: &Store, settings: &Settings, snapshot: &Snapshot) -> Result<()> {
+    reconcile_with(
+        store,
+        settings,
+        snapshot,
+        &foreground,
+        &|target, text, claim| control::tmux_with_claim(target, text, claim),
+    )
+}
+
+fn reconcile_with(
+    store: &Store,
+    settings: &Settings,
+    snapshot: &Snapshot,
+    is_foreground: &impl Fn(&LiveSession) -> bool,
+    deliver_tmux: &impl Fn(&Session, &str, &mut dyn FnMut() -> bool) -> Option<control::Outcome>,
+) -> Result<()> {
+    let quota_on = quota_enabled(settings);
+    let failure_on = failure_enabled(settings);
+    if !quota_on && !failure_on {
+        return Ok(());
+    }
     store.db.execute(
         "DELETE FROM quota_resume_jobs WHERE attempted=0 AND ready_at<?1 AND retry_at<=?2",
         params![now() - READY_SECONDS, now()],
@@ -301,10 +469,16 @@ pub(super) fn reconcile(store: &Store, settings: &Settings, snapshot: &Snapshot)
     // At most one pass over each session regardless of duplicate observer rows.
     let mut seen = std::collections::HashSet::new();
     for row in &snapshot.sessions {
-        if !matches!(
-            row.provider.as_str(),
-            "claude" | "antigravity" | "kimi" | "zcode"
-        ) || !seen.insert((&row.provider, &row.native_session))
+        let eligible = if quota_on {
+            matches!(
+                row.provider.as_str(),
+                "claude" | "antigravity" | "kimi" | "zcode"
+            )
+        } else {
+            row.provider == "antigravity"
+        };
+        if !eligible
+            || !seen.insert((&row.provider, &row.native_session))
             || !snapshot
                 .sources
                 .iter()
@@ -318,59 +492,55 @@ pub(super) fn reconcile(store: &Store, settings: &Settings, snapshot: &Snapshot)
         let Some(source) = source(settings, &session) else {
             continue;
         };
+        if failure_on
+            && source.provider == "antigravity"
+            && let Some(failure) = native::dev_failure(source, &session)
+            && valid_session_failure(source, &session, &failure)
+        {
+            let key = job_key(source, &session, &failure);
+            if !job_done(store, &key)? && is_foreground(&session) {
+                dispatch(
+                    store,
+                    session,
+                    failure,
+                    Mode::Failure,
+                    &key,
+                    "",
+                    is_foreground,
+                    deliver_tmux,
+                )?;
+            }
+            continue;
+        }
+        if !quota_on {
+            continue;
+        }
         let Some(failure) = native::failure(source, &session) else {
             continue;
         };
-        if session
-            .process_start
-            .is_none_or(|start| start as i64 > failure.at)
-            || (source.provider != "kimi"
-                && !valid_id(&session.native_session)
-                && source.provider != "zcode")
-        {
+        if !valid_session_failure(source, &session, &failure) {
             continue;
         }
-        let key = format!(
-            "quota-{}",
-            hash(
-                &json!([
-                    source.provider,
-                    session.native_session,
-                    failure.id,
-                    failure.at
-                ])
-                .to_string()
-            )
-        );
-        let done: bool = store.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM quota_resume_jobs WHERE id=?1 AND (attempted=1 OR retry_at>?2))",
-            params![key, now()], |r| r.get(0))?;
+        let key = job_key(source, &session, &failure);
         let Some((login, account)) = self::login(settings, source, &failure) else {
             continue;
         };
-        if done || !recovered(store, login, account, source, &failure)? || !foreground(&session) {
+        if job_done(store, &key)?
+            || !recovered(store, login, account, source, &failure)?
+            || !is_foreground(&session)
+        {
             continue;
         }
-        let target = message_target(session);
-        let account = crate::accounts::key(account);
-        let _operation = crate::operations::enter("quota auto resume")?;
-        let outcome = control::tmux_with_claim(&target, MESSAGE, || {
-            // Revalidate the current turn and login after preparing the buffer.
-            check_target(store, &target, &failure).unwrap_or(false)
-                && claim_tmux(store, &key).unwrap_or(false)
-        });
-        if cfg!(target_os = "macos") && outcome.is_none() {
-            let ready = Ready {
-                target,
-                turn: failure.id,
-            };
-            store.db.execute(
-                "INSERT INTO quota_resume_jobs(id,account,ready_at,payload) VALUES(?1,?2,?3,?4)
-                 ON CONFLICT(id) DO UPDATE SET ready_at=excluded.ready_at,payload=excluded.payload
-                 WHERE quota_resume_jobs.attempted=0 AND quota_resume_jobs.account=excluded.account",
-                params![key, account, now(), serde_json::to_string(&ready)?],
-            )?;
-        }
+        dispatch(
+            store,
+            session,
+            failure,
+            Mode::Quota,
+            &key,
+            &crate::accounts::key(account),
+            is_foreground,
+            deliver_tmux,
+        )?;
     }
     Ok(())
 }
@@ -384,9 +554,17 @@ fn claim_tmux(store: &Store, id: &str) -> Result<bool> {
 }
 
 pub(crate) fn take_automation(store: &Store) -> Result<Option<Value>> {
+    take_automation_with(store, &foreground)
+}
+
+fn take_automation_with(
+    store: &Store,
+    is_foreground: &impl Fn(&LiveSession) -> bool,
+) -> Result<Option<Value>> {
+    let settings = store.settings()?;
     if !cfg!(target_os = "macos")
         || crate::operations::is_preparing()
-        || !enabled(&store.settings()?)
+        || (!quota_enabled(&settings) && !failure_enabled(&settings))
     {
         return Ok(None);
     }
@@ -403,19 +581,38 @@ pub(crate) fn take_automation(store: &Store) -> Result<Option<Value>> {
         return Ok(None);
     };
     let ready: Ready = serde_json::from_str(&payload)?;
-    let settings = store.settings()?;
     let valid = || -> Option<bool> {
         let source = source(&settings, &ready.target.session)?;
         let mut session = ready.target.session.clone();
         session.path.clone_from(&ready.target.path);
         session.log_paths.clone_from(&ready.target.log_paths);
-        let failure = native::failure(source, &session)?;
-        let (_, login) = login(&settings, source, &failure)?;
-        Some(
-            failure.id == ready.turn
-                && crate::accounts::key(login) == account
-                && check_target(store, &ready.target, &failure).ok()?,
-        )
+        match ready.mode {
+            Mode::Failure => {
+                let failure = native::dev_failure(source, &session)?;
+                Some(
+                    account.is_empty()
+                        && failure.id == ready.turn
+                        && check_target(
+                            store,
+                            &ready.target,
+                            &failure,
+                            Mode::Failure,
+                            is_foreground,
+                        )
+                        .ok()?,
+                )
+            }
+            Mode::Quota => {
+                let failure = native::failure(source, &session)?;
+                let (_, login) = login(&settings, source, &failure)?;
+                Some(
+                    failure.id == ready.turn
+                        && crate::accounts::key(login) == account
+                        && check_target(store, &ready.target, &failure, Mode::Quota, is_foreground)
+                            .ok()?,
+                )
+            }
+        }
     };
     if valid() != Some(true) {
         store.db.execute(
@@ -425,7 +622,10 @@ pub(crate) fn take_automation(store: &Store) -> Result<Option<Value>> {
         return Ok(None);
     }
     let lease = crate::channels::random_id()?;
-    let _operation = crate::operations::enter("quota auto resume")?;
+    let _operation = crate::operations::enter(match ready.mode {
+        Mode::Quota => "quota auto resume",
+        Mode::Failure => "session auto resume",
+    })?;
     let count = store.db.execute(
         "UPDATE quota_resume_jobs SET attempted=1,lease=?1 WHERE id=?2 AND attempted=0 AND payload=?3",
         params![lease, id, payload],
@@ -596,5 +796,421 @@ mod tests {
         session.exact_process = false;
         snapshot.sessions.push(session);
         assert!(exact_session(&snapshot, "codex", "original").is_none());
+    }
+
+    #[test]
+    fn antigravity_settled_db_overrides_stale_working_hook_unless_background_or_retry() {
+        let process = crate::sessions::ControlProcess {
+            pid: 42,
+            start: 100,
+        };
+        let id = "00000000-0000-7000-8000-000000000010";
+        let make_db = |phase: Phase| LiveSession {
+            native_session: id.into(),
+            provider: "antigravity".into(),
+            machine_id: "local".into(),
+            evidence: "database".into(),
+            path: "/tmp/a.db".into(),
+            phase,
+            event_at: 1_000_000,
+            ..LiveSession::default()
+        };
+        let make_hook = |background: bool, turn_started_at: u64, phase: Phase| LiveSession {
+            native_session: id.into(),
+            provider: "antigravity".into(),
+            machine_id: "local".into(),
+            evidence: "hook".into(),
+            path: "/tmp/hook.jsonl".into(),
+            phase,
+            background,
+            event_at: 1_000_400,
+            turn_started_at,
+            pid: Some(42),
+            process_start: Some(100),
+            control_process: Some(process),
+            exact_process: true,
+            ..LiveSession::default()
+        };
+
+        // Both row orderings resolve manual cancel over a stale PreInvocation working hook.
+        for sessions in [
+            vec![
+                make_hook(false, 1_000_200, Phase::Working),
+                make_db(Phase::Interrupted),
+            ],
+            vec![
+                make_db(Phase::Interrupted),
+                make_hook(false, 1_000_200, Phase::Working),
+            ],
+        ] {
+            let found = exact_session(
+                &Snapshot {
+                    sessions,
+                    ..Snapshot::default()
+                },
+                "antigravity",
+                id,
+            )
+            .expect("canceled DB should settle stale working hook");
+            assert_eq!(found.phase, Phase::Interrupted);
+            assert_eq!(found.path, "/tmp/a.db");
+            assert_eq!(found.control_process, Some(process));
+        }
+
+        // Normal turn waiting on a background task (DB is Unknown, not Failed/Interrupted) stays blocked.
+        for sessions in [
+            vec![
+                make_hook(true, 1_000_200, Phase::Working),
+                make_db(Phase::Unknown),
+            ],
+            vec![
+                make_db(Phase::Unknown),
+                make_hook(true, 1_000_200, Phase::Working),
+            ],
+        ] {
+            assert!(
+                exact_session(
+                    &Snapshot {
+                        sessions,
+                        ..Snapshot::default()
+                    },
+                    "antigravity",
+                    id
+                )
+                .is_none()
+            );
+        }
+
+        // Fatal error (e.g. Error 524) while a background task is running emits Stop(failed=true, fullyIdle=false),
+        // leaving hook.background=true; the settled DB failure still allows resuming the dead main prompt.
+        for sessions in [
+            vec![
+                make_hook(true, 1_000_200, Phase::Working),
+                make_db(Phase::Failed),
+            ],
+            vec![
+                make_db(Phase::Failed),
+                make_hook(true, 1_000_200, Phase::Working),
+            ],
+        ] {
+            let found = exact_session(
+                &Snapshot {
+                    sessions,
+                    ..Snapshot::default()
+                },
+                "antigravity",
+                id,
+            )
+            .expect("fatal DB error should override Stop(failed=true, fullyIdle=false)");
+            assert_eq!(found.phase, Phase::Failed);
+            assert!(!found.background);
+        }
+
+        // A subagent sharing the same agy control process never breaks uniqueness for its parent,
+        // and the subagent itself cannot be targeted even if its hook row lacks parent_id.
+        let sub_id = "00000000-0000-7000-8000-000000000019";
+        let sub_db = LiveSession {
+            native_session: sub_id.into(),
+            provider: "antigravity".into(),
+            machine_id: "local".into(),
+            evidence: "database".into(),
+            path: "/tmp/sub.db".into(),
+            parent_id: "parent-hash".into(),
+            phase: Phase::Failed,
+            event_at: 990_000,
+            ..LiveSession::default()
+        };
+        let sub_hook = LiveSession {
+            native_session: sub_id.into(),
+            provider: "antigravity".into(),
+            machine_id: "local".into(),
+            evidence: "hook".into(),
+            path: "/tmp/sub-hook.jsonl".into(),
+            phase: Phase::Failed,
+            event_at: 990_100,
+            pid: Some(42),
+            process_start: Some(100),
+            control_process: Some(process),
+            exact_process: true,
+            ..LiveSession::default()
+        };
+        let with_subagent = Snapshot {
+            sessions: vec![
+                make_hook(false, 1_000_200, Phase::Failed),
+                make_db(Phase::Failed),
+                sub_db,
+                sub_hook,
+            ],
+            ..Snapshot::default()
+        };
+        assert!(exact_session(&with_subagent, "antigravity", id).is_some());
+        assert!(exact_session(&with_subagent, "antigravity", sub_id).is_none());
+
+        // A later retry turn started after a failed DB step keeps the session active.
+        let mut retry_hook = make_hook(false, 1_010_000, Phase::Working);
+        retry_hook.event_at = 1_010_000;
+        for sessions in [
+            vec![retry_hook.clone(), make_db(Phase::Failed)],
+            vec![make_db(Phase::Failed), retry_hook],
+        ] {
+            assert!(
+                exact_session(
+                    &Snapshot {
+                        sessions,
+                        ..Snapshot::default()
+                    },
+                    "antigravity",
+                    id
+                )
+                .is_none()
+            );
+        }
+    }
+
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    #[test]
+    fn dev_antigravity_failure_and_cancel_auto_resume_tmux_and_automation() {
+        use std::cell::RefCell;
+
+        fn varint(mut v: u64, out: &mut Vec<u8>) {
+            while v >= 128 {
+                out.push(v as u8 | 128);
+                v >>= 7;
+            }
+            out.push(v as u8);
+        }
+        fn bytes_field(tag: u64, bytes: &[u8]) -> Vec<u8> {
+            let mut out = Vec::new();
+            varint(tag << 3 | 2, &mut out);
+            varint(bytes.len() as u64, &mut out);
+            out.extend(bytes);
+            out
+        }
+        fn num_field(tag: u64, value: u64) -> Vec<u8> {
+            let mut out = Vec::new();
+            varint(tag << 3, &mut out);
+            varint(value, &mut out);
+            out
+        }
+        let meta = |ts: u64| bytes_field(1, &num_field(1, ts));
+        let exec = |reason: u64, end_idx: u64| {
+            let mut out = num_field(1, reason);
+            if end_idx > 0 {
+                out.extend(num_field(3, end_idx));
+            }
+            out
+        };
+        let fatal_payload = bytes_field(
+            24,
+            &[
+                bytes_field(3, &bytes_field(1, b"Error 524")),
+                num_field(5, 1),
+            ]
+            .concat(),
+        );
+
+        let temp = tempfile::tempdir().unwrap();
+        let agy_home = temp.path().join("antigravity-cli");
+        let conv_dir = agy_home.join("conversations");
+        std::fs::create_dir_all(&conv_dir).unwrap();
+        let db_path = conv_dir.join("session.db");
+        let session_id = "00000000-0000-7000-8000-000000000011";
+        let base_ts = (now() - 30) as u64;
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE trajectory_meta(cascade_id TEXT);
+             CREATE TABLE steps(idx INTEGER, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB);
+             CREATE TABLE executor_metadata(idx INTEGER, data BLOB);",
+        )
+        .unwrap();
+        db.execute("INSERT INTO trajectory_meta VALUES(?1)", [session_id])
+            .unwrap();
+        db.execute(
+            "INSERT INTO steps VALUES(0,14,3,?1,?2),(1,17,3,?3,?4)",
+            rusqlite::params![
+                meta(base_ts),
+                Vec::<u8>::new(),
+                meta(base_ts + 2),
+                fatal_payload
+            ],
+        )
+        .unwrap();
+        db.execute("INSERT INTO executor_metadata VALUES(0,?1)", [exec(1, 0)])
+            .unwrap();
+
+        let data_dir = temp.path().join("data");
+        let store = Store::open(&data_dir).unwrap();
+        let source = Source {
+            id: "agy-local".into(),
+            provider: "antigravity".into(),
+            path: agy_home.to_string_lossy().into(),
+            ..Source::default()
+        };
+        let mut settings = Settings {
+            sources: vec![source],
+            ..Settings::default()
+        };
+        let process = crate::sessions::ControlProcess {
+            pid: 99,
+            start: base_ts - 10,
+        };
+        let make_snapshot =
+            |db_phase: Phase, hook_phase: Phase, ts_sec: u64, start: u64| Snapshot {
+                sources: vec![crate::sessions::SourceHealth {
+                    source_id: "agy-local".into(),
+                    provider: "antigravity".into(),
+                    machine_id: "local".into(),
+                    state: "healthy".into(),
+                    ..Default::default()
+                }],
+                sessions: vec![
+                    LiveSession {
+                        source_id: "agy-local".into(),
+                        provider: "antigravity".into(),
+                        machine_id: "local".into(),
+                        native_session: session_id.into(),
+                        evidence: "hook".into(),
+                        path: temp.path().join("hook.jsonl").to_string_lossy().into(),
+                        phase: hook_phase,
+                        event_at: ts_sec * 1000 + 300,
+                        turn_started_at: ts_sec * 1000 + 200,
+                        pid: Some(99),
+                        process_start: Some(start),
+                        control_process: Some(crate::sessions::ControlProcess { pid: 99, start }),
+                        exact_process: true,
+                        ..LiveSession::default()
+                    },
+                    LiveSession {
+                        source_id: "agy-local".into(),
+                        provider: "antigravity".into(),
+                        machine_id: "local".into(),
+                        native_session: session_id.into(),
+                        evidence: "database".into(),
+                        path: db_path.to_string_lossy().into(),
+                        phase: db_phase,
+                        event_at: ts_sec * 1000,
+                        ..LiveSession::default()
+                    },
+                ],
+                ..Snapshot::default()
+            };
+
+        let sent = RefCell::new(Vec::<String>::new());
+        let tmux_send = |_target: &Session, text: &str, claim: &mut dyn FnMut() -> bool| {
+            if claim() {
+                sent.borrow_mut().push(text.to_owned());
+                Some(control::Outcome::submitted("ok", json!({})))
+            } else {
+                Some(control::Outcome::blocked("not claimed"))
+            }
+        };
+        let always_fg = |_: &LiveSession| true;
+
+        // Disabled by default.
+        let snap = make_snapshot(Phase::Failed, Phase::Failed, base_ts + 2, process.start);
+        reconcile_with(&store, &settings, &snap, &always_fg, &tmux_send).unwrap();
+        assert_eq!(sent.borrow().len(), 0);
+
+        // Worker with outdated settings must recheck persisted store settings before claiming.
+        settings.codex_failure_auto_resume = true;
+        let mut disabled = settings.clone();
+        disabled.codex_failure_auto_resume = false;
+        store.save_settings(&disabled).unwrap();
+        reconcile_with(&store, &settings, &snap, &always_fg, &tmux_send).unwrap();
+        assert_eq!(sent.borrow().len(), 0);
+
+        // Stale session (process started after the failure) is ignored.
+        store.save_settings(&settings).unwrap();
+        let restarted = make_snapshot(Phase::Failed, Phase::Failed, base_ts + 2, base_ts + 5);
+        reconcile_with(&store, &settings, &restarted, &always_fg, &tmux_send).unwrap();
+        assert_eq!(sent.borrow().len(), 0);
+
+        // Fatal error delivers once via tmux and survives store restart without duplicating.
+        reconcile_with(&store, &settings, &snap, &always_fg, &tmux_send).unwrap();
+        assert_eq!(*sent.borrow(), vec!["继续"]);
+        drop(store);
+        let store = Store::open(&data_dir).unwrap();
+        reconcile_with(&store, &settings, &snap, &always_fg, &tmux_send).unwrap();
+        assert_eq!(sent.borrow().len(), 1);
+
+        // A failed continuation triggers another turn.
+        db.execute(
+            "INSERT INTO steps VALUES(2,14,3,?1,?2),(3,17,3,?3,?4)",
+            rusqlite::params![
+                meta(base_ts + 5),
+                Vec::<u8>::new(),
+                meta(base_ts + 6),
+                fatal_payload
+            ],
+        )
+        .unwrap();
+        db.execute("INSERT INTO executor_metadata VALUES(1,?1)", [exec(1, 2)])
+            .unwrap();
+        let snap2 = make_snapshot(Phase::Failed, Phase::Failed, base_ts + 6, process.start);
+        reconcile_with(&store, &settings, &snap2, &always_fg, &tmux_send).unwrap();
+        assert_eq!(sent.borrow().len(), 2);
+        reconcile_with(&store, &settings, &snap2, &always_fg, &tmux_send).unwrap();
+        assert_eq!(sent.borrow().len(), 2);
+
+        // Manual interrupt with stale working hook queues macOS terminal automation when not in tmux.
+        db.execute(
+            "INSERT INTO steps VALUES(4,14,3,?1,?2)",
+            rusqlite::params![meta(base_ts + 10), Vec::<u8>::new()],
+        )
+        .unwrap();
+        db.execute("INSERT INTO executor_metadata VALUES(2,?1)", [exec(2, 4)])
+            .unwrap();
+        let cancel_snap = make_snapshot(
+            Phase::Interrupted,
+            Phase::Working,
+            base_ts + 10,
+            process.start,
+        );
+        let no_tmux = |_target: &Session, _text: &str, _claim: &mut dyn FnMut() -> bool| None;
+        reconcile_with(&store, &settings, &cancel_snap, &always_fg, &no_tmux).unwrap();
+
+        let job = take_automation_with(&store, &always_fg)
+            .unwrap()
+            .expect("manual cancel should queue macOS terminal automation");
+        assert_eq!(job["text"], "继续");
+        assert!(job["id"].as_str().unwrap().starts_with("quota-"));
+
+        // Blocked automation releases the claim with a retry delay; submitted claims permanently.
+        assert_eq!(
+            finish_automation(
+                &store,
+                &json!({"id":job["id"],"lease":job["lease"],"status":"blocked"})
+            )
+            .unwrap()["saved"],
+            true
+        );
+        // Immediately within retry window it is not re-taken.
+        assert!(take_automation_with(&store, &always_fg).unwrap().is_none());
+
+        // Clear retry_at to simulate retry delay elapsing; next reconcile repopulates payload & ready_at.
+        store
+            .db
+            .execute(
+                "UPDATE quota_resume_jobs SET retry_at=0 WHERE id=?1",
+                [job["id"].as_str().unwrap()],
+            )
+            .unwrap();
+        reconcile_with(&store, &settings, &cancel_snap, &always_fg, &no_tmux).unwrap();
+        let retry_job = take_automation_with(&store, &always_fg)
+            .unwrap()
+            .expect("blocked job should retry after delay");
+        assert_eq!(
+            finish_automation(
+                &store,
+                &json!({"id":retry_job["id"],"lease":retry_job["lease"],"status":"submitted"})
+            )
+            .unwrap()["saved"],
+            true
+        );
+        // Same canceled turn is deduplicated after restart.
+        drop(store);
+        let store = Store::open(&data_dir).unwrap();
+        reconcile_with(&store, &settings, &cancel_snap, &always_fg, &no_tmux).unwrap();
+        assert!(take_automation_with(&store, &always_fg).unwrap().is_none());
     }
 }

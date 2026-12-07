@@ -341,13 +341,46 @@ function digimonFixture(data) {
     assert.equal(await settingsPage.locator('#digimon-dev-intro').isVisible(), true);
 
     // 3. Standalone post-update Digimon intro popup window
-    const introPage = await browser.newPage({ viewport: { width: 560, height: 520 } });
+    const introPage = await browser.newPage({ viewport: { width: 620, height: 610 } });
     introPage.on('pageerror', (e) => errors.push(String(e)));
     await introPage.addInitScript(digimonFixture, data);
     await introPage.goto(`http://127.0.0.1:${server.address().port}/digimon-intro.html`);
     await introPage.waitForSelector('#intro-enable');
     assert.equal(await introPage.locator('canvas[data-intro-stage]').count(), 7);
     assert.match(await introPage.locator('#digimon-intro-root').textContent(), /数码兽进化桌宠登场/);
+    const introGeometry = await introPage.evaluate(() => {
+      const stages = [...document.querySelectorAll('.digimon-intro-stage')].map((el) => {
+        const thumb = el.querySelector('.digimon-intro-thumb').getBoundingClientRect();
+        const canvas = el.querySelector('canvas').getBoundingClientRect();
+        const title = el.querySelector('strong').getBoundingClientRect();
+        return {
+          thumbW: thumb.width,
+          thumbH: thumb.height,
+          canvasW: canvas.width,
+          canvasH: canvas.height,
+          canvasTop: canvas.top,
+          canvasBottom: canvas.bottom,
+          thumbTop: thumb.top,
+          thumbBottom: thumb.bottom,
+          titleTop: title.top,
+        };
+      });
+      const headStyle = getComputedStyle(document.querySelector('.digimon-intro-head'));
+      const foot = document.querySelector('.digimon-intro-foot').getBoundingClientRect();
+      return {
+        stages,
+        headAlign: headStyle.alignItems,
+        footBottom: foot.bottom,
+        viewportH: window.innerHeight,
+        scrollH: document.documentElement.scrollHeight,
+      };
+    });
+    assert.equal(introGeometry.headAlign, 'flex-start', 'intro header must be left-aligned');
+    for (const s of introGeometry.stages) {
+      assert.ok(s.canvasW <= s.thumbW + 0.5 && s.canvasH <= s.thumbH + 0.5, `intro canvas must fit inside its thumb box: ${JSON.stringify(s)}`);
+      assert.ok(s.canvasBottom <= s.thumbBottom + 0.5 && s.canvasBottom <= s.titleTop + 0.5, `intro canvas must not overflow onto stage labels: ${JSON.stringify(s)}`);
+    }
+    assert.ok(introGeometry.footBottom <= introGeometry.viewportH + 1 && introGeometry.scrollH <= introGeometry.viewportH + 1, `intro popup must fit without vertical clipping: ${JSON.stringify({ footBottom: introGeometry.footBottom, scrollH: introGeometry.scrollH, viewportH: introGeometry.viewportH })}`);
     await introPage.locator('#intro-enable').click();
     const introEnabled = await introPage.evaluate(() => digimonTest.calls.some((c) => c.name === 'engine_call' && c.args?.method === 'pets.digimon.configure' && c.args?.params?.enabled === true && c.args?.params?.introSeen === true));
     assert.equal(introEnabled, true);

@@ -1,4 +1,4 @@
-//! Submit a continuation to a live session after quota recovery or a development-only Codex failure.
+//! Submit a continuation to a live session after quota recovery or a development-only Codex/Antigravity failure.
 
 use rusqlite::{Connection, Result};
 
@@ -205,7 +205,7 @@ mod unix {
         turn["id"].as_str().filter(|id| valid_id(id))
     }
 
-    fn failure_resume_enabled(_settings: &Settings) -> bool {
+    pub(super) fn failure_resume_enabled(_settings: &Settings) -> bool {
         #[cfg(all(target_os = "macos", debug_assertions))]
         return _settings.local_device_enabled && _settings.codex_failure_auto_resume;
         #[cfg(not(all(target_os = "macos", debug_assertions)))]
@@ -265,17 +265,25 @@ mod unix {
 
     fn tick(store: &Store, settings: &Settings, monitor: &mut SessionMonitor) -> Result<()> {
         let quota_enabled = settings.quota_auto_resume && settings.local_device_enabled;
+        let failure_enabled = failure_resume_enabled(settings);
         if !quota_enabled {
             store
                 .db
                 .execute("DELETE FROM quota_resume_turns WHERE attempted=0", [])?;
-            store
-                .db
-                .execute("DELETE FROM quota_resume_jobs WHERE attempted=0", [])?;
-            if !failure_resume_enabled(settings) {
-                *monitor = SessionMonitor::default();
-                return Ok(());
-            }
+            store.db.execute(
+                "DELETE FROM quota_resume_jobs WHERE attempted=0 AND account<>''",
+                [],
+            )?;
+        }
+        if !failure_enabled {
+            store.db.execute(
+                "DELETE FROM quota_resume_jobs WHERE attempted=0 AND account=''",
+                [],
+            )?;
+        }
+        if !quota_enabled && !failure_enabled {
+            *monitor = SessionMonitor::default();
+            return Ok(());
         }
         if crate::operations::is_preparing() {
             return Ok(());
@@ -286,10 +294,7 @@ mod unix {
         };
         let snapshot = monitor.quota_resume_sessions(settings, store, !quota_enabled);
         let codex = reconcile(store, settings, &panes, &snapshot);
-        if quota_enabled {
-            return codex.and(terminal::reconcile(store, settings, &snapshot));
-        }
-        codex
+        codex.and(terminal::reconcile(store, settings, &snapshot))
     }
 
     fn reconcile(

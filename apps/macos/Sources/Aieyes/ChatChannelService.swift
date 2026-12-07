@@ -74,7 +74,12 @@ private struct ChatChannelJobResponse: Decodable { var job: ChatChannelJob? }
                     if tick % 5 == 0 { await self.refresh() }
                     let channelTerminalEnabled = self.status?.enabled == true && self.status?.allowTerminal == true
                     let quotaResumeEnabled = self.model?.settings.quotaAutoResume == true
-                    if (channelTerminalEnabled || quotaResumeEnabled), SessionChannelAutomation.unlocked() {
+                    #if DEBUG
+                    let failureResumeEnabled = self.model?.settings.codexFailureAutoResume == true
+                    #else
+                    let failureResumeEnabled = false
+                    #endif
+                    if (channelTerminalEnabled || quotaResumeEnabled || failureResumeEnabled), SessionChannelAutomation.unlocked() {
                         await self.automation()
                     }
                 }

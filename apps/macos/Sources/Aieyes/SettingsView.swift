@@ -387,11 +387,14 @@ struct SettingsView: View {
             }
             #if DEBUG
             Section {
-                Toggle(L("Codex 失败后自动继续（开发版）"), isOn: Binding(
+                Toggle(L("Codex / Antigravity 失败后自动继续（开发版）"), isOn: Binding(
                     get: { model.settingsDraft.codexFailureAutoResume ?? false },
                     set: { model.settingsDraft.codexFailureAutoResume = $0 }
                 ))
-                Text(L("本机仍开着的 Codex 会话每次失败或中断后都会收到「继续」，包括续跑再次失败和手动中断。"))
+                if model.settingsDraft.codexFailureAutoResume == true, !SessionChannelAutomation.installed.isEmpty {
+                    Button(L("授权终端自动化")) { Task { await SessionChannelAutomation.authorize() } }
+                }
+                Text(L("本机仍开着的 Codex 与 Antigravity 会话每次失败或中断后都会收到「继续」，包括续跑再次失败和手动中断。"))
                     .font(AppFont.secondary).foregroundStyle(.secondary)
             }
             #endif

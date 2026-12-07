@@ -440,6 +440,9 @@ pub fn hook(provider: &str, kind: &str, input: &Value, at: u64) -> Event {
             ..Event::default()
         };
     }
+    let termination = input["terminationReason"]
+        .as_str()
+        .map(str::to_ascii_lowercase);
     let mut event = Event {
         kind: kind.into(),
         at,
@@ -471,7 +474,7 @@ pub fn hook(provider: &str, kind: &str, input: &Value, at: u64) -> Event {
         }),
         failed: kind == "StopFailure"
             || (kind == "Stop"
-                && (input["terminationReason"] == "error"
+                && (termination.as_deref() == Some("error")
                     || input["error"].as_str().is_some_and(|s| !s.is_empty()))),
         subscription_exhausted: provider == "claude"
             && kind == "StopFailure"
@@ -479,8 +482,8 @@ pub fn hook(provider: &str, kind: &str, input: &Value, at: u64) -> Event {
             && input["last_assistant_message"]
                 .as_str()
                 .is_some_and(claude_subscription_error),
-        interrupted: input["terminationReason"]
-            .as_str()
+        interrupted: termination
+            .as_deref()
             .is_some_and(|s| s.contains("cancel") || s.contains("interrupt")),
         notification: field(input, &["notification_type"]),
         workspace: input["cwd"]
@@ -1664,6 +1667,33 @@ pub fn agy_steps(rows: &[(i64, i64, i64)]) -> (Option<Phase>, String) {
     (phase, format!("step-{start}"))
 }
 
+/// Refine AGY's settled step phase with the latest executor termination record.
+pub(crate) fn agy_steps_with_termination(
+    rows: &[(i64, i64, i64)],
+    termination: Option<(u64, i64)>,
+) -> (Option<Phase>, String) {
+    let (mut phase, turn) = agy_steps(rows);
+    if phase != Some(Phase::NeedsInput)
+        && let (Some((reason, end_idx)), Some(&(last_idx, last_kind, last_status))) =
+            (termination, rows.last())
+        && !matches!(last_status, 1 | 2 | 8 | 11)
+    {
+        match reason {
+            // ERROR writes step_type=17 at end_idx + 1 (or end_idx), even when an earlier
+            // detached background step still reports status=2.
+            1 if last_kind == 17 && (last_idx == end_idx + 1 || last_idx == end_idx) => {
+                phase = Some(Phase::Failed);
+            }
+            // USER_CANCELED terminates right at end_idx even without a canceled step or Stop hook.
+            2 if last_idx == end_idx => {
+                phase = Some(Phase::Interrupted);
+            }
+            _ => {}
+        }
+    }
+    (phase, turn)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2129,6 +2159,43 @@ mod tests {
             agy_steps(&[(0, 14, 3), (1, 21, 2), (2, 2, 3)]).0,
             Some(Phase::Tool)
         );
+        assert_eq!(
+            agy_steps_with_termination(&[(0, 14, 3)], Some((2, 0))).0,
+            Some(Phase::Interrupted)
+        );
+        assert_eq!(
+            agy_steps_with_termination(&[(0, 14, 3), (1, 17, 3)], Some((1, 0))).0,
+            Some(Phase::Failed)
+        );
+        // Detached background step still running (status=2) does not hide a fatal Error 524 at the next step.
+        assert_eq!(
+            agy_steps_with_termination(&[(0, 14, 3), (365, 132, 2), (366, 17, 3)], Some((1, 365)))
+                .0,
+            Some(Phase::Failed)
+        );
+        // An actively running final step itself is never overwritten by an older termination record.
+        assert_eq!(
+            agy_steps_with_termination(&[(0, 14, 3), (365, 132, 2)], Some((2, 365))).0,
+            Some(Phase::Tool)
+        );
+        assert_eq!(
+            agy_steps_with_termination(&[(0, 14, 3), (1, 138, 9)], Some((2, 1))).0,
+            Some(Phase::NeedsInput)
+        );
+        let stop_cancel = hook(
+            "antigravity",
+            "Stop",
+            &serde_json::json!({"session_id":"s","terminationReason":"USER_CANCELED","fullyIdle":true}),
+            6,
+        );
+        assert!(stop_cancel.interrupted && !stop_cancel.failed);
+        let stop_err = hook(
+            "antigravity",
+            "Stop",
+            &serde_json::json!({"session_id":"s","terminationReason":"ERROR","fullyIdle":true}),
+            7,
+        );
+        assert!(stop_err.failed && !stop_err.interrupted);
     }
     #[test]
     fn hook_metadata_drops_all_content() {

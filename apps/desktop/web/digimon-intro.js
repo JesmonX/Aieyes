@@ -97,7 +97,7 @@
     if (enableBtn) {
       enableBtn.onclick = async () => {
         if (busy) return;
-        busy = true; error = ''; render();
+        busy = true; error = ''; render(); void paintThumbs();
         try {
           const payload = isPreview ? { enabled: true } : { enabled: true, introSeen: true };
           await callCore('pets.digimon.configure', payload);
@@ -165,13 +165,23 @@
         } catch (_) {}
       }
       if (frame) {
+        const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+        const cssW = canvas.clientWidth || 56;
+        const cssH = canvas.clientHeight || 60;
+        const bw = Math.max(1, Math.round(cssW * dpr));
+        const bh = Math.max(1, Math.round(cssH * dpr));
+        if (canvas.width !== bw || canvas.height !== bh) {
+          canvas.width = bw;
+          canvas.height = bh;
+        }
         const ctx = canvas.getContext('2d');
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.clearRect(0, 0, bw, bh);
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
-        const scale = Math.min((canvas.width - 6) / frame.aw, (canvas.height - 6) / frame.ah);
+        const pad = 4 * dpr;
+        const scale = Math.min((bw - pad * 2) / frame.aw, (bh - pad * 2) / frame.ah);
         const dw = frame.aw * scale, dh = frame.ah * scale;
-        ctx.drawImage(frame.img, frame.ax, frame.ay, frame.aw, frame.ah, (canvas.width - dw) / 2, (canvas.height - dh) / 2, dw, dh);
+        ctx.drawImage(frame.img, frame.ax, frame.ay, frame.aw, frame.ah, (bw - dw) / 2, (bh - dh) / 2, dw, dh);
       }
     }
   }

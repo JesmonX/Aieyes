@@ -632,6 +632,56 @@ class ChannelTests(unittest.TestCase):
             self.assertEqual(m.tmux_send(row, 'retained')['status'], 'blocked')
             self.assertFalse(any(call.args[0][1] == 'paste-buffer' for call in command.call_args_list))
 
+    def test_antigravity_reader_extracts_final_reply_wrapped_user_input_and_pending_prompts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = pathlib.Path(directory).resolve() / 'antigravity-cli'
+            conversations = home / 'conversations'
+            conversations.mkdir(parents=True)
+            log = home / 'brain' / NATIVE / '.system_generated/logs/transcript.jsonl'
+            log.parent.mkdir(parents=True)
+            save = lambda rows: log.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+            wrapped = '<USER_REQUEST>\n继续修复\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-07T10:37:35+08:00.\n</ADDITIONAL_METADATA>'
+            rows = [
+                dict(type='USER_INPUT', status='DONE', created_at='2026-12-07T02:37:35Z', content=wrapped),
+                dict(type='PLANNER_RESPONSE', status='DONE', created_at='2026-12-07T02:37:36Z', tool_calls=[
+                    dict(name='view_file', args=dict(AbsolutePath='/fixture/a')),
+                    dict(name='run_command', args=dict(CommandLine='git push origin main', toolSummary='Push changes')),
+                ]),
+                dict(type='GENERIC', status='DONE', created_at='2026-12-07T02:37:37Z', content='PRIVATE TOOL RESULT'),
+            ]
+            save(rows)
+            for source_path in (home, conversations):
+                source = dict(id='src', provider='antigravity', hostId='host', path=str(source_path))
+                waiting = target('needsInput')
+                waiting['session'].update(provider='antigravity', sourceId='src', nativeSession=NATIVE, machineId='host', inputKind='')
+                out = m.run(dict(action='read', source=source, target=waiting))['excerpt']
+                self.assertEqual(out['userText'], '继续修复')
+                self.assertGreater(out['userAt'], 0)
+                self.assertEqual(out['question'], 'run_command\ngit push origin main')
+                self.assertEqual(out['structuredApproval']['toolName'], 'run_command')
+                with patch.object(m, 'tmux_send') as send:
+                    blocked = m.run(dict(action='send', source=source, target=waiting, text='y', allowTerminal=True))
+                    self.assertEqual(blocked['status'], 'blocked')
+                    send.assert_not_called()
+            rows.append(dict(type='GENERIC', status='DONE', created_at='2026-12-07T02:37:38Z', content='done'))
+            rows.append(dict(type='PLANNER_RESPONSE', status='DONE', created_at='2026-12-07T02:37:39Z', tool_calls=[
+                dict(name='ask_question', args=dict(questions=json.dumps([dict(question='Deploy target?', options=['Staging', 'Production'])]))),
+            ]))
+            save(rows)
+            source = dict(id='src', provider='antigravity', hostId='host', path=str(home))
+            waiting = target('needsInput')
+            waiting['session'].update(provider='antigravity', sourceId='src', nativeSession=NATIVE, machineId='host', inputKind='')
+            out = m.run(dict(action='read', source=source, target=waiting))['excerpt']
+            self.assertIn('Deploy target?', out['question'])
+            self.assertEqual(len(out['structuredQuestions']), 1)
+            rows.append(dict(type='GENERIC', status='DONE', created_at='2026-12-07T02:37:40Z', content='answered'))
+            rows.append(dict(type='PLANNER_RESPONSE', status='DONE', created_at='2026-12-07T02:37:41Z', content='全部修复完成'))
+            save(rows)
+            done = target('complete')
+            done['session'].update(provider='antigravity', sourceId='src', nativeSession=NATIVE, machineId='host')
+            out = m.run(dict(action='read', source=source, target=done))['excerpt']
+            self.assertEqual((out['text'], out['question'], out['userText']), ('全部修复完成', '', '继续修复'))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -48,11 +48,16 @@ pub(crate) fn excerpt(source: &Source, target: &Session) -> Option<Excerpt> {
             kiro(content::records(&path, &folder, target).ok()?.0, waiting)
         }
         "antigravity" => {
-            let path = root
+            let base = if root.file_name().is_some_and(|n| n == "conversations") {
+                root.parent().unwrap_or(&root).to_path_buf()
+            } else {
+                root
+            };
+            let path = base
                 .join("brain")
                 .join(native)
                 .join(".system_generated/logs/transcript.jsonl");
-            antigravity(content::records(&path, &root, target).ok()?.0, waiting)
+            antigravity(content::records(&path, &base, target).ok()?.0, waiting)
         }
         "deepseek-harness" => harness(harness_rows(Path::new(&target.path), &root, target)?),
         "qoder" | "qoder-cn" => {
@@ -322,6 +327,16 @@ fn kiro(rows: Vec<Value>, waiting: bool) -> Excerpt {
     out
 }
 
+/// Antigravity wraps CLI user prompts in `<USER_REQUEST>...</USER_REQUEST>` plus metadata tags.
+fn antigravity_user_text(raw: &str) -> String {
+    if let Some((_, rest)) = raw.split_once("<USER_REQUEST>")
+        && let Some((inner, _)) = rest.rsplit_once("</USER_REQUEST>")
+    {
+        return inner.trim().to_owned();
+    }
+    raw.to_owned()
+}
+
 /// Antigravity writes one row per step; the planner's tool calls start in order.
 fn antigravity(rows: Vec<Value>, waiting: bool) -> Excerpt {
     let mut out = Excerpt::default();
@@ -330,7 +345,7 @@ fn antigravity(rows: Vec<Value>, waiting: bool) -> Excerpt {
     for v in rows {
         match v["type"].as_str().unwrap_or("") {
             "USER_INPUT" => {
-                out.user_text = text(&v["content"]);
+                out.user_text = antigravity_user_text(&text(&v["content"]));
                 out.user_at = millis(&v["created_at"]);
                 out.text.clear();
                 calls.clear();

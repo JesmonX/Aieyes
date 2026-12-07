@@ -815,4 +815,43 @@ class WorkForkTests(unittest.TestCase):
             self.assertNotIn('PRIVATE_',json.dumps(result))
         for discovery in scope['_DISCOVERY'].values():discovery.watch.close()
 
+    def test_antigravity_remote_db_and_hook_extract_termination_and_parent(self):
+        import io, sqlite3
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory).resolve()
+            db_path = root / 'sub.db'
+            parent_id = '00000000-0000-7000-8000-000000000021'
+            sub_id = '00000000-0000-7000-8000-000000000022'
+            # executor_metadata: field 1 = 1 (ERROR), field 3 = 365 (0xed 0x02)
+            term_blob = bytes([0x08, 0x01, 0x18, 0xed, 0x02])
+            # trajectory_metadata_blob: field 5 = parent_id
+            parent_blob = bytes([(5 << 3) | 2, len(parent_id)]) + parent_id.encode('ascii')
+            with sqlite3.connect(db_path) as db:
+                db.executescript(
+                    "CREATE TABLE trajectory_meta(cascade_id TEXT);"
+                    "CREATE TABLE steps(idx INTEGER, step_type INTEGER, status INTEGER, metadata BLOB);"
+                    "CREATE TABLE executor_metadata(data BLOB);"
+                    "CREATE TABLE trajectory_metadata_blob(id TEXT, data BLOB);"
+                )
+                db.execute("INSERT INTO trajectory_meta VALUES(?)", (sub_id,))
+                db.execute("INSERT INTO steps VALUES(365, 132, 2, X''), (366, 17, 3, X'')")
+                db.execute("INSERT INTO executor_metadata VALUES(?)", (term_blob,))
+                db.execute("INSERT INTO trajectory_metadata_blob VALUES('main', ?)", (parent_blob,))
+            batch = m.read_db(db_path)
+            self.assertEqual(batch['agyTermination'], [1, 365])
+            self.assertEqual(batch['parentSession'], parent_id)
+
+            # Hook parsing handles uppercase Antigravity terminationReason values.
+            events_dir = root / '.aieyes' / 'session-events'
+            events_dir.mkdir(parents=True)
+            for reason, key in (('ERROR', 'failed'), ('USER_CANCELED', 'interrupted')):
+                payload = json.dumps(dict(conversationId=sub_id, terminationReason=reason, fullyIdle=False)).encode()
+                fake_stdin = type('S', (), {'buffer': io.BytesIO(payload)})()
+                with patch.object(m.sys, 'stdin', fake_stdin), patch.object(m, 'ancestor', return_value=(100, 200, None)):
+                    m.observe('antigravity', 'Stop', str(root))
+            rows = [json.loads(line) for p in events_dir.glob('*.jsonl') for line in p.read_text().splitlines() if line.strip()]
+            self.assertEqual(len(rows), 2)
+            self.assertTrue(rows[0]['failed'])
+            self.assertTrue(rows[1]['interrupted'])
+
 if __name__=='__main__':unittest.main()

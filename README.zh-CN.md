@@ -13,12 +13,12 @@ Agent 分散在不同工具里，额度、用量和远程会话也一样。Aieye
 
 ## 看清整个工作流
 
-- **下一次提问前，心里有数。** 在今日 Token 用量旁，查看支持的账户额度、重置时间、Credits 和余额。
+- **下一次提问前，心里有数。** 在主窗口、紧凑面板、菜单栏或系统托盘中，以进度条或额度圆环查看账户额度、重置倒计时、Credits、余额与自动滚动估值，同时掌握今日 Token 用量。
 - **每一份用量，都有迹可循。** 从每日趋势到模型分布、缓存效率和活动热力图，按 Agent、账户或机器筛选。
-- **多个账户，集中管理。** 组织 Agent 及关联设备，配置支持的 API；在已保存的 Codex 账户和 API 连接之间切换，并保留共用的对话历史。
-- **需要你的时候，抬眼就知道。** 查看本机与 SSH 会话的工作、工具执行、等待输入和完成状态，选择桌宠、菜单栏或系统托盘。
-- **远程机器，也能近在眼前。** 通过 SSH 监控 Linux 主机的 CPU、内存、GPU、文件系统、磁盘 I/O 和网络，按需选择指标。
-- **给日常工作一点节奏。** 在本机或 SSH Linux 主机配置定时模型唤醒，每天多个时刻，并查看部署状态与运行结果。
+- **多个账户，集中管理。** 组织 Agent 及关联设备，配置支持的 API；在已保存的 Codex 与 Antigravity 账户及 API 连接之间安全切换，并保留共用的对话历史。
+- **需要你的时候，抬眼就知道，顺手就能回应。** 在独立会话页、菜单栏、系统托盘或桌面宠物上追踪本机与 SSH 会话状态。内置**数码兽进化桌宠**（亚古兽进化系，黑球兽、滚球兽直至战斗暴龙兽X 共 7 个阶段），随累计 Token 成长进化并释放招牌技能，搭配桌宠轨道徽标与快捷卡片，在桌面直接审批、回答或续聊；还支持可选的飞书私聊远程控制与 Webhook 推送。
+- **远程机器，也能近在眼前。** 通过 SSH 监控 Linux 主机的 CPU、内存、GPU、文件系统、磁盘 I/O、网络、近期走势与持续阈值告警，按需选择指标。
+- **给日常工作一点节奏。** 在本机或 SSH Linux 主机配置定时模型唤醒，每天多个时刻，自动推荐合适模型，并查看部署状态与运行结果。
 
 ## 融入你的桌面
 
@@ -26,15 +26,15 @@ Agent 分散在不同工具里，额度、用量和远程会话也一样。Aieye
 | --- | --- |
 | ![macOS 原生用量分析，使用演示数据与产品英文界面。](apps/website/public/screenshots/macos-analytics.webp) | ![基于实际前端渲染的 Windows 用量分析，使用演示数据与产品英文界面。](apps/website/public/screenshots/windows-analytics.webp) |
 
-macOS 采用 SwiftUI/AppKit 原生界面，Windows 与 Linux 使用 Tauri 桌面界面，共享 Rust 核心。想要更轻巧的入口，可以固定紧凑面板，或让桌宠显示 Agent 状态。支持从文件、已适配资源链接和 npm 素材包导入桌宠，并在自己的库中切换。
+macOS 采用 SwiftUI/AppKit 原生界面，Windows 与 Linux 使用 Tauri 桌面界面，共享 Rust 核心。想要更轻巧的入口，可以固定紧凑面板或开启菜单栏额度圆环，或让**数码兽进化桌宠**（如**滚球兽**）常驻桌面显示 Agent 状态并直接处理会话交互。也支持从本地文件、已适配资源链接和 npm 素材包导入自定义桌宠，并在自己的桌宠库中随时切换。
 
 [查看六组主要功能的 macOS 与 Windows 展示图 →](https://aieyes.2h3ngy4n.space/zh-CN/#overview)
 
-<sub>展示图使用合成数据与产品英文界面。应用支持简体中文与 English，可在外观设置或面板语言按钮中切换。Windows 图片由实际前端渲染，不代表 Windows 实机桌面材质。展示桌宠：[月薪喵，作者 kiffin](https://codex-pet.org/zh/pets/yuexinmiao1/)。</sub>
+<sub>展示图使用合成数据与产品英文界面。应用支持简体中文与 English，可在外观设置或面板语言按钮中切换。Windows 图片由实际前端渲染，不代表 Windows 实机桌面材质。展示桌宠：滚球兽（Aieyes 内置数码兽 · 亚古兽进化系）。</sub>
 
 ## 接入你已经在用的工具
 
-Codex · Claude Code · Antigravity · DeepSeek · ZCode · Qoder · Grok · Cursor · OpenCode · Kimi · CodeBuddy · Pi · Oh My Pi
+Codex · Claude Code · Antigravity · DeepSeek · ZCode · Qoder · Qoder CN · Grok · Cursor · OpenCode · Kimi Code · CodeBuddy · WorkBuddy · GitHub Copilot · Cline · Kilo Code · Roo Code · Kiro · Trae · Trae CN · Pi · Oh My Pi
 
 历史读取、额度查询、API 配置与会话状态能力随接入而异。例如，Cursor 私有数据库中的请求级 Token 尚未作为支持的历史来源。具体能力见[接入说明](docs/agent-subscriptions.md)。
 
@@ -42,7 +42,7 @@ Codex · Claude Code · Antigravity · DeepSeek · ZCode · Qoder · Grok · Cur
 
 1. **[下载最新正式版本](https://github.com/JesmonX/Aieyes/releases/latest)**，选择对应系统的安装包。
 2. **跟随配置向导**，启用 Agent，选择账户与数据来源。
-3. **布置你的桌面**：连接 SSH 主机，选择面板，再挑一个桌宠。
+3. **布置你的桌面**：连接 SSH 主机，选好额度圆环与面板布局，在日常写代码中陪伴你的数码兽桌宠一路进化。
 
 | 平台 | 安装包 |
 | --- | --- |
@@ -59,7 +59,7 @@ Codex · Claude Code · Antigravity · DeepSeek · ZCode · Qoder · Grok · Cur
 ## 继续了解
 
 - [产品官网](https://aieyes.2h3ngy4n.space/zh-CN/) · [发布记录](https://github.com/JesmonX/Aieyes/releases) · [反馈问题](https://github.com/JesmonX/Aieyes/issues)
-- [Agent 与账户](docs/agents-and-accounts-settings.md) · [桌宠](docs/pets.md) · [Codex API 接入](docs/codex-api.md)
+- [Agent 与账户](docs/agents-and-accounts-settings.md) · [桌宠](docs/desktop-pets.md) · [会话交互](docs/session-interaction.md) · [聊天渠道](docs/chat-channels.md) · [Codex API 接入](docs/codex-api.md)
 - [开发与验证](docs/development.md) · [技术设计](docs/architecture.md) · [官网维护](docs/website.md)
 
 欢迎贡献代码、反馈问题或提供接入样例。分享诊断信息前，请移除凭据及私人账户、服务器信息。

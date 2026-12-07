@@ -38,18 +38,18 @@ export const en = {
     "frame": "Aieyes for Windows, live demo"
   },
   "tour": {
-    "overview": ["Overview", "Quotas, reset times and today’s usage for every account. Click a card header to fold it."],
-    "sessions": ["Live sessions", "See which Agent is working, running tools or waiting for you."],
+    "overview": ["Overview", "Quotas, reset countdowns and today’s usage for every account — as cards or circular rings."],
+    "sessions": ["Sessions", "Running, waiting and recently ended local & SSH sessions, with quick jumps back to your editor or terminal."],
     "analytics": ["Analytics", "Daily trends, models and cache efficiency, filtered by Agent, account or machine."],
-    "servers": ["Servers", "CPU, memory, GPUs, storage and network of your SSH hosts."],
-    "accounts": ["Agents & accounts", "Accounts and API connections for each Agent. Switch Agents at the top."],
+    "servers": ["Servers", "CPU, memory, GPUs, storage, network and live trend curves of your SSH hosts."],
+    "accounts": ["Agents & accounts", "Accounts and API connections for each Agent, including safe switching for Codex and Antigravity."],
     "machines": ["Machines", "Choose which computers and SSH hosts Aieyes reads from."],
     "prices": ["Model pricing", "The reference prices behind every API value estimate."],
     "wakeups": ["Scheduled wakeups", "Light model calls at the times you choose, with run history."],
-    "settings": ["Settings", "Appearance, pets, network, refresh and notifications. Try the tabs at the top."],
+    "settings": ["Settings", "Appearance, Digimon pet, webhooks, Feishu chat control, network and notifications. Try the tabs at the top."],
     "setup": ["Setup guide", "A short guide that connects your accounts and data sources."],
-    "panel": ["Compact panel", "Lives in the menu bar or system tray, with sessions and quotas within reach."],
-    "panel-quotas": ["Quotas at a glance", "Fold the sessions and the panel becomes a quota list."],
+    "panel": ["Compact panel", "Lives in the menu bar or system tray, with quota rings and live sessions within reach."],
+    "panel-quotas": ["Quotas at a glance", "Fold the sessions and the panel becomes a focused quota overview."],
     "panel-servers": ["Servers in the panel", "Check your remote machines without opening the main window."]
   },
   "ecosystem": "Works with 20+ coding agents you already use.",
@@ -62,11 +62,11 @@ export const en = {
       "color": "violet",
       "title": "Know before\nyou ask.",
       "tabHint": "Quotas and resets at a glance",
-      "body": "See balances, reset times and today’s tokens across every account. Open the compact panel, check what you need, and keep working.",
+      "body": "See balances, quota rings, reset countdowns, rolling valuations and today’s tokens across every account — in the main window, compact panel or right in your menu bar.",
       "points": [
-        "One Agent, many accounts",
-        "Credits, weekly quotas and reset alerts",
-        "A compact panel within reach"
+        "Bars or circular quota rings, plus menu bar ring",
+        "Credits, weekly quotas and early-reset alerts",
+        "Automatic rolling API-value estimates"
       ]
     },
     {
@@ -90,25 +90,25 @@ export const en = {
       "color": "blue",
       "title": "More accounts.\nOne workspace.",
       "tabHint": "Switch and keep chatting",
-      "body": "Accounts are discovered automatically on this computer and over SSH. Switch saved accounts and API connections, archive old ones, then pick up the conversation.",
+      "body": "Accounts are discovered automatically on this computer and over SSH. Safely switch saved Codex or Antigravity accounts and API connections, archive old ones, then pick up the conversation.",
       "points": [
         "Automatic account discovery",
-        "One Agent or many, every account",
+        "Safe multi-account switching for Codex & Antigravity",
         "Switch accounts and keep chatting"
       ]
     },
     {
       "id": "sessions",
       "number": "04",
-      "kicker": "SESSIONS & DESKTOP PETS",
+      "kicker": "SESSIONS & DIGIMON PET",
       "color": "pink",
-      "title": "A little company.\nA timely signal.",
-      "tabHint": "Live status, with a pet",
-      "body": "See when your Agent is working, using tools or waiting for you. Keep a pet beside your work, with status always a glance away.",
+      "title": "A partner that grows.\nA timely signal.",
+      "tabHint": "Digimon pet, orbit & remote control",
+      "body": "Follow local and SSH sessions in the Sessions workspace or beside your editor with the built-in Digimon evolving pet — from Botamon and Koromon up to WarGreymon X. Approve, answer or continue turns right from pet orbit badges or optional Feishu chat.",
       "points": [
-        "Local and remote session status",
-        "Import your favorite pet",
-        "Switch pets from your library"
+        "7-stage evolving Digimon pet with signature skills",
+        "Approve and reply directly from pet orbit cards",
+        "Optional Feishu chat control, webhooks & custom pet library"
       ]
     },
     {
@@ -118,11 +118,11 @@ export const en = {
       "color": "green",
       "title": "Your remote lab,\nright here.",
       "tabHint": "SSH hosts in view",
-      "body": "Watch CPU, memory, GPUs, storage and network activity through SSH. Pick the devices and details you want for each machine.",
+      "body": "Watch CPU, memory, GPUs, storage, network activity and recent trend curves through SSH. Pick the devices, metrics and sustained alerts you want for each machine.",
       "points": [
-        "CPU, memory and multiple GPUs",
+        "CPU, memory, multi-GPU and live trend charts",
         "Storage, disk I/O and network",
-        "Choose metrics for every host"
+        "Sustained alerts and webhook notifications"
       ]
     },
     {
@@ -153,7 +153,7 @@ export const en = {
     ],
     [
       "Make it yours",
-      "Add an SSH host, choose your panel and pick a desktop pet."
+      "Add an SSH host, pick your quota rings and evolve your Digimon pet as you code."
     ]
   ],
   "localTitle": "Your history stays with you.",
@@ -214,12 +214,16 @@ export const en = {
   "faqTitle": "A few useful answers.",
   "faq": [
     [
+      "How does the Digimon desktop pet evolve?",
+      "Enabled by default on fresh installs, the Agumon evolution line grows across 7 stages (from Botamon and Koromon up to WarGreymon X) as you accumulate tokens. You can click to evolve at each milestone or import custom pets into your library anytime."
+    ],
+    [
       "Can I use several Agent accounts?",
-      "Yes. Query multiple accounts for one Agent, or review accounts across different Agents in one place."
+      "Yes. Query multiple accounts for one Agent, safely switch Codex or Antigravity logins, or review accounts across 20+ Agents in one place."
     ],
     [
       "What does API value mean?",
-      "It estimates the API value of recorded tokens at model prices. Your subscription and provider bill remain separate."
+      "It estimates the API value of recorded tokens at model prices, with automatic rolling estimates enabled for supported sources. Your subscription and provider bill remain separate."
     ],
     [
       "Can I change the language?",
@@ -237,7 +241,7 @@ export const en = {
   "docs": "Documentation",
   "issues": "Report an issue",
   "footer": "Keep your agents in sight.",
-  "attribution": "Pet artwork: Yuexinmiao by kiffin",
+  "attribution": "Built-in pet: Koromon · Digimon Agumon line",
   "notFound": "This page has wandered off.",
   "back": "Back to Aieyes"
 };
@@ -282,18 +286,18 @@ export const zh = {
     "frame": "Aieyes Windows 版实时演示"
   },
   "tour": {
-    "overview": ["总览", "所有账户的额度、重置时间与今日用量。点击卡片标题可以折叠。"],
-    "sessions": ["实时会话", "哪个 Agent 在工作、在执行工具，还是正等你输入。"],
+    "overview": ["总览", "所有账户的额度、圆环视图、重置倒计时与今日用量。点击卡片标题可以折叠。"],
+    "sessions": ["会话", "集中查看进行中、等待输入与刚结束的本机及 SSH 会话，一键回到对应终端或 IDE。"],
     "analytics": ["用量分析", "每日趋势、模型分布与缓存效率，可按 Agent、账户或机器筛选。"],
-    "servers": ["服务器", "通过 SSH 查看主机的 CPU、内存、GPU、存储与网络。"],
-    "accounts": ["接入与账户", "按 Agent 管理账户与 API 连接，在顶部切换 Agent。"],
+    "servers": ["服务器", "通过 SSH 查看主机的 CPU、内存、GPU、存储、网络与近期走势。"],
+    "accounts": ["接入与账户", "按 Agent 管理账户与 API 连接，支持 Codex 与 Antigravity 安全多号切换。"],
     "machines": ["机器与采集", "选择 Aieyes 从哪些电脑和 SSH 主机读取数据。"],
     "prices": ["模型价格", "API 等价成本所依据的参考价格。"],
     "wakeups": ["定时唤醒", "在你设定的时刻发起轻量模型调用，并保留运行记录。"],
-    "settings": ["设置", "外观、桌宠、网络、刷新与通知，点点顶部的分类试试。"],
+    "settings": ["设置", "外观、数码兽桌宠、Webhook、飞书会话控制、网络与通知，点点顶部的分类试试。"],
     "setup": ["配置向导", "跟着几步，连接你的账户和数据来源。"],
-    "panel": ["紧凑面板", "常驻菜单栏或系统托盘，会话与额度随手可见。"],
-    "panel-quotas": ["额度一览", "收起会话，面板就是一张额度清单。"],
+    "panel": ["紧凑面板", "常驻菜单栏或系统托盘，额度圆环与实时会话随手可见。"],
+    "panel-quotas": ["额度一览", "收起会话，面板就是一张清爽的额度清单。"],
     "panel-servers": ["面板里的服务器", "不用打开主窗口，也能看一眼远程机器。"]
   },
   "ecosystem": "接入 20 多款你已经在用的编程 Agent。",
@@ -306,11 +310,11 @@ export const zh = {
       "color": "violet",
       "title": "下一次提问前，\n心里先有数。",
       "tabHint": "额度与重置，一目了然",
-      "body": "账户还剩多少额度，什么时候重置，今天用了多少 Token。打开紧凑面板就能看见，检查完继续手头的工作。",
+      "body": "账户还剩多少额度，什么时候重置，今天用了多少 Token。支持额度条与额度圆环，也能直接放进菜单栏与紧凑面板，看一眼就继续工作。",
       "points": [
-        "单 Agent，多账户查询",
-        "Credits、周额度与重置提醒",
-        "随手可见的紧凑面板"
+        "进度条与额度圆环，支持菜单栏圆环显示",
+        "Credits、周额度与提前重置提醒",
+        "自动滚动估算 API 等价价值"
       ]
     },
     {
@@ -334,25 +338,25 @@ export const zh = {
       "color": "blue",
       "title": "账户越来越多，\n切换依然顺手。",
       "tabHint": "切换账户，接着对话",
-      "body": "自动发现本机与 SSH 主机上的账户。在已保存的账户与 API 连接之间切换，归档不再使用的账户，接着原来的对话继续工作。",
+      "body": "自动发现本机与 SSH 主机上的账户。在已保存的 Codex、Antigravity 账户与 API 连接之间安全切换，归档旧账户，接着原来的对话继续工作。",
       "points": [
-        "自动发现账户",
-        "单 Agent 或多 Agent，所有账户",
+        "自动发现本机与 SSH 账户",
+        "Codex 与 Antigravity 多号安全切换",
         "切换账户与 API，继续对话"
       ]
     },
     {
       "id": "sessions",
       "number": "04",
-      "kicker": "会话状态与桌宠",
+      "kicker": "会话与数码兽桌宠",
       "color": "pink",
-      "title": "桌面上多点陪伴，\n也多一份提醒。",
-      "tabHint": "会话状态，桌宠相伴",
-      "body": "Agent 在工作、执行工具，还是正等你输入？让桌宠用状态告诉你，也可以从菜单栏或系统托盘随时查看。",
+      "title": "陪你成长的桌宠，\n抬眼即见的信号。",
+      "tabHint": "数码兽进化、桌宠交互与飞书控制",
+      "body": "在独立会话页或桌面上随时掌握本机与 SSH Agent 状态。内置数码兽进化桌宠（黑球兽、滚球兽直至战斗暴龙兽X 共 7 阶段）随 Token 消耗释放招牌技能并进化，点开桌宠轨道即可直接审批、回答或续聊，还支持飞书私聊远程控制。",
       "points": [
-        "本机与远程会话状态",
-        "导入你喜欢的桌宠",
-        "在桌宠库中随时切换"
+        "7 阶段数码兽进化桌宠与招牌技能动画",
+        "桌宠轨道徽标与快捷卡片，直接审批与续聊",
+        "可选飞书会话控制、Webhook 与自定义桌宠库"
       ]
     },
     {
@@ -362,11 +366,11 @@ export const zh = {
       "color": "green",
       "title": "远程机器，\n也能近在眼前。",
       "tabHint": "SSH 资源随时查看",
-      "body": "通过 SSH 查看服务器资源，和 Agent 状态放在一起。CPU、内存、GPU、存储与网络，每台主机都能选出关心的细节。",
+      "body": "通过 SSH 查看服务器资源与近期走势，和 Agent 状态放在一起。CPU、内存、GPU、存储与网络，每台主机都能选出关心的指标与告警阈值。",
       "points": [
-        "CPU、内存与多 GPU 读数",
+        "CPU、内存、多 GPU 读数与近期走势",
         "存储、磁盘 I/O 与网络",
-        "为每台主机选择监控指标"
+        "持续超阈值告警与 Webhook 推送"
       ]
     },
     {
@@ -397,7 +401,7 @@ export const zh = {
     ],
     [
       "布置你的桌面",
-      "添加 SSH 主机，选择面板，再挑一个桌宠。"
+      "添加 SSH 主机，选好额度圆环与面板，陪伴数码兽桌宠随代码一路进化。"
     ]
   ],
   "localTitle": "历史记录，留在你的机器。",
@@ -458,12 +462,16 @@ export const zh = {
   "faqTitle": "你可能想了解。",
   "faq": [
     [
+      "数码兽桌宠是怎么进化的？",
+      "全新安装默认启用亚古兽进化系，从黑球兽、滚球兽一直进化到战斗暴龙兽X 共 7 个阶段，随累计 Token 消耗触发进化提示并播放进化动画；随时也可切换或导入自定义桌宠。"
+    ],
+    [
       "可以同时查看多个 Agent 账户吗？",
-      "可以。查询单个 Agent 的多个账户，也可以统一查看多个 Agent 的账户。"
+      "可以。查询单个 Agent 的多个账户，支持 Codex 与 Antigravity 多号安全切换，也可以统一查看 20 多款 Agent 的账户。"
     ],
     [
       "API 等价成本是什么？",
-      "按模型价格估算已记录 Token 的 API 使用价值。订阅费用和服务商实际账单另行计算。"
+      "按模型价格估算已记录 Token 的 API 使用价值，内置数据源默认开启自动滚动估值。订阅费用和服务商实际账单另行计算。"
     ],
     [
       "可以切换中英文吗？",
@@ -481,7 +489,7 @@ export const zh = {
   "docs": "使用与开发文档",
   "issues": "反馈问题",
   "footer": "把 Agent 的状态，放在眼前。",
-  "attribution": "桌宠原画：月薪喵 · kiffin",
+  "attribution": "内置桌宠：滚球兽 · 数码兽亚古兽进化系",
   "notFound": "这个页面暂时走丢了。",
   "back": "返回 Aieyes"
 };

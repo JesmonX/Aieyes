@@ -3095,3 +3095,271 @@ fn chat_reply_is_never_typed_into_an_open_approval_or_option_menu() {
         reason("menu").contains("原会话正在等待选择或确认，终端输入无法可靠送达，请在原窗口处理")
     );
 }
+
+#[test]
+#[cfg(test)]
+fn antigravity_wrapped_user_request_confirms_delivery_and_conversations_path_works() {
+    let (dir, store, _) = fixture();
+    let c = enabled(&store, true);
+    let root = dir.path().join("antigravity-cli");
+    let conversations = root.join("conversations");
+    let folder = root
+        .join("brain")
+        .join(NATIVE)
+        .join(".system_generated/logs");
+    std::fs::create_dir_all(&conversations).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    let submitted_at = now();
+    let created = chrono::DateTime::from_timestamp(submitted_at, 0)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let wrapped = "<USER_REQUEST>\n继续修复\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-07T10:37:35+08:00.\n</ADDITIONAL_METADATA>";
+    save_rows(
+        &folder.join("transcript.jsonl"),
+        &[
+            json!({"type":"USER_INPUT","status":"DONE","created_at":created,"content":wrapped}),
+            json!({"type":"PLANNER_RESPONSE","status":"DONE","created_at":created,"content":"已处理完成"}),
+        ],
+    );
+    // Pointing source.path at conversations/ still finds brain/<id>/.system_generated/logs/transcript.jsonl.
+    let (source, done) = reader_session(
+        &store,
+        "antigravity",
+        &conversations,
+        NATIVE,
+        Phase::Complete,
+    );
+    let excerpt = readers::excerpt(&source, &done).unwrap();
+    assert_eq!(excerpt.user_text, "继续修复");
+    assert_eq!(excerpt.text, "已处理完成");
+
+    store
+        .db
+        .execute(
+            "INSERT INTO channel_commands(id,epoch,session_id,expected,body,reply_to,at,status,attempted_at,receipt) VALUES('c-agy',?1,?2,?3,'继续修复','m-agy',?4,'submitted',?4,'{\"adapter\":\"macos\"}')",
+            params![c.epoch, done.session.id, done.state_key, submitted_at],
+        )
+        .unwrap();
+    control::confirm(&store).unwrap();
+    assert_eq!(command_status(&store, "m-agy"), "confirmed");
+}
+
+#[test]
+#[cfg(test)]
+fn expired_live_terminal_session_refreshes_observed_at_and_stops_when_exited_or_degraded() {
+    let (dir, store, _) = fixture();
+    let mut c = enabled(&store, true);
+    c.allow_terminal = true;
+    config::write(&store.db, &c).unwrap();
+    let source = Source {
+        id: "local-agy".into(),
+        provider: "antigravity".into(),
+        path: dir.path().to_string_lossy().into(),
+        ..Default::default()
+    };
+    let remote_source = Source {
+        id: "remote-agy".into(),
+        provider: "antigravity".into(),
+        host_id: Some("h1".into()),
+        path: "~/.gemini/antigravity-cli".into(),
+        ..Default::default()
+    };
+    store
+        .save_settings(&Settings {
+            hosts: vec![crate::models::Host {
+                id: "h1".into(),
+                name: "h1".into(),
+                target: "dev@example.com".into(),
+                enabled: true,
+                ..Default::default()
+            }],
+            sources: vec![source.clone(), remote_source.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+
+    // 1. Live session finishes -> tracked in channel_sessions.
+    let pid = std::process::id();
+    let start = crate::sessions::focus_target(pid, 0)["ancestors"][0]["start"]
+        .as_u64()
+        .unwrap_or(1);
+    let mut s = live(&source, Phase::Complete);
+    s.pid = Some(pid);
+    s.process_start = Some(start);
+    s.control_process = Some(crate::sessions::ControlProcess { pid, start });
+    let first = observe(&store, s.clone());
+    // Simulate > 110s elapsed since completion (past 90s expired + 20s freshness cutoff).
+    let stale_at = now() - 120;
+    store
+        .db
+        .execute(
+            "UPDATE channel_sessions SET observed_at=?1 WHERE id=?2",
+            params![stale_at, first.session.id],
+        )
+        .unwrap();
+    let events_before: i64 = store
+        .db
+        .query_row("SELECT count(*) FROM channel_events", [], |r| r.get(0))
+        .unwrap();
+
+    // 2. Observer now sees it in settled_sessions (expired=true) with a live process:
+    // observed_at refreshes without emitting a duplicate notification.
+    let mut settled = s.clone();
+    settled.expired = true;
+    db::observe(
+        &store,
+        &Snapshot {
+            settled_sessions: vec![settled.clone()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let refreshed = db::session(&store.db, &c.epoch, &first.session.id)
+        .unwrap()
+        .unwrap();
+    assert!(now() - refreshed.observed_at <= 5);
+    let events_after: i64 = store
+        .db
+        .query_row("SELECT count(*) FROM channel_events", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(events_before, events_after);
+
+    // Replying after 120s must not be blocked as stale; on macOS it enters desktop automation.
+    ingest(
+        &store,
+        incoming("late-reply", &format!("/send {} 继续", refreshed.key), ""),
+    );
+    if cfg!(target_os = "macos") {
+        assert_eq!(command_status(&store, "late-reply"), "automation");
+    } else {
+        let reason: String = store
+            .db
+            .query_row(
+                "SELECT reason FROM channel_commands WHERE reply_to='late-reply'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!reason.contains("缺少原终端的最新状态"), "{reason}");
+    }
+
+    // 3. A dead historical expired session (no live process) is never imported into channel_sessions.
+    let mut dead_old = live(&source, Phase::Complete);
+    dead_old.id = "dead-old-session".into();
+    dead_old.native_session = "00000000-0000-7000-8000-000000000099".into();
+    dead_old.expired = true;
+    db::observe(
+        &store,
+        &Snapshot {
+            settled_sessions: vec![dead_old.clone()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        db::session(&store.db, &c.epoch, &dead_old.id)
+            .unwrap()
+            .is_none()
+    );
+
+    // 4. Once the live expired terminal process exits, process info is cleared and observed_at stops bumping.
+    let mut exited = settled.clone();
+    exited.pid = None;
+    exited.process_start = None;
+    exited.control_process = None;
+    db::observe(
+        &store,
+        &Snapshot {
+            settled_sessions: vec![exited.clone()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let cleared = db::session(&store.db, &c.epoch, &first.session.id)
+        .unwrap()
+        .unwrap();
+    assert!(cleared.process.is_none());
+    store
+        .db
+        .execute(
+            "UPDATE channel_sessions SET observed_at=?1 WHERE id=?2",
+            params![stale_at, first.session.id],
+        )
+        .unwrap();
+    db::observe(
+        &store,
+        &Snapshot {
+            settled_sessions: vec![exited],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let frozen: i64 = store
+        .db
+        .query_row(
+            "SELECT observed_at FROM channel_sessions WHERE id=?1",
+            [&first.session.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(frozen, stale_at);
+
+    // 5. A degraded remote SSH host must not refresh observed_at for its expired settled session.
+    let mut remote = live(&remote_source, Phase::Complete);
+    remote.machine_id = "h1".into();
+    remote.control_process = Some(crate::sessions::ControlProcess {
+        pid: 777,
+        start: 888,
+    });
+    let checked = now() as u64;
+    db::observe(
+        &store,
+        &Snapshot {
+            sessions: vec![remote.clone()],
+            sources: vec![crate::sessions::SourceHealth {
+                source_id: remote_source.id.clone(),
+                provider: remote_source.provider.clone(),
+                machine_id: "h1".into(),
+                state: "healthy".into(),
+                checked_at: checked,
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    store
+        .db
+        .execute(
+            "UPDATE channel_sessions SET observed_at=?1 WHERE id=?2",
+            params![stale_at, remote.id],
+        )
+        .unwrap();
+    remote.expired = true;
+    db::observe(
+        &store,
+        &Snapshot {
+            settled_sessions: vec![remote.clone()],
+            sources: vec![crate::sessions::SourceHealth {
+                source_id: remote_source.id.clone(),
+                provider: remote_source.provider.clone(),
+                machine_id: "h1".into(),
+                state: "degraded".into(),
+                error: Some("ssh offline".into()),
+                checked_at: now() as u64,
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let remote_observed: i64 = store
+        .db
+        .query_row(
+            "SELECT observed_at FROM channel_sessions WHERE id=?1",
+            [&remote.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(remote_observed, stale_at);
+}

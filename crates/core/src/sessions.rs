@@ -191,6 +191,11 @@ pub struct SourceHealth {
 #[serde(default, rename_all = "camelCase")]
 pub struct Snapshot {
     pub sessions: Vec<LiveSession>,
+    /// Terminal sessions past the 90s UI cutoff that are still observed on a healthy source.
+    /// Hidden from serialized `sessions` (UI/pet/webhooks), but passed to channel/interaction
+    /// observers so live idle terminals keep fresh `observed_at`.
+    #[serde(skip)]
+    pub settled_sessions: Vec<LiveSession>,
     pub unavailable: bool,
     pub sources: Vec<SourceHealth>,
 }
@@ -253,6 +258,7 @@ impl Snapshot {
         }
     }
     fn finish(&mut self) {
+        self.sessions.append(&mut self.settled_sessions);
         let paths: HashMap<_, _> = self
             .sessions
             .iter()
@@ -452,6 +458,58 @@ impl Snapshot {
                             return;
                         }
                     }
+                    if s.provider == "antigravity" {
+                        // AGY does not emit a Stop hook on manual cancel, and on a fatal error
+                        // while a background step is running it emits Stop(failed=true, fullyIdle=false).
+                        // Let an explicit DB ERROR/USER_CANCELED override a stale hook of the same turn,
+                        // while inheriting the hook's turn identity so channel state_key stays stable.
+                        let agy_settled = |db: &LiveSession, hook: &LiveSession| {
+                            db.evidence == "database"
+                                && matches!(db.phase, Phase::Interrupted | Phase::Failed)
+                                && hook.evidence == "hook"
+                                && hook.phase != Phase::NeedsInput
+                                && hook.phase != db.phase
+                                && (!hook.phase.terminal() || hook.event_at <= db.event_at)
+                                && hook.turn_started_at <= db.event_at.saturating_add(2_000)
+                        };
+                        // When hook and DB report the same terminal outcome for the same turn,
+                        // keep the hook consistently so WAL mtime bumps do not flip turn_id.
+                        let agy_same_terminal = |hook: &LiveSession, db: &LiveSession| {
+                            hook.evidence == "hook"
+                                && db.evidence == "database"
+                                && hook.phase.terminal()
+                                && hook.phase == db.phase
+                                && hook.turn_started_at <= db.event_at.saturating_add(2_000)
+                                && db.event_at <= hook.event_at.saturating_add(5_000)
+                        };
+                        if agy_settled(old, &s) {
+                            if !s.phase.terminal() && !s.turn_id.is_empty() {
+                                old.turn_id.clone_from(&s.turn_id);
+                                if s.turn_started_at > 0 {
+                                    old.turn_started_at = s.turn_started_at;
+                                }
+                            }
+                            return;
+                        }
+                        if agy_settled(&s, old) {
+                            let mut settled = s.clone();
+                            if !old.phase.terminal() && !old.turn_id.is_empty() {
+                                settled.turn_id.clone_from(&old.turn_id);
+                                if old.turn_started_at > 0 {
+                                    settled.turn_started_at = old.turn_started_at;
+                                }
+                            }
+                            *old = settled;
+                            return;
+                        }
+                        if agy_same_terminal(old, &s) {
+                            return;
+                        }
+                        if agy_same_terminal(&s, old) {
+                            *old = s.clone();
+                            return;
+                        }
+                    }
                     // A parallel transcript update does not answer a native
                     // database or hook permission request.
                     if matches!(old.evidence.as_str(), "database" | "hook")
@@ -609,11 +667,19 @@ impl Snapshot {
                 }
                 main
             })
-            // A settled record is removed only after it had the chance to
-            // supersede an older active record of the same session (e.g. a
-            // Claude SessionEnd hook versus a transcript without a process).
-            .filter(|s| !(s.expired && s.phase.terminal()))
-            .collect();
+            // A settled record is moved out of visible sessions only after it had
+            // the chance to supersede an older active record of the same session
+            // (e.g. a Claude SessionEnd hook versus a transcript without a process).
+            // Retain expired terminal rows in `settled_sessions` so channel and
+            // interaction observers can keep `observed_at` fresh while the terminal
+            // process stays alive.
+            .collect::<Vec<_>>();
+        let (settled, visible): (Vec<_>, Vec<_>) = self
+            .sessions
+            .drain(..)
+            .partition(|s| s.expired && s.phase.terminal());
+        self.sessions = visible;
+        self.settled_sessions = settled;
         self.sessions.sort_by_key(|s| {
             (
                 s.phase.priority(),
@@ -621,6 +687,8 @@ impl Snapshot {
                 s.id.clone(),
             )
         });
+        self.settled_sessions
+            .sort_by_key(|s| (std::cmp::Reverse(s.updated_at), s.id.clone()));
         self.unavailable |= self.sources.iter().any(|s| s.state != "healthy");
     }
 }
@@ -640,6 +708,8 @@ struct FileBatch {
     hook: bool,
     session: String,
     steps: Option<Vec<(i64, i64, i64)>>,
+    agy_termination: Option<(u64, i64)>,
+    parent_session: String,
     alive: Option<bool>,
     database: bool,
     continuation: Value,
@@ -968,10 +1038,12 @@ impl Reader {
             }
             let database = f.database || f.steps.is_some();
             if let Some(steps) = f.steps {
-                let (phase, turn) = session_events::agy_steps(&steps);
+                let (phase, turn) =
+                    session_events::agy_steps_with_termination(&steps, f.agy_termination);
                 cursor.activity.phase = phase;
                 cursor.activity.turn = turn;
                 cursor.activity.session = f.session;
+                cursor.activity.parent_session = f.parent_session;
                 cursor.activity.at = f.activity_at.saturating_mul(1000);
             }
             for mut event in f.events {
@@ -1213,6 +1285,59 @@ impl Reader {
                 expired,
                 ..Default::default()
             });
+        }
+        // AGY hooks omit parentSessionId while each subagent's conversation DB records
+        // parentConversationId in trajectory_metadata_blob. Propagate it onto hook rows
+        // so subagents never collide with their parent's control process.
+        if source.provider == "antigravity" {
+            let machine = source.host_id.as_deref().unwrap_or("local");
+            let mut parents: HashMap<String, String> = self
+                .cursors
+                .values()
+                .filter(|c| !c.activity.session.is_empty() && !c.activity.parent_session.is_empty())
+                .map(|c| {
+                    (
+                        c.activity.session.clone(),
+                        crate::models::hash(&format!(
+                            "{machine}:{}:{}",
+                            source.provider, c.activity.parent_session
+                        )),
+                    )
+                })
+                .collect();
+            let known_db: HashSet<String> = self
+                .cursors
+                .iter()
+                .filter(|(k, c)| k.ends_with(".db") && !c.activity.session.is_empty())
+                .map(|(_, c)| c.activity.session.clone())
+                .collect();
+            let conv_dir = source
+                .host_id
+                .is_none()
+                .then(|| crate::antigravity::directory(&expand(&source.path)))
+                .flatten();
+            for session in &mut out.sessions {
+                if !session.parent_id.is_empty() {
+                    continue;
+                }
+                if let Some(parent_id) = parents.get(&session.native_session) {
+                    session.parent_id.clone_from(parent_id);
+                    continue;
+                }
+                if session.evidence == "hook"
+                    && !known_db.contains(&session.native_session)
+                    && let Some(dir) = &conv_dir
+                    && crate::channels::codex::valid_id(&session.native_session)
+                {
+                    let db_path = dir.join(format!("{}.db", session.native_session));
+                    if let Some(parent) = agy_db_parent(&db_path, &session.native_session) {
+                        let parent_id =
+                            crate::models::hash(&format!("{machine}:{}:{parent}", source.provider));
+                        parents.insert(session.native_session.clone(), parent_id.clone());
+                        session.parent_id = parent_id;
+                    }
+                }
+            }
         }
         // A legacy hook may lack source metadata while its native log has it.
         // Suppress both projections, including descendants of an excluded run.
@@ -1775,6 +1900,8 @@ impl Reader {
                         );
                         let mut cached = row.clone();
                         cached.steps = None;
+                        cached.agy_termination = None;
+                        cached.parent_session.clear();
                         cached.reset = false;
                         cached.events.clear();
                         self.databases.insert(path.clone(), (before, cached));
@@ -2385,16 +2512,61 @@ fn read_db(path: &Path) -> anyhow::Result<FileBatch> {
             )
         })
         .unwrap_or(0);
+    let agy_termination = db
+        .query_row(
+            "SELECT data FROM executor_metadata ORDER BY idx DESC LIMIT 1",
+            [],
+            |r| r.get::<_, Vec<u8>>(0),
+        )
+        .ok()
+        .and_then(|raw| crate::antigravity::executor_termination(&raw));
+    let parent_session = db
+        .query_row(
+            "SELECT data FROM trajectory_metadata_blob WHERE id='main' LIMIT 1",
+            [],
+            |r| r.get::<_, Vec<u8>>(0),
+        )
+        .ok()
+        .and_then(|raw| crate::antigravity::parent_conversation_id(&raw))
+        .filter(|parent| parent != &session)
+        .unwrap_or_default();
     Ok(FileBatch {
         key: path.to_string_lossy().into_owned(),
         modified: modified(path),
         activity_at,
         session,
         steps: Some(steps),
+        agy_termination,
+        parent_session,
         reset: true,
         database: true,
         ..Default::default()
     })
+}
+fn agy_db_parent(path: &Path, expected_session: &str) -> Option<String> {
+    let db = rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    db.busy_timeout(Duration::from_millis(100)).ok()?;
+    let _ = db.execute_batch("PRAGMA query_only=ON");
+    let session: String = db
+        .query_row("SELECT cascade_id FROM trajectory_meta LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .ok()?;
+    if session != expected_session {
+        return None;
+    }
+    let raw: Vec<u8> = db
+        .query_row(
+            "SELECT data FROM trajectory_metadata_blob WHERE id='main' LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .ok()?;
+    crate::antigravity::parent_conversation_id(&raw).filter(|parent| parent != expected_session)
 }
 pub(crate) fn database_fingerprint(path: &Path) -> String {
     [
@@ -2845,7 +3017,7 @@ impl SessionMonitor {
         &mut self,
         settings: &Settings,
         store: &crate::store::Store,
-        codex_only: bool,
+        failure_only: bool,
     ) -> Snapshot {
         let sources: Vec<_> = settings
             .sources
@@ -2854,7 +3026,7 @@ impl SessionMonitor {
                 s.host_id.is_none()
                     && s.subscription.is_none()
                     && settings.source_enabled(s)
-                    && (!codex_only || s.provider == "codex")
+                    && (!failure_only || matches!(s.provider.as_str(), "codex" | "antigravity"))
                     && matches!(
                         s.provider.as_str(),
                         "codex" | "claude" | "antigravity" | "kimi" | "zcode"
@@ -3060,15 +3232,26 @@ impl SessionMonitor {
                         ..Default::default()
                     }));
             }
-            snapshot.sessions.extend(
+            for session in &worker.snapshot.sessions {
+                let age = now.saturating_sub(session.updated_at);
+                if session.phase.terminal() {
+                    if age < 90 {
+                        snapshot.sessions.push(session.clone());
+                    } else if age < 86400 {
+                        let mut settled = session.clone();
+                        settled.expired = true;
+                        snapshot.settled_sessions.push(settled);
+                    }
+                } else if age < 3600 {
+                    snapshot.sessions.push(session.clone());
+                }
+            }
+            snapshot.settled_sessions.extend(
                 worker
                     .snapshot
-                    .sessions
+                    .settled_sessions
                     .iter()
-                    .filter(|s| {
-                        now.saturating_sub(s.updated_at)
-                            < if s.phase.terminal() { 90 } else { 3600 }
-                    })
+                    .filter(|s| now.saturating_sub(s.updated_at) < 86400)
                     .cloned(),
             );
             snapshot.sources.extend(worker.snapshot.sources.clone());
@@ -3988,6 +4171,171 @@ mod adapter_tests {
                 .phase,
             Phase::NeedsInput
         );
+    }
+    #[test]
+    fn agy_subagent_parent_id_propagates_from_database_to_hook_rows() {
+        let temp = tempfile::tempdir().unwrap();
+        let agy_home = temp.path().join("antigravity-cli");
+        let conv_dir = agy_home.join("conversations");
+        fs::create_dir_all(&conv_dir).unwrap();
+        let parent_id = "00000000-0000-7000-8000-000000000021";
+        let sub_id = "00000000-0000-7000-8000-000000000022";
+        let db_path = conv_dir.join(format!("{sub_id}.db"));
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        let mut blob = vec![(5u8 << 3) | 2, parent_id.len() as u8];
+        blob.extend_from_slice(parent_id.as_bytes());
+        db.execute_batch(
+            "CREATE TABLE trajectory_meta(cascade_id TEXT);
+             CREATE TABLE steps(idx INTEGER, step_type INTEGER, status INTEGER);
+             CREATE TABLE trajectory_metadata_blob(id TEXT, data BLOB);",
+        )
+        .unwrap();
+        db.execute("INSERT INTO trajectory_meta VALUES(?1)", [sub_id])
+            .unwrap();
+        db.execute("INSERT INTO steps VALUES(0,101,3),(1,15,3)", [])
+            .unwrap();
+        db.execute(
+            "INSERT INTO trajectory_metadata_blob VALUES('main', ?1)",
+            [blob],
+        )
+        .unwrap();
+
+        let batch_row = read_db(&db_path).unwrap();
+        assert_eq!(batch_row.parent_session, parent_id);
+
+        // Even when the subagent's DB row expires (> 180s in Unknown phase) or is absent
+        // from the current batch, its hook row still receives the parent_id hash.
+        let source = source(&agy_home, "antigravity");
+        let expected_parent = crate::models::hash(&format!("local:antigravity:{parent_id}"));
+        let mut reader = Reader::default();
+        let hook_only = SourceBatch {
+            files: vec![FileBatch {
+                key: temp.path().join("hook.jsonl").to_string_lossy().into(),
+                modified: 10_000,
+                hook: true,
+                events: vec![session_events::Event {
+                    kind: "Stop".into(),
+                    at: 10_000_000,
+                    session: sub_id.into(),
+                    failed: true,
+                    fully_idle: Some(true),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let snap = reader.consume(&source, hook_only, 10_050, 10_050, "local", None);
+        assert_eq!(snap.sessions.len(), 1);
+        assert_eq!(snap.sessions[0].native_session, sub_id);
+        assert_eq!(snap.sessions[0].parent_id, expected_parent);
+    }
+    #[test]
+    fn agy_settled_database_overrides_stale_hook_and_keeps_expired_live_settled_sessions() {
+        let base_id = "local:antigravity:session-1".to_string();
+        let make_hook =
+            |phase: Phase, background: bool, turn_started_at: u64, event_at: u64| LiveSession {
+                id: base_id.clone(),
+                source_id: "local-agy".into(),
+                provider: "antigravity".into(),
+                machine_id: "local".into(),
+                native_session: "session-1".into(),
+                evidence: "hook".into(),
+                phase,
+                background,
+                turn_id: "1796000000000-7".into(),
+                turn_started_at,
+                event_at,
+                updated_at: event_at / 1000,
+                pid: Some(4242),
+                process_start: Some(999),
+                control_process: Some(ControlProcess {
+                    pid: 4242,
+                    start: 999,
+                }),
+                ..Default::default()
+            };
+        let make_db = |phase: Phase, event_at: u64, expired: bool| LiveSession {
+            id: base_id.clone(),
+            source_id: "local-agy".into(),
+            provider: "antigravity".into(),
+            machine_id: "local".into(),
+            native_session: "session-1".into(),
+            evidence: "database".into(),
+            phase,
+            turn_id: "step-366".into(),
+            event_at,
+            updated_at: event_at / 1000,
+            expired,
+            ..Default::default()
+        };
+
+        // 1. Manual cancel (no Stop hook) + Error 524 during background step (Stop failed, fullyIdle=false):
+        // DB Failed/Interrupted overrides stale hook regardless of push order, clears background,
+        // inherits hook turn_id/turn_started_at, and preserves pid/control_process.
+        for (db_phase, hook_bg) in [(Phase::Interrupted, false), (Phase::Failed, true)] {
+            for reversed in [false, true] {
+                let hook = make_hook(Phase::Working, hook_bg, 10_000_500, 10_005_900);
+                let db = make_db(db_phase, 10_005_000, false);
+                let mut snap = Snapshot {
+                    sessions: if reversed {
+                        vec![db, hook]
+                    } else {
+                        vec![hook, db]
+                    },
+                    ..Default::default()
+                };
+                snap.finish();
+                assert_eq!(snap.sessions.len(), 1);
+                let s = &snap.sessions[0];
+                assert_eq!(s.phase, db_phase);
+                assert!(!s.background);
+                assert_eq!(s.turn_id, "1796000000000-7");
+                assert_eq!(s.turn_started_at, 10_000_500);
+                assert_eq!(s.pid, Some(4242));
+                assert!(s.control_process.is_some());
+            }
+        }
+
+        // 2. When hook and DB both report the same terminal phase, keep hook so WAL mtime bumps
+        // never flip turn_id between hook and DB formats.
+        let mut same = Snapshot {
+            sessions: vec![
+                make_hook(Phase::Failed, false, 10_000_500, 10_005_500),
+                make_db(Phase::Failed, 10_008_000, false),
+            ],
+            ..Default::default()
+        };
+        same.finish();
+        assert_eq!(same.sessions[0].evidence, "hook");
+        assert_eq!(same.sessions[0].turn_id, "1796000000000-7");
+
+        // 3. A newer turn started after the DB error immediately returns to Working.
+        let mut resumed = Snapshot {
+            sessions: vec![
+                make_db(Phase::Failed, 10_005_000, false),
+                make_hook(Phase::Working, false, 10_010_000, 10_010_500),
+            ],
+            ..Default::default()
+        };
+        resumed.finish();
+        assert_eq!(resumed.sessions[0].phase, Phase::Working);
+
+        // 4. An expired settled DB row stays hidden from visible sessions yet moves into
+        // settled_sessions with the hook's live process preserved.
+        let mut expired = Snapshot {
+            sessions: vec![
+                make_hook(Phase::Working, true, 10_000_500, 10_005_900),
+                make_db(Phase::Failed, 10_005_000, true),
+            ],
+            ..Default::default()
+        };
+        expired.finish();
+        assert!(expired.sessions.is_empty());
+        assert_eq!(expired.settled_sessions.len(), 1);
+        assert_eq!(expired.settled_sessions[0].phase, Phase::Failed);
+        assert_eq!(expired.settled_sessions[0].pid, Some(4242));
+        assert!(expired.settled_sessions[0].control_process.is_some());
     }
     #[test]
     fn watcher_path_aliases_share_one_database_cache_entry() {

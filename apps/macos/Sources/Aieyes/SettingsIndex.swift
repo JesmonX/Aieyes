@@ -53,7 +53,7 @@ enum SettingsIndex {
 
     #if DEBUG
     private static let developmentEntries = [
-        Entry(title: "Codex 失败后自动继续（开发版）", category: "general", page: "desktop", keywords: ["retry", "resume", "失败", "中断"]),
+        Entry(title: "Codex / Antigravity 失败后自动继续（开发版）", category: "general", page: "desktop", keywords: ["retry", "resume", "codex", "antigravity", "agy", #"失败"#, #"中断"#]),
     ]
     #else
     private static let developmentEntries: [Entry] = []

@@ -310,3 +310,54 @@ fn recovery_rechecks_open_pane_account_turn_and_queue_and_claims_one_send() {
     stop.send(()).unwrap();
     worker.join().unwrap();
 }
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+fn tick_cleanup_isolates_quota_and_failure_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let mut monitor = SessionMonitor::default();
+    let insert_jobs = || {
+        store
+            .db
+            .execute(
+                "INSERT OR REPLACE INTO quota_resume_jobs(id,account,attempted,ready_at,payload) VALUES
+                    ('quota-q','antigravity:acct',0,?1,'{}'),
+                    ('quota-f','',0,?1,'{}')",
+                [crate::models::now()],
+            )
+            .unwrap();
+    };
+    let exists = |id: &str| -> bool {
+        store
+            .db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM quota_resume_jobs WHERE id=?1)",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+
+    // With only dev failure auto-resume enabled, pending quota jobs are cleared while failure jobs survive.
+    insert_jobs();
+    let failure_only = Settings {
+        quota_auto_resume: false,
+        codex_failure_auto_resume: true,
+        ..Settings::default()
+    };
+    tick(&store, &failure_only, &mut monitor).unwrap();
+    assert!(!exists("quota-q"));
+    assert!(exists("quota-f"));
+
+    // With only quota auto-resume enabled, pending failure jobs are cleared while quota jobs survive.
+    insert_jobs();
+    let quota_only = Settings {
+        quota_auto_resume: true,
+        codex_failure_auto_resume: false,
+        ..Settings::default()
+    };
+    tick(&store, &quota_only, &mut monitor).unwrap();
+    assert!(exists("quota-q"));
+    assert!(!exists("quota-f"));
+}

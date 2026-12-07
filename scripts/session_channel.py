@@ -454,11 +454,64 @@ def codebuddy(rows, waiting, asked):
     return out
 
 
+def antigravity_user_text(raw):
+    """Antigravity wraps CLI user prompts in `<USER_REQUEST>...</USER_REQUEST>` plus metadata tags."""
+    if '<USER_REQUEST>' in raw:
+        rest = raw.split('<USER_REQUEST>', 1)[1]
+        if '</USER_REQUEST>' in rest:
+            return rest.rsplit('</USER_REQUEST>', 1)[0].strip()
+    return raw
+
+
+def antigravity(rows, waiting):
+    """Antigravity writes one row per step; the planner's tool calls start in order."""
+    out, calls, finished = dict(text='', question='', userText='', userAt=0), [], 0
+    for v in rows:
+        kind = v.get('type')
+        if kind == 'USER_INPUT':
+            out.update(
+                userText=antigravity_user_text(string(v.get('content'))),
+                userAt=timestamp(dict(timestamp=v.get('created_at'))),
+                text='',
+            )
+            calls, finished = [], 0
+        elif kind == 'PLANNER_RESPONSE':
+            raw_calls = v.get('tool_calls')
+            calls = raw_calls if isinstance(raw_calls, list) else []
+            finished = 0
+            out['text'] = string(v.get('content')) if not calls else ''
+        elif kind == 'GENERIC':
+            finished += 1
+    if waiting and finished < len(calls) and isinstance(calls[finished], dict):
+        call = calls[finished]
+        args = obj(call.get('args'))
+        raw_questions = args.get('questions')
+        if isinstance(raw_questions, str):
+            try:
+                raw_questions = json.loads(raw_questions)
+            except ValueError:
+                raw_questions = None
+        if not choices(out, raw_questions):
+            tool_name = string(call.get('name'))
+            command = string(args.get('CommandLine'))
+            summary = next((string(args.get(k)) for k in ('toolSummary', 'Description') if string(args.get(k))), '')
+            detail = command or summary or json.dumps(args, ensure_ascii=False)
+            out['question'] = '%s\n%s' % (tool_name, clip(detail, 4000))
+            if tool_name:
+                out['structuredApproval'] = dict(
+                    toolName=tool_name,
+                    reason=summary or tool_name,
+                    command=clip(command or detail, 4000),
+                    details='',
+                )
+    return out
+
+
 def agent_excerpt(source, target):
     """Agents whose record is not a Claude or Codex transcript. None: no reader, or no record."""
     session = target['session']
     provider, native, waiting = session['provider'], session['nativeSession'], session['phase'] == 'needsInput'
-    if provider not in ('kimi', 'grok', 'copilot', 'codebuddy', 'workbuddy'):
+    if provider not in ('antigravity', 'kimi', 'grok', 'copilot', 'codebuddy', 'workbuddy'):
         return None
     root, paths = transcript_paths(source, target)
     paths = [pathlib.Path(p) for p in paths]
@@ -470,6 +523,10 @@ def agent_excerpt(source, target):
             out = kimi(tail_rows(path, root), native, waiting)
         elif not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', native):
             return None
+        elif provider == 'antigravity':
+            base = root.parent if root.name == 'conversations' else root
+            path = base / 'brain' / native / '.system_generated/logs/transcript.jsonl'
+            out = antigravity(records(path, base, target)[0], waiting)
         elif provider in ('grok', 'copilot'):
             path = next(p for p in paths if p.name == 'events.jsonl' and p.parent.name == native)
             rows = records(path, root, target)[0]

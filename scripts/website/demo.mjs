@@ -10,15 +10,15 @@ import {execFileSync} from 'node:child_process';
 // native state belongs to exactly one stop.
 export const TOUR={
   main:[
-    {id:'overview',mac:['overview','overview-collapsed']},
-    {id:'sessions',mac:['overview-sessions','overview-sessions-collapsed']},
+    {id:'overview',mac:['overview','overview-collapsed','overview-sessions','overview-sessions-collapsed']},
     {id:'analytics',mac:['analytics']},
     {id:'servers',mac:['servers']},
+    {id:'sessions',mac:['sessions']},
     {id:'accounts',mac:['accounts','accounts-claude','accounts-antigravity']},
     {id:'machines',mac:['machines']},
     {id:'prices',mac:['prices']},
     {id:'wakeups',mac:['wakeups']},
-    {id:'settings',mac:['settings','settings-desktop','settings-network','settings-refresh','settings-notifications','settings-advanced','settings-updates']},
+    {id:'settings',mac:['settings','settings-panel','settings-desktop','settings-system','settings-network','settings-refresh','settings-notifications','settings-webhooks','settings-channels','settings-advanced','settings-updates']},
     {id:'setup',mac:['setup']},
   ],
   panel:[
@@ -32,7 +32,7 @@ const SETTINGS_TABS={integrations:'integrations',servers:'hosts',prices:'prices'
 // The same place in the desktop frontend, as bridge.js `go` takes it.
 function appView(view,where){
   if(view.page==='agent')return {page:'agent',sessions:view.sessions};
-  if(['analysis','servers','setup'].includes(view.page))return {page:view.page};
+  if(['analysis','servers','sessions','setup'].includes(view.page))return {page:view.page};
   const tab=view.page==='settings'?SETTINGS_TABS[view.tab]:null;
   if(!tab)throw new Error(`${where}: no desktop page for ${JSON.stringify(view)}`);
   return {page:'settings',tab,...(tab==='integrations'?{agent:view.agent}:tab==='general'?{section:view.general}:{})};
@@ -60,9 +60,10 @@ function seed(root,language,version){
     if(zh)row.task.name='工作日唤醒';
     if(row.deployment){row.deployment.task=row.task;row.deployment.target=local;}
   }
-  const pet={id:'yuexinmiao1',displayName:zh?'月薪喵':'Yuexinmiao',contentHash:'website-demo',spritePath:'website-demo',spriteVersionNumber:1,rows:3,cellWidth:192,cellHeight:208,libraryId:'website-yuexinmiao',creator:'kiffin',source:'codex-pet.org',importedAt:'2026-10-21T12:00:00Z'};
+  const pet={id:'digimon-agumon-koromon',displayName:zh?'滚球兽':'Koromon',contentHash:'website-demo',spritePath:'website-demo',spriteVersionNumber:1,rows:4,columns:6,cellWidth:192,cellHeight:208,libraryId:'website-koromon',creator:'Aieyes',source:zh?'数码兽 · 亚古兽进化系':'Digimon Agumon Line',importedAt:'2026-12-06T12:00:00Z'};
   const data={
-    platform:'windows',scenario:'website',version,stamp,settings,prices:raw.prices,hosts:raw.hosts,wakeups:raw.wakeups,network:raw.network,sessions,usage,
+    platform:'windows',scenario:'website',version,stamp,settings,prices:raw.prices,hosts:raw.hosts,hostHistory:raw.hostHistory,wakeups:raw.wakeups,network:raw.network,sessions,usage,
+    digimon:raw.digimonStatus,
     dashboard:Object.fromEntries(['generatedAt','summary','quotas','quotaOrder','quotaEstimates','creditEstimates','pricingGaps'].map(key=>[key,dashboard[key]])),
     petLibrary:{pets:[pet],selectedLibraryId:pet.libraryId,warnings:[]},
   };
@@ -103,7 +104,8 @@ export function buildDemo({root,source,out}){
     if(stamp!==undefined&&stamp!==data.stamp)throw new Error('Demo languages disagree on the synthetic time');
     stamp=data.stamp;fs.writeFileSync(path.join(out,'demo',`data.${language}.json`),text);
   }
-  fs.writeFileSync(path.join(app,'demo-config.js'),`window.AieyesDemoConfig=${JSON.stringify({stamp,data:'../data.{language}.json',pet:'/pet-spritesheet.webp'})};\n`);
+  const petHash=createHash('sha256').update(fs.readFileSync(path.join(source,'public/pet-spritesheet.webp'))).digest('hex').slice(0,12);
+  fs.writeFileSync(path.join(app,'demo-config.js'),`window.AieyesDemoConfig=${JSON.stringify({stamp,data:'../data.{language}.json',pet:`/pet-spritesheet.webp?v=${petHash}`})};\n`);
 
   const manifest=JSON.parse(fs.readFileSync(path.join(source,'demo/macos.json'),'utf8')),hash=createHash('sha256');
   hash.update(JSON.stringify(manifest));

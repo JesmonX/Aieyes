@@ -3206,7 +3206,7 @@ pub(crate) fn open_digimon_intro(app: &AppHandle, preview: bool) -> Result<(), S
     };
     let window = WebviewWindowBuilder::new(app, "digimon-intro", WebviewUrl::App(url.into()))
         .title(crate::localization::label("数码兽桌宠"))
-        .inner_size(560.0, 520.0)
+        .inner_size(620.0, 610.0)
         .resizable(false)
         .maximizable(false)
         .minimizable(false)

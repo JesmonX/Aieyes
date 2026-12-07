@@ -268,6 +268,12 @@ pub fn observe(store: &Store, snapshot: &Snapshot) -> Result<()> {
         .sessions
         .iter()
         .filter(|s| !s.background && !s.expired && !s.native_session.is_empty())
+        .chain(
+            snapshot
+                .settled_sessions
+                .iter()
+                .filter(|s| !s.background && !s.native_session.is_empty()),
+        )
     {
         let key = state_key(s);
         let observed_at = snapshot
@@ -277,16 +283,44 @@ pub fn observe(store: &Store, snapshot: &Snapshot) -> Result<()> {
             .filter(|h| h.error.is_none() && h.state != "connecting")
             .map(|h| h.checked_at as i64)
             .unwrap_or(if s.machine_id == "local" { at } else { 0 });
-        let existing: Option<(String, i64)> = tx
+        if s.expired && observed_at == 0 {
+            continue;
+        }
+        let process = s.control_process.or_else(|| {
+            s.pid
+                .zip(s.process_start)
+                .filter(|(pid, start)| *pid > 0 && *start > 0)
+                .map(|(pid, start)| crate::sessions::ControlProcess { pid, start })
+        });
+        let existing: Option<(String, i64, String)> = tx
             .query_row(
-                "SELECT state_key,observed_at FROM interaction_sessions WHERE id=?1",
+                "SELECT state_key,observed_at,payload FROM interaction_sessions WHERE id=?1",
                 [&s.id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        if existing
+        let changed = existing
             .as_ref()
-            .is_some_and(|(old_key, old_at)| *old_key == key && observed_at - *old_at < 5)
+            .is_none_or(|(old_key, _, _)| *old_key != key);
+        let prior = existing
+            .as_ref()
+            .and_then(|(_, _, raw)| serde_json::from_str::<Session>(raw).ok());
+        let process_changed = prior
+            .as_ref()
+            .is_some_and(|old| old.process != process || old.session.pid != s.pid);
+        if s.expired {
+            if existing.is_none() && process.is_none() {
+                continue;
+            }
+            if !changed && !process_changed && process.is_none() {
+                continue;
+            }
+        }
+        if !changed
+            && !process_changed
+            && existing
+                .as_ref()
+                .is_some_and(|(_, old_at, _)| observed_at - *old_at < 5)
         {
             continue;
         }
@@ -294,7 +328,7 @@ pub fn observe(store: &Store, snapshot: &Snapshot) -> Result<()> {
         // (the next approval of a Codex turn) is a new one and must not be shown as submitted.
         if existing
             .as_ref()
-            .is_some_and(|(old_key, _)| *old_key != key)
+            .is_some_and(|(old_key, _, _)| *old_key != key)
         {
             forget_answer_unless(&tx, &s.id, &key)?;
         }
@@ -307,11 +341,6 @@ pub fn observe(store: &Store, snapshot: &Snapshot) -> Result<()> {
                 .flat_map(|m| m.log_paths.iter().cloned())
                 .collect()
         };
-        let process = s.control_process.or_else(|| {
-            s.pid
-                .zip(s.process_start)
-                .map(|(pid, start)| crate::sessions::ControlProcess { pid, start })
-        });
         let row = Session {
             key: format!("s{}", &crate::models::hash(&s.id)[..10]),
             state_key: key.clone(),
@@ -4519,5 +4548,77 @@ mod tests {
                 .iter()
                 .any(|e| e.0 == "finished-text-bare")
         );
+    }
+
+    #[test]
+    fn expired_live_settled_session_keeps_interaction_fresh_until_process_exits() {
+        let (_dir, store, source) = fixture("antigravity");
+        let mut live = make_session(&source, NATIVE, Phase::Complete);
+        live.pid = Some(std::process::id());
+        live.process_start = Some(12345);
+        live.control_process = Some(crate::sessions::ControlProcess {
+            pid: std::process::id(),
+            start: 12345,
+        });
+        let initial = watch(&store, &live);
+        let stale_at = now() - 120;
+        store
+            .db
+            .execute(
+                "UPDATE interaction_sessions SET observed_at=?1 WHERE id=?2",
+                params![stale_at, initial.session.id],
+            )
+            .unwrap();
+        let mut settled = live.clone();
+        settled.expired = true;
+        observe(
+            &store,
+            &Snapshot {
+                settled_sessions: vec![settled.clone()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let refreshed = session(&store.db, &initial.session.id).unwrap().unwrap();
+        assert!(now() - refreshed.observed_at <= 5);
+
+        let mut exited = settled;
+        exited.pid = None;
+        exited.process_start = None;
+        exited.control_process = None;
+        observe(
+            &store,
+            &Snapshot {
+                settled_sessions: vec![exited.clone()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        store
+            .db
+            .execute(
+                "UPDATE interaction_sessions SET observed_at=?1 WHERE id=?2",
+                params![stale_at, initial.session.id],
+            )
+            .unwrap();
+        observe(
+            &store,
+            &Snapshot {
+                settled_sessions: vec![exited],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let frozen_at: i64 = store
+            .db
+            .query_row(
+                "SELECT observed_at FROM interaction_sessions WHERE id=?1",
+                [&initial.session.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let frozen = session(&store.db, &initial.session.id).unwrap().unwrap();
+        assert_eq!(frozen_at, stale_at);
+        assert!(frozen.process.is_none());
     }
 }

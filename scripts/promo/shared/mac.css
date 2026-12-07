@@ -1,0 +1,178 @@
+/* Shared authentic macOS desktop stage stylesheet for Aieyes v0.2.25 promo videos (1920x1080). */
+:root{
+  --bg:#f4f5f9;--text:#1c1d24;--muted:#686d7e;--faint:#9498aa;
+  --violet:#7a5af5;--cyan:#138f93;--blue:#3a6fdc;--pink:#e2549b;--green:#23905f;--orange:#d47728;--red:#d13f42;
+  --font:-apple-system,"SF Pro Display","PingFang SC",sans-serif;
+  --ui:-apple-system,"SF Pro Text","PingFang SC",sans-serif;
+  --mono:"SF Mono",Menlo,"PingFang SC",monospace;
+}
+body.dark{
+  --bg:#0d0f17;--text:#f1f2f8;--muted:#9ea3b8;--faint:#6f7489;
+}
+*{box-sizing:border-box;margin:0}
+html,body{width:1920px;height:1080px;overflow:hidden;background:var(--bg);color:var(--text);font-family:var(--font);-webkit-font-smoothing:antialiased}
+#stage{position:absolute;inset:0;overflow:hidden}
+.abs{position:absolute}
+.char{display:inline-block;white-space:pre}
+#desk{position:absolute;left:0;top:0;width:1920px;height:1080px;transform-origin:0 0;overflow:hidden}
+
+/* macOS Sequoia-inspired wallpapers */
+.wall-light{position:absolute;inset:0;background:
+  radial-gradient(1250px 880px at 84% 12%,#dcd2fa 0%,transparent 60%),
+  radial-gradient(1100px 840px at 10% 90%,#cde4f7 0%,transparent 58%),
+  radial-gradient(900px 720px at 56% 58%,#f9e2ed 0%,transparent 64%),
+  linear-gradient(155deg,#f6f7fc,#e5e9f3)}
+.wall-dark{position:absolute;inset:0;background:
+  radial-gradient(1250px 860px at 80% 14%,rgba(122,90,245,.28) 0%,transparent 58%),
+  radial-gradient(1080px 820px at 12% 88%,rgba(19,143,147,.26) 0%,transparent 58%),
+  radial-gradient(880px 680px at 56% 55%,rgba(226,84,155,.16) 0%,transparent 62%),
+  linear-gradient(160deg,#121524,#0b0d16 55%,#131829)}
+
+/* macOS Menu Bar */
+.menubar{position:absolute;left:0;right:0;top:0;height:34px;font:500 15px var(--ui);display:flex;align-items:center;padding:0 20px;gap:24px;z-index:50;backdrop-filter:blur(26px)}
+.menubar.light{background:rgba(250,250,253,.80);border-bottom:1px solid rgba(0,0,0,.07);color:#1d1d1f}
+.menubar.dark{background:rgba(22,24,35,.80);border-bottom:1px solid rgba(255,255,255,.09);color:#f0f1f7}
+.menubar .app{font-weight:700}
+.menubar .clock{position:absolute;right:20px;top:8px;font:500 15px var(--ui);font-variant-numeric:tabular-nums}
+.menubar svg{position:absolute;top:8px}
+
+/* macOS Dock silhouette at bottom center */
+.dock{position:absolute;left:50%;bottom:8px;transform:translateX(-50%);height:52px;padding:6px 13px;border-radius:16px;display:flex;align-items:center;gap:11px;z-index:25;backdrop-filter:blur(24px)}
+.dock.light{background:rgba(255,255,255,.55);box-shadow:0 10px 30px rgba(30,36,60,.14),inset 0 0 0 1px rgba(255,255,255,.7)}
+.dock.dark{background:rgba(28,31,45,.60);box-shadow:0 12px 32px rgba(0,0,0,.45),inset 0 0 0 1px rgba(255,255,255,.12)}
+.dock-icon{width:38px;height:38px;border-radius:10px;display:flex;align-items:center;justify-content:center;font:700 14px var(--mono);color:#fff;position:relative;box-shadow:0 4px 10px rgba(0,0,0,.18)}
+.dock-icon img{width:38px;height:38px;border-radius:10px;display:block}
+.dock-dot{position:absolute;bottom:-5px;left:50%;transform:translateX(-50%);width:4px;height:4px;border-radius:50%}
+.dock.light .dock-dot{background:#333}
+.dock.dark .dock-dot{background:#eef}
+.dock-badge{position:absolute;top:-5px;right:-5px;min-width:19px;height:19px;padding:0 5px;border-radius:10px;background:#ff3b30;color:#fff;font:700 11.5px/19px var(--ui);text-align:center;box-shadow:0 2px 6px rgba(0,0,0,.28)}
+.dock-sep{width:1px;height:32px;background:rgba(128,128,144,.32);margin:0 2px}
+
+/* Windows */
+.window{position:absolute;border-radius:12px;overflow:hidden;transform-origin:0 0}
+.window.light{background:#fff;box-shadow:0 26px 70px rgba(40,44,70,.20),0 0 0 1px rgba(0,0,0,.10)}
+.window.dark{background:#191b24;box-shadow:0 30px 80px rgba(0,0,0,.52),0 0 0 1px rgba(255,255,255,.12)}
+.window.native{background:transparent;border-radius:0;overflow:visible;box-shadow:none}
+.window.native.light{filter:drop-shadow(0 28px 54px rgba(34,40,66,.22))}
+.window.native.dark{filter:drop-shadow(0 30px 62px rgba(0,0,0,.62))}
+.window.native .content{overflow:visible}
+.titlebar{height:36px;position:relative}
+.window.light .titlebar{background:#f1f1f4;border-bottom:1px solid #e0e0e5}
+.window.dark .titlebar{background:#232634;border-bottom:1px solid rgba(255,255,255,.08)}
+.lights{position:absolute;left:14px;top:12px;display:flex;gap:8px}
+.lights i{width:12px;height:12px;border-radius:50%;display:block}
+.titlebar span{position:absolute;left:0;right:0;top:9px;text-align:center;font:600 13.5px var(--ui)}
+.window.light .titlebar span{color:#4a4a50}
+.window.dark .titlebar span{color:#b7bcce}
+.window.inactive .lights i{background:#c5c5ca!important}
+.window.dark.inactive .lights i{background:#454857!important}
+.window.inactive .titlebar span{opacity:.55}
+.content{position:relative;overflow:hidden}
+.content img{display:block;position:absolute;left:0;top:0}
+.hl{position:absolute;border-radius:10px;opacity:0;pointer-events:none}
+
+/* Code Editor (VS Code / Cursor style) */
+.editor{position:absolute;inset:0;display:flex;font:15px/24px var(--mono)}
+.editor.light{background:#fbfbfd;color:#242732}
+.editor.dark{background:#161822;color:#d6d9e6}
+.ed-side{width:190px;padding:12px 10px;font:13px/26px var(--ui)}
+.editor.light .ed-side{background:#f3f4f8;border-right:1px solid #e3e5ec;color:#525666}
+.editor.dark .ed-side{background:#12141d;border-right:1px solid rgba(255,255,255,.07);color:#8d93aa}
+.ed-side .ed-sec{font:700 11px/22px var(--ui);letter-spacing:.7px;opacity:.6;padding:4px 8px}
+.ed-side .ed-file{padding:2px 10px;border-radius:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.editor.light .ed-side .ed-file.active{background:#e3e7f5;color:#1e2230;font-weight:600}
+.editor.dark .ed-side .ed-file.active{background:rgba(122,90,245,.22);color:#fff;font-weight:600}
+.ed-main{flex:1;display:flex;flex-direction:column;min-width:0}
+.ed-tabs{height:34px;display:flex;align-items:center;font:13px var(--ui);padding:0 8px;gap:4px}
+.editor.light .ed-tabs{background:#eef0f5;border-bottom:1px solid #e0e3eb}
+.editor.dark .ed-tabs{background:#1b1e2b;border-bottom:1px solid rgba(255,255,255,.07)}
+.ed-tab{padding:5px 12px;border-radius:6px 6px 0 0;opacity:.65}
+.editor.light .ed-tab.active{background:#fbfbfd;opacity:1;font-weight:600;color:#1c1d24}
+.editor.dark .ed-tab.active{background:#161822;opacity:1;font-weight:600;color:#fff}
+.ed-code{flex:1;padding:12px 16px;overflow:hidden;white-space:pre}
+.ed-line{height:24px;display:flex;gap:16px}
+.ed-ln{width:28px;text-align:right;opacity:.38;user-select:none}
+.kw{color:#8b5cf6}.fn{color:#2563eb}.str{color:#16a34a}.cm{color:#8c92a4}.num{color:#d97706}.ty{color:#0891b2}
+.editor.dark .kw{color:#c4b5fd}.editor.dark .fn{color:#7dd3fc}.editor.dark .str{color:#86efac}.editor.dark .cm{color:#6e748b}.editor.dark .num{color:#fbbf24}.editor.dark .ty{color:#67e8f9}
+
+/* Terminal */
+.term{font:16.5px/26px var(--mono);padding:16px 22px}
+.term.light{color:#1d1f27;background:#ffffff}
+.term.dark{color:#e6e8f2;background:#151722}
+.term .line{white-space:pre;height:26px}
+.term.light .dim{color:#8b90a0}.term.dark .dim{color:#777d94}
+.term .b{font-weight:700}
+.term.light .ok{color:#23905f}.term.dark .ok{color:#5eead4}
+.term.light .warn{color:#b8661d}.term.dark .warn{color:#fbbf24}
+.term.light .acc{color:#3a6fdc}.term.dark .acc{color:#7dd3fc}
+.term.light .vio{color:#7a5af5}.term.dark .vio{color:#c4b5fd}
+.term.light .red{color:#c43c3c}.term.dark .red{color:#f87171}
+.term.light .user{background:#f1f2f6;border-radius:6px;margin:0 -10px;padding:0 10px}
+.term.dark .user{background:rgba(255,255,255,.07);border-radius:6px;margin:0 -10px;padding:0 10px}
+.term .cursor{display:inline-block;width:9px;height:20px;vertical-align:-4px}
+.term.light .cursor{background:#1d1f27}
+.term.dark .cursor{background:#e6e8f2}
+.composer{position:absolute;left:22px;right:22px;bottom:14px}
+.composer .box{border-radius:10px;padding:9px 14px;font:16.5px/26px var(--mono);min-height:46px}
+.term.light .composer .box{border:1px solid #d9dbe3;background:#fff}
+.term.dark .composer .box{border:1px solid rgba(255,255,255,.14);background:#1b1e2c}
+.composer .hint{font:13.5px/22px var(--mono);opacity:.6;padding:4px 4px 0}
+
+/* Browser */
+.tabs{height:44px;background:#eceef2;border-bottom:1px solid #dcdfe5;position:relative}
+.tabs .tab{position:absolute;left:96px;top:7px;height:37px;width:430px;background:#fff;border-radius:10px 10px 0 0;font:500 14px/37px var(--ui);padding:0 16px;color:#33353d;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.urlbar{position:absolute;left:0;right:0;top:44px;height:42px;background:#fff;border-bottom:1px solid #eceef2}
+.urlbar div{position:absolute;left:96px;right:96px;top:7px;height:28px;border-radius:8px;background:#f1f2f5;font:14px/28px var(--ui);color:#6b6f7c;padding:0 14px}
+.article{position:absolute;left:0;right:0;top:86px;padding:42px 130px;font:18.5px/1.85 var(--ui);color:#2e3039}
+.article h1{font:700 35px/1.3 var(--ui);color:#16171d;margin-bottom:12px}
+.article h2{font:700 23px/1.4 var(--ui);color:#16171d;margin:26px 0 8px}
+.article .meta{font:14.5px var(--ui);color:#8a8e9c;margin-bottom:22px}
+.article p{margin-bottom:14px}
+.article pre{font:15.5px/1.65 var(--mono);background:#f5f6f9;border-radius:10px;padding:14px 18px;color:#3a3d48;margin:6px 0 16px}
+
+/* Menu Bar Panel Popover */
+.pop{position:absolute;width:450px;height:720px;transform-origin:50% 0}
+.pop .arrow{position:absolute;width:22px;height:22px;transform:rotate(45deg);left:214px;top:-9px}
+.pop.light .arrow{background:#f0f1f5;box-shadow:0 0 0 1px rgba(0,0,0,.09)}
+.pop.dark .arrow{background:#121318;box-shadow:0 0 0 1px rgba(255,255,255,.16)}
+.pop .frame{position:absolute;inset:0;border-radius:16px;overflow:hidden}
+.pop.light .frame{background:#f0f1f5;box-shadow:0 28px 80px rgba(40,44,70,.22),0 0 0 1px rgba(0,0,0,.09)}
+.pop.dark .frame{background:#121318;box-shadow:0 32px 86px rgba(0,0,0,.62),0 0 0 1px rgba(255,255,255,.14)}
+.pop img{position:absolute;left:0;width:450px}
+
+/* macOS Notification */
+.note{position:absolute;left:0;top:0;width:404px;padding:13px 16px 14px 66px;border-radius:18px;backdrop-filter:blur(24px);font:14px/1.42 var(--ui)}
+.note.light{background:rgba(246,246,249,.94);box-shadow:0 14px 40px rgba(40,44,70,.18),0 0 0 1px rgba(0,0,0,.07);color:#1d1d1f}
+.note.dark{background:rgba(36,39,54,.94);box-shadow:0 18px 46px rgba(0,0,0,.48),0 0 0 1px rgba(255,255,255,.12);color:#f0f1f7}
+.note img{position:absolute;left:14px;top:14px;width:40px;height:40px}
+.note b{display:block;font-weight:600;font-size:14.5px}
+.note .when{position:absolute;right:16px;top:13px;opacity:.55;font-size:13px}
+
+/* Digimon Desktop Pet (Wide-canvas 528x256, anchor 192x208 at (0,48)) */
+.digimon-root{position:absolute;z-index:42}
+.digimon-canvas{display:block;pointer-events:none}
+.digimon-gauge{position:absolute;width:4.5px;height:86px;border-radius:99px;overflow:hidden;background:rgba(128,128,144,.22);box-shadow:inset 0 0 0 .5px rgba(255,255,255,.25)}
+.digimon-gauge-fill{position:absolute;left:0;right:0;bottom:0;border-radius:99px}
+.digimon-label{position:absolute;left:50%;transform:translateX(-50%);white-space:nowrap;font:500 13.5px var(--ui);padding:4px 12px;border-radius:11px;backdrop-filter:blur(16px)}
+.digimon-label.light{background:rgba(255,255,255,.92);border:1px solid rgba(0,0,0,.09);color:#1d1d1f;box-shadow:0 6px 18px rgba(30,36,60,.10)}
+.digimon-label.dark{background:rgba(28,31,44,.90);border:1px solid rgba(255,255,255,.12);color:#eef0f8;box-shadow:0 8px 22px rgba(0,0,0,.42)}
+
+/* Overlays */
+.callout{position:absolute;left:0;top:0;padding:11px 22px;border-radius:999px;font:500 22px var(--font);white-space:nowrap;opacity:0;z-index:80;backdrop-filter:blur(18px)}
+.callout.light{background:rgba(255,255,255,.95);border:1px solid rgba(0,0,0,.07);color:#1c1d24;box-shadow:0 14px 38px rgba(40,44,70,.14)}
+.callout.dark{background:rgba(24,27,40,.94);border:1px solid rgba(255,255,255,.14);color:#f3f4fa;box-shadow:0 16px 44px rgba(0,0,0,.52)}
+.callout b{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:12px;vertical-align:middle;position:relative;top:-2px}
+.chip{position:absolute;left:52px;bottom:78px;z-index:70}
+.chip .time{font:300 58px/1 var(--font);letter-spacing:1px;font-variant-numeric:tabular-nums}
+.chip .title{font:600 34px/1.22 var(--font);margin-top:10px}
+.chip .sub{font:22px/1.5 var(--font);color:var(--muted);margin-top:8px}
+.pill{position:absolute;left:28px;top:46px;padding:7px 16px 7px 13px;border-radius:999px;font:500 16.5px var(--font);white-space:nowrap;z-index:70;backdrop-filter:blur(16px)}
+.pill.light{background:rgba(255,255,255,.88);border:1px solid rgba(0,0,0,.06);box-shadow:0 8px 26px rgba(40,44,70,.10);color:#1c1d24}
+.pill.dark{background:rgba(24,27,40,.86);border:1px solid rgba(255,255,255,.12);box-shadow:0 10px 28px rgba(0,0,0,.44);color:#f1f2f8}
+.pill em{font-style:normal;font-variant-numeric:tabular-nums;color:var(--muted);margin-right:10px}
+.cursor-arrow{position:absolute;left:0;top:0;z-index:62;pointer-events:none}
+.demo{position:absolute;right:28px;bottom:18px;font:14px var(--ui);color:var(--faint);letter-spacing:.4px;z-index:90}
+.card{position:absolute;border-radius:22px}
+.card.light{background:#fff;box-shadow:0 30px 90px rgba(40,44,70,.18),0 0 0 1px rgba(0,0,0,.06)}
+.card.dark{background:#1b1e2c;box-shadow:0 32px 92px rgba(0,0,0,.58),0 0 0 1px rgba(255,255,255,.11)}
+.bar{position:absolute;border-radius:10px}

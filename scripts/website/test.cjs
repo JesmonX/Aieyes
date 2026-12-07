@@ -106,14 +106,15 @@ async function checkFontsAndAnimation(browser,origin){
       assert(await page.locator(`.provider img[src="/providers/provider-${asset}.webp"]`).count()>0);
       if(provider.icon.monochrome)assert.equal(await page.locator(`.provider img[src="/providers/provider-${asset}.webp"]`).first().evaluate(el=>getComputedStyle(el).filter),'brightness(0) invert(1)');
     }
-    const frames=[];
-    // The website sheet keeps the idle, working and complete rows of the shared contract.
-    for(const [sheetRow,[state,row]] of [['idle',0],['working',1],['complete',4]].entries()){
-      const actual=await page.locator(`#sessions .pet-${state}`).evaluate(async(el,{sheetRow,durations})=>{
+    const frames=[],petTiming=JSON.parse(fs.readFileSync(path.join(site,'pet-timing.json'),'utf8'));
+    // The website sheet packs Koromon's idle, working, complete and thinking rows (6 frames each).
+    for(const [state,info] of Object.entries(petTiming.rows)){
+      const selector=state==='working'?'.hero-pet .pet-working':`#sessions .pet-${state}`;
+      const actual=await page.locator(selector).first().evaluate(async(el,{sheetRow,cols,rows,durations})=>{
         const animation=el.getAnimations().find(a=>a.effect.target===el);animation.pause();await animation.ready;
         const timing=animation.effect.getTiming(),size=parseFloat(getComputedStyle(el).getPropertyValue('--pet-size'));
         const sprite=new Image();sprite.src='/pet-spritesheet.webp';await sprite.decode();
-        const canvas=document.createElement('canvas');canvas.width=sprite.width/8;canvas.height=sprite.height/3;const context=canvas.getContext('2d');
+        const canvas=document.createElement('canvas');canvas.width=sprite.width/cols;canvas.height=sprite.height/rows;const context=canvas.getContext('2d');
         let elapsed=0;const frames=[];
         for(const [frame,duration] of durations.entries()){
           // Sample a complete later iteration so staggered negative delays do
@@ -124,8 +125,8 @@ async function checkFontsAndAnimation(browser,origin){
           frames.push({frame,x:parseFloat(getComputedStyle(el).backgroundPositionX),expected:-frame*size,visible});elapsed+=duration;
         }
         return {duration:timing.duration,frames};
-      },{sheetRow,durations:contracts.petFrameDurations[row]});
-      assert.equal(actual.duration,contracts.petFrameDurations[row].reduce((a,b)=>a+b,0));
+      },{sheetRow:info.sheetRow,cols:petTiming.cols,rows:Object.keys(petTiming.rows).length,durations:info.durations});
+      assert.equal(actual.duration,info.durations.reduce((a,b)=>a+b,0));
       for(const frame of actual.frames){assert(Math.abs(frame.x-frame.expected)<.1,JSON.stringify(frame));assert(frame.visible>100,`${state} frame ${frame.frame} is not blank`);}
       frames.push({state,...actual});
     }
@@ -170,10 +171,10 @@ async function checkStage(browser,origin,errors,failed){
       assert.equal((await inside()).page,'agent');
       await page.locator('#showcase').screenshot({path:path.join(qa,`${language}-stage-windows.png`)});
       // The tour: buttons and arrow keys, wrapping at both ends.
-      await page.locator('[data-tour-step="1"]').click();await page.locator('[data-tour-step="1"]').click();
+      await page.locator('[data-tour-step="1"]').click();
       await reaches(()=>document.querySelector('.stage-frame:not([hidden])').contentWindow.AieyesDemo.view().page==='analysis');
       assert.equal((await view()).stop,title('analytics'));
-      await page.keyboard.press('ArrowLeft');await page.keyboard.press('ArrowLeft');
+      await page.keyboard.press('ArrowLeft');
       await reaches(()=>document.querySelector('.stage-frame:not([hidden])').contentWindow.AieyesDemo.view().page==='agent');
       assert.equal((await view()).stop,main.stops[0].title);
       await page.locator('[data-tour-step="-1"]').click();
@@ -194,14 +195,14 @@ async function checkStage(browser,origin,errors,failed){
       await page.locator('[data-surface-tab=main]').click();await page.locator('button[data-platform=macos]').click();await shows('main','analytics','platforms share one place');
       assert.equal(await page.locator('.stage-screen button').count(),0,`${label}: the capture has no click targets`);
       await page.locator('#showcase').screenshot({path:path.join(qa,`${language}-stage-macos.png`)});
-      await page.locator('[data-tour-step="1"]').click();await shows('main',main.stops[3].state,'the tour steps through captures');
+      await page.locator('[data-tour-step="1"]').click();await shows('main',main.stops[2].state,'the tour steps through captures');
       await page.locator('[data-surface-tab=panel]').click();await shows('panel',panel.initial,'panel capture');
       await page.locator('#showcase').screenshot({path:path.join(qa,`${language}-stage-panel.png`)});
-      await page.locator('[data-surface-tab=main]').click();await shows('main',main.stops[3].state,'each window keeps its place');
+      await page.locator('[data-surface-tab=main]').click();await shows('main',main.stops[2].state,'each window keeps its place');
       // The choice lasts for the visit, and Windows picks up where macOS left.
       await page.reload();await page.waitForSelector('.showcase.is-live');
       assert.equal(await page.locator('button[data-platform=macos]').getAttribute('aria-pressed'),'true');await shows('main',main.initial,'macOS is remembered');
-      await page.locator('[data-tour-step="1"]').click();await page.locator('[data-tour-step="1"]').click();await shows('main','analytics','tour on macOS');
+      await page.locator('[data-tour-step="1"]').click();await shows('main','analytics','tour on macOS');
       await page.locator('button[data-platform=windows]').click();await live();
       await reaches(()=>document.querySelector('.stage-frame:not([hidden])').contentWindow.AieyesDemo.view().page==='analysis');
       assert.equal((await view()).mode,'live');

@@ -71,8 +71,31 @@ pub(super) fn failure(source: &Source, session: &LiveSession) -> Option<Failure>
     }
 }
 
+pub(super) fn dev_failure(source: &Source, session: &LiveSession) -> Option<Failure> {
+    match source.provider.as_str() {
+        "antigravity" => {
+            antigravity_failure(&cli_path(source, &session.path)?, &session.native_session)
+        }
+        _ => None,
+    }
+}
+
+fn antigravity_is_subagent(db: &rusqlite::Connection, id: &str) -> bool {
+    db.query_row(
+        "SELECT data FROM trajectory_metadata_blob WHERE id='main' LIMIT 1",
+        [],
+        |r| r.get::<_, Vec<u8>>(0),
+    )
+    .ok()
+    .and_then(|raw| crate::antigravity::parent_conversation_id(&raw))
+    .is_some_and(|parent| parent != id)
+}
+
 fn antigravity(path: &Path, id: &str) -> Option<Failure> {
     let db = crate::sqlite_ro::open_ro(path).ok()?;
+    if antigravity_is_subagent(&db, id) {
+        return None;
+    }
     let (idx, kind, metadata, payload): (i64, u64, Vec<u8>, Vec<u8>) = db
         .query_row(
             "SELECT idx,step_type,metadata,step_payload FROM steps
@@ -91,6 +114,95 @@ fn antigravity(path: &Path, id: &str) -> Option<Failure> {
         at: crate::antigravity::step_activity_at(&metadata)? as i64,
         model,
         reset: Some(reset),
+        region: None,
+    })
+}
+
+fn antigravity_failure(path: &Path, id: &str) -> Option<Failure> {
+    let db = crate::sqlite_ro::open_ro(path).ok()?;
+    let cascade_id: String = db
+        .query_row("SELECT cascade_id FROM trajectory_meta LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .ok()?;
+    if cascade_id != id || antigravity_is_subagent(&db, id) {
+        return None;
+    }
+    let mut stmt = db
+        .prepare("SELECT idx,step_type,status FROM steps ORDER BY idx DESC LIMIT 2048")
+        .ok()?;
+    let mut recent: Vec<(i64, i64, i64)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .ok()?
+        .collect::<rusqlite::Result<_>>()
+        .ok()?;
+    recent.reverse();
+    let &(last_idx, last_kind, last_status) = recent.last()?;
+    // Never interrupt a prompt waiting for user input or an actively running final step.
+    let (phase, _) = crate::session_events::agy_steps(&recent);
+    if phase == Some(crate::sessions::Phase::NeedsInput) || matches!(last_status, 1 | 2 | 8 | 11) {
+        return None;
+    }
+    let (metadata, payload): (Vec<u8>, Vec<u8>) = db
+        .query_row(
+            "SELECT COALESCE(metadata, X''), COALESCE(step_payload, X'') FROM steps WHERE idx=?1",
+            [last_idx],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()?;
+    let at = crate::antigravity::step_activity_at(&metadata)? as i64;
+    let has_exec_table: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='executor_metadata')",
+            [],
+            |r| r.get(0),
+        )
+        .ok()?;
+    let exec = if has_exec_table {
+        db.query_row(
+            "SELECT idx,data FROM executor_metadata ORDER BY idx DESC LIMIT 1",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)),
+        )
+        .optional()
+        .ok()?
+        .and_then(|(exec_idx, raw)| {
+            crate::antigravity::executor_termination(&raw)
+                .map(|(reason, end_idx)| (exec_idx, reason, end_idx))
+        })
+    } else {
+        None
+    };
+    let failure_id = match exec {
+        // ERROR writes step_type=17 at end_idx + 1 (or end_idx), even when an earlier
+        // detached background step still reports status=2.
+        Some((_, 1, end_idx))
+            if last_kind == 17 && (last_idx == end_idx + 1 || last_idx == end_idx) =>
+        {
+            Some(last_idx.to_string())
+        }
+        // USER_CANCELED terminates right at end_idx (including while thinking or retrying).
+        Some((exec_idx, 2, end_idx)) if last_idx == end_idx => {
+            Some(format!("cancel:{exec_idx}:{last_idx}"))
+        }
+        // Normal completion (4) or async yield (12) on this step is not a failure.
+        Some((_, 4 | 12, end_idx)) if last_idx == end_idx => None,
+        _ => {
+            let fallback_failure = !phase.is_some_and(crate::sessions::Phase::active)
+                && ((last_kind == 17
+                    && (last_status == 7
+                        || crate::antigravity::step_is_terminal_error(&payload)
+                        || crate::antigravity::step_quota_error(&payload).is_some()))
+                    || (last_kind == 2 && last_status == 7)
+                    || (!has_exec_table && matches!(last_status, 6 | 12)));
+            fallback_failure.then(|| last_idx.to_string())
+        }
+    }?;
+    Some(Failure {
+        id: failure_id,
+        at,
+        model: String::new(),
+        reset: None,
         region: None,
     })
 }
@@ -472,5 +584,179 @@ mod tests {
         )
         .unwrap();
         assert!(antigravity(&path, "s").is_none());
+    }
+
+    #[test]
+    fn agy_dev_failure_distinguishes_terminal_errors_cancellations_retries_and_active_turns() {
+        fn varint(mut v: u64, out: &mut Vec<u8>) {
+            while v >= 128 {
+                out.push(v as u8 | 128);
+                v >>= 7;
+            }
+            out.push(v as u8);
+        }
+        fn bytes_field(tag: u64, bytes: &[u8]) -> Vec<u8> {
+            let mut out = Vec::new();
+            varint(tag << 3 | 2, &mut out);
+            varint(bytes.len() as u64, &mut out);
+            out.extend(bytes);
+            out
+        }
+        fn num_field(tag: u64, value: u64) -> Vec<u8> {
+            let mut out = Vec::new();
+            varint(tag << 3, &mut out);
+            varint(value, &mut out);
+            out
+        }
+        let meta = |ts: u64| bytes_field(1, &num_field(1, ts));
+        let exec = |reason: u64, end_idx: u64| {
+            let mut out = num_field(1, reason);
+            if end_idx > 0 {
+                out.extend(num_field(3, end_idx));
+            }
+            out
+        };
+        let terminal_error = bytes_field(
+            24,
+            &[
+                bytes_field(3, &bytes_field(1, b"Agent failed")),
+                num_field(5, 1),
+            ]
+            .concat(),
+        );
+        let retry_error = bytes_field(
+            24,
+            &bytes_field(3, &bytes_field(2, b"API error (attempt 1): 502")),
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.db");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE trajectory_meta(cascade_id TEXT);
+             INSERT INTO trajectory_meta VALUES('00000000-0000-7000-8000-000000000009');
+             CREATE TABLE steps(idx INTEGER, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB);
+             CREATE TABLE executor_metadata(idx INTEGER, data BLOB);",
+        )
+        .unwrap();
+        let id = "00000000-0000-7000-8000-000000000009";
+
+        // 1. Normal completion is not a failure.
+        db.execute(
+            "INSERT INTO steps VALUES(0,14,3,?1,?2),(1,15,3,?1,?2)",
+            rusqlite::params![meta(1000), Vec::<u8>::new()],
+        )
+        .unwrap();
+        db.execute("INSERT INTO executor_metadata VALUES(0,?1)", [exec(4, 1)])
+            .unwrap();
+        assert!(antigravity_failure(&path, id).is_none());
+
+        // 2. Intermediate API retry log (field 5 absent, no executor_metadata) must not interrupt retry loop.
+        db.execute(
+            "INSERT INTO steps VALUES(2,14,3,?1,?2),(3,17,3,?1,?3)",
+            rusqlite::params![meta(1010), Vec::<u8>::new(), retry_error],
+        )
+        .unwrap();
+        assert!(antigravity_failure(&path, id).is_none());
+
+        // 3. User canceling during retry backoff records executor_metadata reason=2 at idx=3.
+        db.execute("INSERT INTO executor_metadata VALUES(1,?1)", [exec(2, 3)])
+            .unwrap();
+        let cancel_retry = antigravity_failure(&path, id).unwrap();
+        assert_eq!(cancel_retry.id, "cancel:1:3");
+        assert_eq!(cancel_retry.at, 1010);
+
+        // 4. Starting a new turn (idx=4) clears the previous cancellation.
+        db.execute(
+            "INSERT INTO steps VALUES(4,14,3,?1,?2)",
+            rusqlite::params![meta(1020), Vec::<u8>::new()],
+        )
+        .unwrap();
+        assert!(antigravity_failure(&path, id).is_none());
+
+        // 5. Fatal non-quota error records step 17 (field 5=1) at end_idx + 1 and executor reason=1.
+        db.execute(
+            "INSERT INTO steps VALUES(5,17,3,?1,?2)",
+            rusqlite::params![meta(1025), terminal_error],
+        )
+        .unwrap();
+        db.execute("INSERT INTO executor_metadata VALUES(2,?1)", [exec(1, 4)])
+            .unwrap();
+        let fatal = antigravity_failure(&path, id).unwrap();
+        assert_eq!(fatal.id, "5");
+        assert_eq!(fatal.at, 1025);
+
+        // 6. Mid-turn canceled tool (132, 6) without matching executor_metadata must not trigger.
+        db.execute(
+            "INSERT INTO steps VALUES(6,14,3,?1,?2),(7,132,6,?1,?2)",
+            rusqlite::params![meta(1030), Vec::<u8>::new()],
+        )
+        .unwrap();
+        assert!(antigravity_failure(&path, id).is_none());
+
+        // 7. Manual cancellation while thinking right after USER_INPUT (14, 3).
+        db.execute(
+            "INSERT INTO steps VALUES(8,14,3,?1,?2)",
+            rusqlite::params![meta(1040), Vec::<u8>::new()],
+        )
+        .unwrap();
+        db.execute("INSERT INTO executor_metadata VALUES(3,?1)", [exec(2, 8)])
+            .unwrap();
+        assert_eq!(antigravity_failure(&path, id).unwrap().id, "cancel:3:8");
+
+        // 8. Async yield (reason=12) is not a failure.
+        db.execute(
+            "INSERT INTO steps VALUES(9,132,3,?1,?2)",
+            rusqlite::params![meta(1050), Vec::<u8>::new()],
+        )
+        .unwrap();
+        db.execute("INSERT INTO executor_metadata VALUES(4,?1)", [exec(12, 9)])
+            .unwrap();
+        assert!(antigravity_failure(&path, id).is_none());
+
+        // 9. Waiting for user input (status=9) never triggers even if latest executor_metadata was an error.
+        db.execute(
+            "INSERT INTO steps VALUES(10,14,3,?1,?2),(11,138,9,?1,?2)",
+            rusqlite::params![meta(1060), Vec::<u8>::new()],
+        )
+        .unwrap();
+        assert!(antigravity_failure(&path, id).is_none());
+
+        // 10. Fatal Error 524 at idx=14 while an earlier detached background step (idx=13) is still status=2.
+        db.execute(
+            "INSERT INTO steps VALUES(12,14,3,?1,?2),(13,132,2,?1,?2),(14,17,3,?3,?4)",
+            rusqlite::params![
+                meta(1070),
+                Vec::<u8>::new(),
+                meta(1075),
+                bytes_field(
+                    24,
+                    &[
+                        bytes_field(
+                            3,
+                            &bytes_field(1, b"Agent execution terminated due to error.")
+                        ),
+                        num_field(5, 1)
+                    ]
+                    .concat()
+                )
+            ],
+        )
+        .unwrap();
+        db.execute("INSERT INTO executor_metadata VALUES(5,?1)", [exec(1, 13)])
+            .unwrap();
+        let err524 = antigravity_failure(&path, id).unwrap();
+        assert_eq!(err524.id, "14");
+        assert_eq!(err524.at, 1075);
+
+        // 11. Subagent DBs (trajectory_metadata_blob field 5 = parent conversation ID) are ignored.
+        db.execute_batch("CREATE TABLE trajectory_metadata_blob(id TEXT, data BLOB);")
+            .unwrap();
+        db.execute(
+            "INSERT INTO trajectory_metadata_blob VALUES('main', ?1)",
+            [bytes_field(5, b"00000000-0000-7000-8000-000000000001")],
+        )
+        .unwrap();
+        assert!(antigravity_failure(&path, id).is_none());
     }
 }

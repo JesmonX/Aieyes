@@ -116,12 +116,34 @@ pub(super) fn observe(store: &Store, snapshot: &Snapshot) -> Result<()> {
         .sessions
         .iter()
         .filter(|s| !s.background && !s.expired && !s.native_session.is_empty())
+        .chain(
+            snapshot
+                .settled_sessions
+                .iter()
+                .filter(|s| !s.background && !s.native_session.is_empty()),
+        )
     {
-        let existing: Option<(String, String, i64)> = tx
+        let observed_at = snapshot
+            .sources
+            .iter()
+            .find(|h| h.source_id == s.source_id && h.machine_id == s.machine_id)
+            .filter(|h| h.error.is_none() && h.state != "connecting")
+            .map(|h| h.checked_at as i64)
+            .unwrap_or(if s.machine_id == "local" { at } else { 0 });
+        if s.expired && observed_at == 0 {
+            continue;
+        }
+        let process = s.control_process.or_else(|| {
+            s.pid
+                .zip(s.process_start)
+                .filter(|(pid, start)| *pid > 0 && *start > 0)
+                .map(|(pid, start)| crate::sessions::ControlProcess { pid, start })
+        });
+        let existing: Option<(String, String, i64, String)> = tx
             .query_row(
-                "SELECT epoch,state_key,observed_at FROM channel_sessions WHERE id=?1",
+                "SELECT epoch,state_key,observed_at,payload FROM channel_sessions WHERE id=?1",
                 [&s.id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
         let state_key = if s.phase == Phase::NeedsInput && !s.input_request.is_empty() {
@@ -143,16 +165,27 @@ pub(super) fn observe(store: &Store, snapshot: &Snapshot) -> Result<()> {
                 }
             )
         };
-        let observed_at = snapshot
-            .sources
-            .iter()
-            .find(|h| h.source_id == s.source_id && h.machine_id == s.machine_id)
-            .filter(|h| h.error.is_none() && h.state != "connecting")
-            .map(|h| h.checked_at as i64)
-            .unwrap_or(if s.machine_id == "local" { at } else { 0 });
         let fresh_epoch = existing.as_ref().is_none_or(|e| e.0 != c.epoch);
         let changed = fresh_epoch || existing.as_ref().is_none_or(|e| e.1 != state_key);
-        if !changed && existing.as_ref().is_some_and(|e| observed_at - e.2 < 5) {
+        let prior = existing
+            .as_ref()
+            .filter(|_| !fresh_epoch)
+            .and_then(|e| serde_json::from_str::<Session>(&e.3).ok());
+        let process_changed = prior
+            .as_ref()
+            .is_some_and(|old| old.process != process || old.session.pid != s.pid);
+        if s.expired {
+            if fresh_epoch && process.is_none() {
+                // Never import already-exited historical sessions into /sessions.
+                continue;
+            }
+            if !changed && !process_changed && process.is_none() {
+                // Once an expired session's terminal process is gone, let it age out.
+                continue;
+            }
+        }
+        if !changed && !process_changed && existing.as_ref().is_some_and(|e| observed_at - e.2 < 5)
+        {
             continue;
         }
         // Usage members keep the original source/native-id scope before child aggregation.
@@ -165,11 +198,6 @@ pub(super) fn observe(store: &Store, snapshot: &Snapshot) -> Result<()> {
                 .flat_map(|m| m.log_paths.iter().cloned())
                 .collect()
         };
-        let process = s.control_process.or_else(|| {
-            s.pid
-                .zip(s.process_start)
-                .map(|(pid, start)| crate::sessions::ControlProcess { pid, start })
-        });
         let row = Session {
             key: format!("s{}", &crate::models::hash(&s.id)[..10]),
             state_key: state_key.clone(),
@@ -184,7 +212,13 @@ pub(super) fn observe(store: &Store, snapshot: &Snapshot) -> Result<()> {
             params![s.id,row.key,c.epoch,state_key,observed_at,payload])?;
         let notify = changed
             && c.owner.is_some()
-            && (s.phase == Phase::NeedsInput || !fresh_epoch && s.phase.terminal());
+            && if s.expired {
+                !fresh_epoch
+                    && s.phase.terminal()
+                    && prior.as_ref().is_some_and(|old| old.session.phase.active())
+            } else {
+                s.phase == Phase::NeedsInput || !fresh_epoch && s.phase.terminal()
+            };
         if notify {
             let id = crate::models::hash(&format!("{}:{}:{state_key}", c.epoch, s.id));
             tx.execute(

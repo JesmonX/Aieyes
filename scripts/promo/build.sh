@@ -9,13 +9,13 @@ RENDER=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --story)
-      [ "$#" -ge 2 ] || { echo "--story needs all, overview or workday" >&2; exit 1; }
+      [ "$#" -ge 2 ] || { echo "--story needs all, overview, workday or suite" >&2; exit 1; }
       STORY=$2
-      case "$STORY" in all|overview|workday) ;; *) echo "Unknown story: $STORY" >&2; exit 1 ;; esac
+      case "$STORY" in all|overview|workday|suite) ;; *) echo "Unknown story: $STORY" >&2; exit 1 ;; esac
       shift 2
       ;;
     --render) RENDER=1; shift ;;
-    --help|-h) echo "Usage: sh scripts/promo/build.sh [--story all|overview|workday] [--render]"; exit 0 ;;
+    --help|-h) echo "Usage: sh scripts/promo/build.sh [--story all|overview|workday|suite] [--render]"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -26,6 +26,24 @@ mkdir -p "$WORK/bin" "$WORK/fonts" "$OUT"
 cd "$ROOT"
 [ -f "$ROOT/.local/website/pet-sheet.png" ] || node scripts/website/encode.cjs --pet
 swiftc -O scripts/promo/video.swift -o "$WORK/bin/video"
+if [ "$STORY" = suite ]; then
+  if [ "$RENDER" = 1 ] || [ ! -f "$WORK/native/suite/suite_dark/channels.png" ]; then
+    python3 scripts/promo/render_native.py --language zh-CN --story suite
+  fi
+  for spec in "petflow:light:aieyes-promo-01-coding-pet-zh-CN.mp4" "quotaflow:light:aieyes-promo-02-quota-flow-zh-CN.mp4" "remotehub:dark:aieyes-promo-03-remote-hub-zh-CN.mp4"; do
+    comp=${spec%%:*}
+    rest=${spec#*:}
+    theme=${rest%%:*}
+    file=${rest#*:}
+    node scripts/promo/capture.cjs --composition "$comp" --lang zh-CN --font pingfang --theme "$theme" --cues "$WORK/cues-$comp.json"
+    python3 scripts/promo/soundtrack.py "$WORK/soundtrack-$comp.wav" "$WORK/cues-$comp.json"
+    afconvert -f m4af -d aac -b 192000 "$WORK/soundtrack-$comp.wav" "$WORK/soundtrack-$comp.m4a"
+    node scripts/promo/capture.cjs --composition "$comp" --lang zh-CN --font pingfang --theme "$theme" --out "$WORK/video-$comp.mp4"
+    "$WORK/bin/video" mux --video "$WORK/video-$comp.mp4" --audio "$WORK/soundtrack-$comp.m4a" --output "$OUT/$file"
+  done
+  ls -lh "$OUT"/aieyes-promo-0*.mp4
+  exit 0
+fi
 if [ "$STORY" != workday ]; then
   if [ "$RENDER" = 1 ] || [ ! -f "$WORK/native/zh-CN/overview-grid.png" ] || [ ! -f "$WORK/native/en/overview-grid.png" ]; then
     python3 scripts/promo/render_native.py --language all

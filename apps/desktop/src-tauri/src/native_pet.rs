@@ -898,6 +898,56 @@ unsafe fn raise_pet(hwnd: HWND, surface: &Surface, show: bool) {
         let _ = surface.app.emit("desktop:error", &error.to_string());
     }
 }
+unsafe fn update_digimon_flip_left(hwnd: HWND, surface: &Surface) {
+    let hud = if surface.evolution.borrow().is_some() {
+        None
+    } else {
+        crate::pet_digimon::parse_hud(&surface.info.borrow())
+    };
+    let Some(hud) = hud else {
+        surface.digimon_flip_left.set(false);
+        return;
+    };
+    let hovered = surface.hover.get() && !surface.dragged.get();
+    let need_logical = if hovered {
+        crate::pet_digimon::HOVER_CARD_WIDTH + crate::pet_digimon::HOVER_CARD_GAP
+    } else if hud.can_evolve {
+        crate::pet_digimon::EVOLVE_BUBBLE_WIDTH + crate::pet_digimon::EVOLVE_BUBBLE_GAP
+    } else {
+        surface.digimon_flip_left.set(false);
+        return;
+    };
+    let work = area(hwnd);
+    let mut rect = RECT::default();
+    if GetWindowRect(hwnd, &mut rect).is_err() {
+        return;
+    }
+    let scale = GetDpiForWindow(hwnd).max(96) as f64 / 96.0 * pet_scale(hwnd);
+    let (orbit_x, _) = aieyes_core::pets::orbit_padding(!surface.orbit_agents.borrow().is_empty());
+    let applied_extra_left = (surface.applied_pad.get().0 - orbit_x).max(0.0);
+    let canvas_right = rect.left as f64
+        + (applied_extra_left + aieyes_core::pets::BASE_WIDTH + orbit_x * 2.0) * scale;
+    surface
+        .digimon_flip_left
+        .set((canvas_right + need_logical * scale) > work.right as f64);
+}
+unsafe fn reshape_preserving_drag(hwnd: HWND, surface: &Surface) {
+    let mut before = RECT::default();
+    let had_before = GetWindowRect(hwnd, &mut before).is_ok();
+    reshape(hwnd);
+    if had_before && let Some((start, mut press_rect)) = surface.press.get() {
+        let mut after = RECT::default();
+        if GetWindowRect(hwnd, &mut after).is_ok() {
+            let shift_x = after.left - before.left;
+            let shift_y = after.top - before.top;
+            press_rect.left += shift_x;
+            press_rect.right += shift_x;
+            press_rect.top += shift_y;
+            press_rect.bottom += shift_y;
+            surface.press.set(Some((start, press_rect)));
+        }
+    }
+}
 unsafe fn reshape(hwnd: HWND) {
     let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
     if style & WS_EX_LAYERED.0 == 0 {
@@ -1094,7 +1144,7 @@ unsafe extern "system" fn window_proc(
                                     .unwrap_or_else(pet::Sprite::empty),
                             );
                         }
-                        let (previous_width, previous_height, _) = pet_canvas_size(hwnd);
+                        let (previous_width, previous_height, previous_pad) = pet_canvas_size(hwnd);
                         let previous_scale = pet_scale(hwnd);
                         let state = serde_json::from_value(info["pet"].clone())
                             .unwrap_or_else(|_| aieyes_core::pets::project(&Default::default()));
@@ -1118,31 +1168,21 @@ unsafe extern "system" fn window_proc(
                             );
                         surface.pet_state.replace(state);
                         surface.info.replace(info);
-                        if !surface.hover.get()
-                            && crate::pet_digimon::parse_hud(&surface.info.borrow())
-                                .is_some_and(|h| h.can_evolve)
-                        {
-                            let work = area(hwnd);
-                            let mut rect = RECT::default();
-                            let _ = GetWindowRect(hwnd, &mut rect);
-                            let scale =
-                                GetDpiForWindow(hwnd).max(96) as f64 / 96.0 * pet_scale(hwnd);
-                            let need = (crate::pet_digimon::EVOLVE_BUBBLE_WIDTH
-                                + crate::pet_digimon::EVOLVE_BUBBLE_GAP)
-                                * scale;
-                            surface
-                                .digimon_flip_left
-                                .set((rect.right as f64 + need) > work.right as f64);
+                        if !surface.dragged.get() {
+                            update_digimon_flip_left(hwnd, surface);
                         }
-                        let (next_width, next_height, _) = pet_canvas_size(hwnd);
+                        let (next_width, next_height, next_pad) = pet_canvas_size(hwnd);
                         if next_width != previous_width
                             || next_height != previous_height
+                            || next_pad != previous_pad
                             || pet_scale(hwnd) != previous_scale
                         {
-                            reshape(hwnd);
-                            let mut rect = RECT::default();
-                            let _ = GetWindowRect(hwnd, &mut rect);
-                            place(hwnd, Some((rect.left, rect.top)), false);
+                            reshape_preserving_drag(hwnd, surface);
+                            if !surface.dragged.get() {
+                                let mut rect = RECT::default();
+                                let _ = GetWindowRect(hwnd, &mut rect);
+                                place(hwnd, Some((rect.left, rect.top)), false);
+                            }
                         }
                         if changed {
                             surface.pet_start.set(std::time::Instant::now());
@@ -1333,10 +1373,13 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
+            let prev = pet_canvas_size(hwnd);
             let was_hover = surface.hover.replace(false);
-            surface.digimon_flip_left.set(false);
-            if was_hover && crate::pet_digimon::parse_hud(&surface.info.borrow()).is_some() {
-                reshape(hwnd);
+            if !surface.dragged.get() {
+                update_digimon_flip_left(hwnd, surface);
+            }
+            if was_hover && pet_canvas_size(hwnd) != prev {
+                reshape_preserving_drag(hwnd, surface);
             }
             if surface.orbit_hover.replace(None).is_some() {
                 let title = format!(
@@ -1352,7 +1395,10 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
-            if !surface.hover.replace(true) {
+            if !surface.dragged.get()
+                && surface.press.get().is_none()
+                && !surface.hover.replace(true)
+            {
                 let mut tracking = TRACKMOUSEEVENT {
                     cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
                     dwFlags: TME_LEAVE,
@@ -1360,20 +1406,9 @@ unsafe extern "system" fn window_proc(
                     dwHoverTime: 0,
                 };
                 let _ = TrackMouseEvent(&mut tracking);
-                if crate::pet_digimon::parse_hud(&surface.info.borrow()).is_some()
-                    && !surface.dragged.get()
-                {
-                    let work = area(hwnd);
-                    let mut rect = RECT::default();
-                    let _ = GetWindowRect(hwnd, &mut rect);
-                    let scale = GetDpiForWindow(hwnd).max(96) as f64 / 96.0 * pet_scale(hwnd);
-                    let need = (crate::pet_digimon::HOVER_CARD_WIDTH
-                        + crate::pet_digimon::HOVER_CARD_GAP)
-                        * scale;
-                    surface
-                        .digimon_flip_left
-                        .set((rect.right as f64 + need) > work.right as f64);
-                    reshape(hwnd);
+                if crate::pet_digimon::parse_hud(&surface.info.borrow()).is_some() {
+                    update_digimon_flip_left(hwnd, surface);
+                    reshape_preserving_drag(hwnd, surface);
                 } else {
                     let _ = InvalidateRect(Some(hwnd), None, false);
                 }
@@ -1417,14 +1452,25 @@ unsafe extern "system" fn window_proc(
                 let dx = point.x - start.x;
                 let dy = point.y - start.y;
                 if surface.dragged.get() || dx.abs() + dy.abs() > 5 {
-                    if !surface.dragged.replace(true) {
+                    let mut active_rect = rect;
+                    if !surface.dragged.get() {
+                        let prev = pet_canvas_size(hwnd);
+                        surface.dragged.set(true);
+                        surface.hover.set(false);
                         stop_vfx(hwnd, surface);
+                        update_digimon_flip_left(hwnd, surface);
+                        if pet_canvas_size(hwnd) != prev {
+                            reshape_preserving_drag(hwnd, surface);
+                            if let Some((_, updated_rect)) = surface.press.get() {
+                                active_rect = updated_rect;
+                            }
+                        }
                     }
                     let _ = SetWindowPos(
                         hwnd,
                         None,
-                        rect.left + dx,
-                        rect.top + dy,
+                        active_rect.left + dx,
+                        active_rect.top + dy,
                         0,
                         0,
                         SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
@@ -1435,10 +1481,8 @@ unsafe extern "system" fn window_proc(
         }
         WM_LBUTTONUP => {
             let pressed = surface.press.take().is_some();
-            let dragged = surface.dragged.get();
+            let dragged = surface.dragged.replace(false);
             let _ = ReleaseCapture();
-            surface.dragged.set(false);
-            let _ = InvalidateRect(Some(hwnd), None, false);
             crate::desktop::native_interaction(&surface.app, false);
             if pressed {
                 if dragged {
@@ -1446,6 +1490,15 @@ unsafe extern "system" fn window_proc(
                     let _ = GetWindowRect(hwnd, &mut rect);
                     place(hwnd, Some((rect.left, rect.top)), true);
                     save_position(hwnd, surface);
+                    let prev = pet_canvas_size(hwnd);
+                    update_digimon_flip_left(hwnd, surface);
+                    if pet_canvas_size(hwnd) != prev {
+                        reshape(hwnd);
+                        let mut snapped = RECT::default();
+                        if GetWindowRect(hwnd, &mut snapped).is_ok() {
+                            place(hwnd, Some((snapped.left, snapped.top)), false);
+                        }
+                    }
                     sync_vfx(hwnd, surface);
                 } else {
                     let local_x = (lparam.0 & 0xffff) as i16 as f64;
@@ -1490,11 +1543,20 @@ unsafe extern "system" fn window_proc(
                     }
                 }
             }
+            let _ = InvalidateRect(Some(hwnd), None, false);
             LRESULT(0)
         }
         WM_CAPTURECHANGED | WM_CANCELMODE => {
             surface.press.set(None);
-            surface.dragged.set(false);
+            let was_dragged = surface.dragged.replace(false);
+            if was_dragged {
+                let prev = pet_canvas_size(hwnd);
+                update_digimon_flip_left(hwnd, surface);
+                if pet_canvas_size(hwnd) != prev {
+                    reshape(hwnd);
+                }
+                sync_vfx(hwnd, surface);
+            }
             let _ = InvalidateRect(Some(hwnd), None, false);
             crate::desktop::native_interaction(&surface.app, false);
             LRESULT(0)
@@ -1506,6 +1568,10 @@ unsafe extern "system" fn window_proc(
         // WS_EX_NOACTIVATE is deliberately not a keyboard focus target.
         // Keyboard users enter through the system tray or the main window.
         WM_DPICHANGED => {
+            if surface.dragged.get() {
+                reshape_preserving_drag(hwnd, surface);
+                return LRESULT(0);
+            }
             let suggested = &*(lparam.0 as *const RECT);
             let _ = SetWindowPos(
                 hwnd,

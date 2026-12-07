@@ -88,6 +88,20 @@
           "zh-CN": "服务器"
         }
       },
+      "sessions": {
+        "view": {
+          "page": "sessions",
+          "tab": "integrations",
+          "general": "appearance",
+          "agent": "codex",
+          "sessions": false,
+          "card": true
+        },
+        "title": {
+          "en": "Sessions",
+          "zh-CN": "会话"
+        }
+      },
       "accounts": {
         "view": {
           "page": "settings",
@@ -186,11 +200,39 @@
           "zh-CN": "设置"
         }
       },
+      "settings-panel": {
+        "view": {
+          "page": "settings",
+          "tab": "general",
+          "general": "panel",
+          "agent": "codex",
+          "sessions": false,
+          "card": true
+        },
+        "title": {
+          "en": "Settings",
+          "zh-CN": "设置"
+        }
+      },
       "settings-desktop": {
         "view": {
           "page": "settings",
           "tab": "general",
           "general": "desktop",
+          "agent": "codex",
+          "sessions": false,
+          "card": true
+        },
+        "title": {
+          "en": "Settings",
+          "zh-CN": "设置"
+        }
+      },
+      "settings-system": {
+        "view": {
+          "page": "settings",
+          "tab": "general",
+          "general": "system",
           "agent": "codex",
           "sessions": false,
           "card": true
@@ -233,6 +275,34 @@
           "page": "settings",
           "tab": "general",
           "general": "notifications",
+          "agent": "codex",
+          "sessions": false,
+          "card": true
+        },
+        "title": {
+          "en": "Settings",
+          "zh-CN": "设置"
+        }
+      },
+      "settings-webhooks": {
+        "view": {
+          "page": "settings",
+          "tab": "general",
+          "general": "webhooks",
+          "agent": "codex",
+          "sessions": false,
+          "card": true
+        },
+        "title": {
+          "en": "Settings",
+          "zh-CN": "设置"
+        }
+      },
+      "settings-channels": {
+        "view": {
+          "page": "settings",
+          "tab": "general",
+          "general": "channels",
           "agent": "codex",
           "sessions": false,
           "card": true

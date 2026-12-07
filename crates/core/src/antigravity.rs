@@ -141,6 +141,36 @@ pub(crate) fn step_quota_error(raw: &[u8]) -> Option<(String, i64)> {
     })
 }
 
+/// Fatal step_type=17 errors set ErrorMessage field 5 (=1); transient retry logs omit it.
+#[cfg(unix)]
+pub(crate) fn step_is_terminal_error(raw: &[u8]) -> bool {
+    let Ok(step) = fields(raw) else {
+        return false;
+    };
+    let Some(error) = data(&step, 24).and_then(|bytes| fields(bytes).ok()) else {
+        return false;
+    };
+    number(&error, 5) == 1
+}
+
+/// Executor turn outcome enums only: `(termination_reason, last_step_idx)`.
+/// Observed values: `1` = ERROR, `2` = USER_CANCELED, `4` = NO_TOOL_CALL, `12` = async yield.
+pub(crate) fn executor_termination(raw: &[u8]) -> Option<(u64, i64)> {
+    let envelope = fields(raw).ok()?;
+    let reason = number(&envelope, 1);
+    if reason == 0 {
+        return None;
+    }
+    let last_step_idx = i64::try_from(number(&envelope, 3)).ok()?;
+    Some((reason, last_step_idx))
+}
+
+/// Parent conversation ID (`trajectory_metadata_blob` `id='main'` field 5) for AGY subagents.
+pub(crate) fn parent_conversation_id(raw: &[u8]) -> Option<String> {
+    let meta = fields(raw).ok()?;
+    text(&meta, 5)
+}
+
 pub fn group_for_model(model: &str) -> Option<&'static str> {
     let name = model
         .rsplit('/')

@@ -117,14 +117,89 @@ data["hosts"] = [
 
 # Sessions across this Mac and remote machines, one in every attention state.
 local, remote = T("Local", "本机"), gpu["name"]
+session_details = {
+    "codex": ("/demo/projects/aieyes-web", 192000, "codex:codex", None, dict(sessionTokens=148200, turnTokens=24600, turnOutputTokens=4120, outputTokensPerSecond=86.0, measuredOutputTokensPerSecond=86.0, session=dict(input=58400, output=16200, cacheRead=68200, cacheWrite=5400), turn=dict(input=11200, output=4120, cacheRead=8400, cacheWrite=880))),
+    "claude": ("/demo/projects/api-gateway", 754000, "claude:claude", "approval", dict(sessionTokens=214500, turnTokens=31800, turnOutputTokens=5240, outputTokensPerSecond=72.0, measuredOutputTokensPerSecond=72.0, session=dict(input=82100, output=28900, cacheRead=94300, cacheWrite=9200), turn=dict(input=14600, output=5240, cacheRead=10800, cacheWrite=1160))),
+    "agy": ("/srv/train/vision-lab", 67000, "antigravity:antigravity", None, dict(sessionTokens=96400, turnTokens=18200, turnOutputTokens=2980, outputTokensPerSecond=94.0, measuredOutputTokensPerSecond=94.0, session=dict(input=39200, output=11800, cacheRead=41600, cacheWrite=3800), turn=dict(input=8100, output=2980, cacheRead=6400, cacheWrite=720))),
+    "team": ("/demo/projects/quota-ring", 420000, "codex:codex-team", None, dict(sessionTokens=84200, turnTokens=19400, turnOutputTokens=3410, outputTokensPerSecond=91.0, measuredOutputTokensPerSecond=91.0, session=dict(input=31200, output=9800, cacheRead=40100, cacheWrite=3100), turn=dict(input=7400, output=3410, cacheRead=7800, cacheWrite=790))),
+}
 data["sessions"] = dict(sessions=[dict(id="promo-" + key, sourceId=source, source=names[account], provider=provider, machine=machine,
-                                       machineId=machine_id, phase=phase, updatedAt=STAMP - age)
+                                       machineId=machine_id, phase=phase, updatedAt=STAMP - age,
+                                       workspace=session_details[key][0], turnStartedAt=(STAMP - age) * 1000 - session_details[key][1],
+                                       turnEndedAt=(STAMP - age) * 1000 if phase == "complete" else None,
+                                       quotaAccountKey=session_details[key][2], inputKind=session_details[key][3],
+                                       inputStateKey="promo-claude-approval" if key == "claude" else None,
+                                       usage=session_details[key][4])
                                   for key, source, account, provider, machine, machine_id, phase, age in [
                                       ("codex", "codex-source", "codex", "codex", local, "local", "working", 4),
                                       ("claude", "claude-source", "claude", "claude", local, "local", "needsInput", 22),
                                       ("agy", "antigravity-source", "antigravity", "antigravity", remote, gpu["id"], "tool", 9),
                                       ("team", "codex-team-source", "codex-team", "codex", local, "local", "complete", 140)]],
-                        sources=[], warnings=[], unavailable=False)
+                        sources=[], warnings=[], unavailable=False, digimon=data["digimonStatus"])
+settings["menuQuotaRing"] = dict(enabled=True, values=["topRemaining", "topReset"])
+settings["webhooks"] = dict(
+    enabled=True,
+    targets=[
+        dict(id="wh-feishu", name=T("Feishu Alerts", "飞书工作提醒"), url="https://open.feishu.cn/open-apis/bot/v2/hook/demo-token", format="feishu", enabled=True),
+        dict(id="wh-bark", name="Bark iPhone", url="https://api.day.app/demo-key/", format="bark", enabled=True),
+    ],
+    quotaReset=True, sessionNeedsInput=True, sessionComplete=True, sessionFailed=True, serverAlert=True,
+)
+settings["serverAlerts"] = dict(enabled=True, cpuPercent=90, memoryPercent=90, durationSeconds=300)
+data["hostHistory"] = {"hosts": [
+    {"id": h["id"], "points": [
+        {"timestamp": STAMP - (17 - i) * 60,
+         "cpu": max(4, min(98, (h["sample"]["cpu"][0]["utilization"] if h["sample"].get("cpu") else 25) + ((i * 5 + idx * 3) % 13 - 6))),
+         "memory": max(15, min(95, round((1 - h["sample"]["memory"]["available"] / max(1, h["sample"]["memory"]["total"])) * 100) + (i % 4 - 1))),
+         "gpu": max(10, min(100, (h["sample"]["gpu"][0]["utilization"] if h["sample"].get("gpu") else 0) + ((i * 7) % 11 - 5))) if h["sample"].get("gpu") else None}
+        for i in range(18)
+    ]}
+    for idx, h in enumerate(data["hosts"])
+]}
+data["channelStatus"] = dict(
+    enabled=True, appId="cli_a8f2e91c4b7d", hasSecret=True, revision=3, paired=True,
+    ownerOpenId="ou_91e2a7c4d8b3", allowTerminal=True,
+    connection=dict(state="connected"), pending=1, undelivered=0,
+)
+data["channelSessions"] = {"sessions": [
+    dict(id="promo-claude", key="s1", title="Claude Code · api-gateway", phase="needsInput", control=T("Approval & reply", "支持审批与回复")),
+    dict(id="promo-codex", key="s2", title="Codex · aieyes-web", phase="working", control=T("Follow-up & interrupt", "支持续聊与中断")),
+    dict(id="promo-agy", key="s3", title="Antigravity · vision-lab (GPU 训练机)", phase="tool", control=T("Notifications & reply", "通知与回复")),
+]}
+data["interactionPayload"] = dict(
+    sessionId="promo-claude",
+    stateKey="promo-claude-approval",
+    promptHash="promo-hash-1",
+    kind="approval",
+    adapter="claude-hook",
+    canRespond=True,
+    canHandoff=True,
+    needsClaudeHook=False,
+    requestId="req-promo-1",
+    title=T("Approve command", "确认执行命令"),
+    approval=dict(
+        toolName="Bash",
+        reason=T("Run database migration and verify schema tests", "执行数据库迁移并验证 Schema 测试"),
+        command="npm run db:migrate --workspace=api-gateway",
+        details="",
+        kind="command",
+        title=T("Run shell command", "执行终端命令"),
+        cwd="/demo/projects/api-gateway",
+        decisions=[
+            dict(id="allow_once", label=T("Allow", "允许本次"), style="primary", behavior="allow", scope="once"),
+            dict(id="allow_session", label=T("Allow for session", "本会话允许"), style="secondary", behavior="allow", scope="session"),
+            dict(id="deny", label=T("Deny", "拒绝"), style="danger", behavior="deny", scope="once", acceptsReason=True),
+        ],
+    ),
+    questions=[],
+    textPrompt="",
+    readonlyReason="",
+    transport="local",
+    pendingCount=1,
+    pendingRequests=[],
+    requestedAt=STAMP - 18,
+    inputKind="approval",
+)
 
 # Two wakeup tasks: chained 5h windows on this Mac, and a lunch-time Claude wakeup.
 def wake(id, name, source, times, model, effort, target):
@@ -240,18 +315,57 @@ def workday():
         data["wakeupStatusesDeployed"] = dict(statuses, **{"wake-week": dict(installed=True, enabled=True, timezone="UTC+08:00", nextRunAt=at(1, 7), history=[])})
 
 
-if STATE:
+if STATE in ("morning", "switched", "afternoon", "evening", "night"):
     workday()
+elif STATE == "suite_dark":
+    lab = next(h for h in data["hosts"] if h["id"] == gpu["id"])["sample"]
+    lab.update(load=[61.2, 59.8, 57.4], cpu=[dict(id="cpu", utilization=78)])
+    lab["memory"].update(available=41 * GiB, cached=38 * GiB)
+    lab["gpu"] = [dict(id=str(i), name="NVIDIA H100 80GB", utilization=u, memoryUsedMiB=m, memoryTotalMiB=81920, temperature=t, powerWatts=p)
+                  for i, (u, m, t, p) in enumerate([(100, 80180, 81, 698), (99, 79870, 80, 694), (100, 80240, 82, 700), (98, 79620, 79, 689)])]
+    data["digimonStatus"]["lifetimeTokens"] = 680_000_000
+    data["digimonStatus"]["tokensInStage"] = 380_000_000
+    data["digimonStatus"]["tokensToNext"] = 320_000_000
+    data["digimonStatus"]["progress"] = 0.54
+elif STATE == "suite_light":
+    # Koromon ready to evolve to Agumon!
+    data["digimonStatus"].update(
+        lifetimeTokens=1_020_000_000,
+        reachableStageIndex=2,
+        canEvolve=True,
+        pendingEvolutions=1,
+        overflowTokens=20_000_000,
+        evolveTargetStageIndex=2,
+        evolveTargetStageId="agumon",
+        evolveTargetStageName="亚古兽",
+        evolveTargetStageNameEn="Agumon",
+        evolveTargetStageLevel="成长期",
+        evolveTargetStageLevelEn="Rookie",
+        tokensInStage=700_000_000,
+        tokensToNext=0,
+        progress=1.0,
+    )
 
 if "--fixture" in sys.argv:
     print(json.dumps(data)); sys.exit(0)
-rpc = {"hello": {"version": "preview"}, "settings.get": settings, "dashboard": dashboard, "dashboard.summary": dashboard, "dashboard.status": dashboard,
-       "prices.list": data["prices"], "hosts.sample": data["hosts"], "wakeups.list": data["wakeups"], "quotas.refresh": dashboard["quotas"],
-       "sessions.list": data["sessions"], "sources.scan": [], "accounts.status.get": data["accountStatuses"], "accounts.cleanup.list": [],
+rpc = {"hello": {"version": "preview", "runtimeInvalidations": True, "hostMonitoring": True}, "settings.get": settings, "dashboard": dashboard, "dashboard.summary": dashboard, "dashboard.status": dashboard,
+       "prices.list": data["prices"], "hosts.sample": data["hosts"],
+       "hosts.monitor.configure": {"rows": data["hosts"], "inFlight": [], "pending": [], "sampleSession": "promo", "version": 1, "paused": False},
+       "hosts.monitor.refresh": {"rows": data["hosts"], "inFlight": [], "pending": [], "sampleSession": "promo", "version": 1, "paused": False},
+       "hosts.history": data["hostHistory"], "wakeups.list": data["wakeups"], "quotas.refresh": dashboard["quotas"],
+       "quotas.schedule": {"nextDueAt": STAMP + 300},
+       "sessions.list": data["sessions"], "sessions.interaction.status": {"enabled": True, "autoPopup": True, "claudeQuestions": True, "claudeApprovals": True, "allowTerminal": True, "desktopAllowTerminal": True, "feishuPaired": True, "hooks": []},
+       "sessions.interaction.inspect": data["interactionPayload"],
+       "sources.scan": [], "accounts.status.get": data["accountStatuses"], "accounts.status.refreshBatch": data["accountStatuses"],
+       "accounts.status.refresh": data["accountStatuses"][0] if data["accountStatuses"] else {}, "accounts.cleanup.list": [],
        "accounts.targets": data["accountTargets"], "codexAuth.reconcile": {"issues": []},
        "codexAuth.inspect": data.get("codexInspection", {}), "codexAuth.switch.prepare": data.get("codexSwitch", {}),
+       "agyAuth.inspect": {"authenticated": True, "workspaces": [], "warnings": []},
        "quotaEstimates.list": data["quotaHistory"], "creditEstimates.list": data["creditHistory"], "network.status": data["network"], "network.test": data["network"],
-       "pets.list": data["petLibrary"], "pets.current": data.get("petAsset", {}), "settings.patch": settings, "accounts.deployments.sync": {"failedTasks": []},
+       "pets.list": data["petLibrary"], "pets.current": data.get("petAsset", {}), "pets.digimon.status": data["digimonStatus"], "pets.digimon.asset": data.get("petAsset", {}),
+       "channels.status": data["channelStatus"], "channels.sessions": data["channelSessions"], "channels.commands": {"commands": []},
+       "operations.status": {"busy": False, "operations": []}, "quotaResetNotifications.take": [], "hostAlerts.take": [],
+       "settings.patch": settings, "accounts.deployments.sync": {"failedTasks": []},
        "codexApi.status": {"configRevision": "preview", "installed": True, "ready": True}}
 for line in sys.stdin:
     request = json.loads(line)

@@ -144,8 +144,10 @@
             return { installed: Boolean(row?.deployment), enabled: row?.deployment?.enabled !== false, timezone: 'UTC+08:00', nextRunAt: next.getTime() / 1000, history: row?.deployment ? [ran(1), ran(2), ran(3)] : [] };
           }
           case 'pets.list': return data.petLibrary;
-          case 'pets.asset': case 'pets.current': return { pet: data.petLibrary.pets[0], imageDataUrl: config.pet };
+          case 'pets.asset': case 'pets.current': case 'pets.digimon.asset': return { pet: data.petLibrary.pets[0], imageDataUrl: config.pet };
           case 'pets.select': return { pet: data.petLibrary.pets[0] };
+          case 'sessions.interaction.status': return { enabled: true, terminalAdapter: true };
+          case 'sessions.interaction.configure': return { enabled: Boolean(params.enabled ?? true), terminalAdapter: Boolean(params.terminalAdapter ?? true) };
         }
         try {return super.engine(method, params);}
         catch (error) {if (/Unhandled preview call/.test(error.message)) return this.boundary();throw error;}

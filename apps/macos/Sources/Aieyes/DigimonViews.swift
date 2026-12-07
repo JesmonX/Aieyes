@@ -340,6 +340,8 @@ struct DigimonEvolveBubbleView: View {
     let onEvolve: () -> Void
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var colorScheme
     @State private var pulsing = false
 
     var body: some View {
@@ -348,10 +350,12 @@ struct DigimonEvolveBubbleView: View {
         let targetName = status.localizedEvolveTargetName(lang)
         let pending = max(1, status.pendingEvolutions ?? 1)
 
+        let bubbleFill = PetSurface.fill(colorScheme: colorScheme, reduceTransparency: reduceTransparency)
+
         HStack(spacing: 0) {
             if !placedOnLeft {
                 BubblePointer(pointingLeft: true)
-                    .fill(.regularMaterial)
+                    .fill(bubbleFill)
                     .overlay(BubblePointer(pointingLeft: true).stroke(Color.white.opacity(0.55), lineWidth: 0.8))
                     .frame(width: 7, height: 12)
                     .offset(x: 0.5)
@@ -416,7 +420,7 @@ struct DigimonEvolveBubbleView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .frame(width: 120, alignment: .leading)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: DesignTokens.radiusOverlay))
+            .background(bubbleFill, in: RoundedRectangle(cornerRadius: DesignTokens.radiusOverlay))
             .overlay(
                 RoundedRectangle(cornerRadius: DesignTokens.radiusOverlay)
                     .strokeBorder(
@@ -428,7 +432,7 @@ struct DigimonEvolveBubbleView: View {
 
             if placedOnLeft {
                 BubblePointer(pointingLeft: false)
-                    .fill(.regularMaterial)
+                    .fill(bubbleFill)
                     .overlay(BubblePointer(pointingLeft: false).stroke(Color.white.opacity(0.55), lineWidth: 0.8))
                     .frame(width: 7, height: 12)
                     .offset(x: -0.5)

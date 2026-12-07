@@ -40,7 +40,7 @@ macOS 渲染要求本机图形会话、Xcode/Swift 和已有的 `.build/swift/de
 
 Codex 展示账户使用 5h $7.10、7d $43.20、每 1000 Credits $40.00 的合成估值；这些数字只用于官网渲染。
 
-桌宠动画只打包原有 8 × 9 帧图集中的空闲、工作、完成三行（`encode.cjs --pet` 生成 8 × 3 的 WebP，q85），由 `docs/core-contracts.json` 的帧时长生成 CSS：空闲 6 帧、工作 8 帧、完成 5 帧，仅播放有效帧；首屏桌宠按 96px 显示以保证 2× 屏清晰，悬停时播放完成动画。完整图集仍写入 `.local/website/pet-sheet.png` 供渲染夹具和宣传图使用。减少动态效果时保持静态展示，入场、面板切换、平台截图交叉淡化、FAQ 展开与图片弹窗动画也一并关闭。内置月薪喵素材来自项目既有资源，作者为 **kiffin**，页脚保留来源署名。Provider 图标优先使用深色背景版本，单色图标呈浅色，彩色图标保留原色；`encode.cjs --providers` 将 `public/providers/*.png`（与应用图标相同）转为 64px WebP，页面只引用 WebP。分享图由 `og.cjs` 以实际产品界面、网页字体与桌宠原画生成，中英文各一张（`og.jpg`、`og-zh-CN.jpg`，1200 × 630，JPEG q82）。
+桌宠动画展示项目内置的数码兽进化桌宠——滚球兽（`crates/core/assets/digimon-agumon.zip` 的 `1-koromon` 阶段），打包空闲（Row 0）、滚球撞击（Row 7）、完成（Row 4）、思考（Row 8）四行 × 6 帧的 `192 × 208` 本体锚框（`encode.cjs --pet` 生成 6 × 4 的 WebP，q88），由 `1-koromon/stage.json` 的帧时长生成 CSS；首屏桌宠按 96px 显示以保证 2× 屏清晰，悬停时播放完成动画。完整宽画幅图集仍写入 `.local/website/pet-sheet.png` 供渲染夹具和宣传图使用。减少动态效果时保持静态展示，入场、面板切换、平台截图交叉淡化、FAQ 展开与图片弹窗动画也一并关闭。Provider 图标优先使用深色背景版本，单色图标呈浅色，彩色图标保留原色；`encode.cjs --providers` 将 `public/providers/*.png`（与应用图标相同）转为 64px WebP，页面只引用 WebP。分享图由 `og.cjs` 以实际产品界面、网页字体与滚球兽原画生成，中英文各一张（`og.jpg`、`og-zh-CN.jpg`，1200 × 630，JPEG q82）。
 
 官网字体顺序为 Comic Neue、Comic Sans MS、霞鹜文楷。Comic Neue 提供 Regular 400 与 Bold 700 两个自托管字重，使各平台渲染一致，样式只使用 400/700；Comic Sans MS 仅作本地回退，不分发。霞鹜文楷拆为两个同族字体：`lxgw-wenkai-lite.woff2` 只含英文页需要的“简体中文。”与 Comic Neue 缺少的符号，主文件以互斥的 unicode-range 覆盖其余文字，英文页因此不会下载完整中文子集。中文标题统一使用常规字重、不加负字距，中文不使用合成斜体。字体及 OFL 许可自托管于 `public/fonts/`。`scripts/website/fonts.py` 从官方源下载并按当前网站文字（含 `og.cjs`）生成 WOFF2 子集，新增文案后需重建字体；构建根据 `public/fonts/sources.json` 生成 @font-face 与首屏字体预加载。依赖为 Python `fonttools`、`brotli`；字体来源、版本与校验值记录在 `sources.json`。页面共用四级字号，桌面正文/控件 18px、辅助 16px，移动正文 16px。
 

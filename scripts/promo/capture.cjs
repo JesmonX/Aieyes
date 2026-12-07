@@ -9,8 +9,8 @@ const { chromium } = require(path.join(ROOT, 'apps/desktop/node_modules/playwrig
 const arg = (name, fallback) => { const i = process.argv.indexOf('--' + name); return i > 0 ? process.argv[i + 1] : fallback; };
 const lang = arg('lang', 'zh-CN'), font = arg('font', 'brand'), theme = arg('theme', 'dark'), fps = Number(arg('fps', 30)), stills = arg('stills'), out = arg('out'), cues = arg('cues');
 const composition = arg('composition', 'composition');
-if (!/^[a-z]+$/.test(composition) || !fs.existsSync(path.join(__dirname, composition, 'index.html'))) throw new Error('Unknown composition ' + composition);
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.png': 'image/png', '.webp': 'image/webp', '.ttf': 'font/ttf' };
+if (!/^[a-z0-9-]+$/.test(composition) || !fs.existsSync(path.join(__dirname, composition, 'index.html'))) throw new Error('Unknown composition ' + composition);
+const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.ttf': 'font/ttf' };
 
 const server = http.createServer((req, res) => {
   let url = decodeURIComponent(req.url.split('?')[0]);

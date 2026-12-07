@@ -457,6 +457,7 @@ struct PetOrbitNodeView: View {
     let selected: Bool
     let hovered: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
 
     private var pulseColor: Color {
@@ -484,9 +485,7 @@ struct PetOrbitNodeView: View {
 
             ZStack {
                 Circle()
-                    .fill(.regularMaterial)
-                Circle()
-                    .fill(colorScheme == .dark ? Color.black.opacity(0.24) : Color.white.opacity(0.55))
+                    .fill(PetSurface.fill(colorScheme: colorScheme, reduceTransparency: reduceTransparency))
                 Circle()
                     .strokeBorder(
                         selected ? Palette.accent : Palette.cardBorder.opacity(hovered ? 0.65 : 0.36),
