@@ -32,6 +32,11 @@ class _PruneErr(Exception):
 
 
 def _history_action(provider, path, key):
+    if provider == 'qoder-model':
+        if path == (): return 'filter' if key == 'data' else 'keep' if key in ('type', 'ts') else 'skip'
+        if path == ('data',): return 'filter' if key == 'hook_input' else 'keep' if key == 'hook_event_name' else 'skip'
+        if path == ('data', 'hook_input'): return 'keep' if key in ('hook_event_name', 'session_id', 'model') else 'skip'
+        return 'skip'
     if provider == 'codex':
         if path == ():
             return 'filter' if key == 'payload' else 'keep' if key in ('type', 'timestamp') else 'skip'
@@ -74,7 +79,7 @@ def _history_action(provider, path, key):
         if path == ('message',): return 'filter' if key == 'payload' else 'keep' if key == 'type' else 'skip'
         if path == ('message', 'payload'): return 'keep' if key in ('message_id', 'token_usage') else 'skip'
         return 'skip'
-    if provider == 'codebuddy':
+    if provider in ('codebuddy','workbuddy'):
         if path == ():
             if key == 'providerData': return 'filter'
             if key in ('type', 'role', 'status') or key in _NORMALIZED_ROOT: return 'keep'
@@ -1016,7 +1021,7 @@ def _usage_problem(value,provider):
         return isinstance(data,dict) and all(counter(data.get(k)) for k in keys) and sum(data[k] for k in keys)<=limit
     if provider=='kimi' and value.get('type')=='usage.record':
         return not valid_counts(value.get('usage'),('inputOther','output','inputCacheRead','inputCacheCreation'))
-    if provider=='codebuddy' and value.get('type') in ('function_call','model-usage','message') and value.get('status','completed')=='completed':
+    if provider in ('codebuddy','workbuddy') and value.get('type') in ('function_call','model-usage','message') and value.get('status','completed')=='completed':
         p=value.get('providerData') or {}
         def valid(u):
             if not isinstance(u,dict):return False
@@ -1073,11 +1078,11 @@ def _usage_problem(value,provider):
 
 
 def _project(value, provider):
-    if provider in ('kimi','codebuddy','grok','qoder','qoder-cn','pi','omp') and isinstance(value.get('tokens'),dict):
+    if provider in ('kimi','codebuddy','workbuddy','grok','qoder','qoder-cn','pi','omp') and isinstance(value.get('tokens'),dict):
         event={k:value.get(k) for k in ('id','sessionId','timestamp','model','tokens','billing','intervalStart','intervalEvidence')}
         if isinstance(value.get('inheritance'),dict):
             event['inheritance']={k:value['inheritance'].get(k) for k in ('origin','inherited')}
-        if provider in ('qoder','qoder-cn','codebuddy') and isinstance(value.get('nativeCredits'),dict):
+        if provider in ('qoder','qoder-cn','codebuddy','workbuddy') and isinstance(value.get('nativeCredits'),dict):
             event['nativeCredits']={k:value['nativeCredits'].get(k) for k in ('credits','originalCredits','billable')}
         return event
     event = None
@@ -1128,7 +1133,7 @@ def _project(value, provider):
         elif (value.get('message') or {}).get('type')=='StatusUpdate':
             payload=value['message'].get('payload') or {}
             event=dict(timestamp=value.get('timestamp'),message=dict(type='StatusUpdate',payload=dict(message_id=payload.get('message_id'),token_usage={k:(payload.get('token_usage') or {}).get(k) for k in ('input_other','output','input_cache_read','input_cache_creation')})))
-    elif provider == "codebuddy":
+    elif provider in ('codebuddy','workbuddy'):
         if value.get('type')=='message' and value.get('role')=='user' and isinstance(value.get('sessionId'),str):
             event=dict(type='identity',sessionId=value['sessionId'])
         elif value.get('type') in ('function_call','model-usage','credit-usage') or value.get('type')=='message' and value.get('role')=='assistant':
@@ -1156,7 +1161,7 @@ def _project(value, provider):
         if provider == 'claude' and value.get('type') == 'api-request':
             event = {k: value[k] for k in ('type', 'id', 'timestamp') if k in value}
         elif provider in ('qoder', 'qoder-cn') and value.get('type') == 'runtime-config' and isinstance(value.get('model'), str):
-            event = {k: value[k] for k in ('type', 'sessionId', 'model') if k in value}
+            event = {k: value[k] for k in ('type', 'sessionId', 'model', 'timestamp') if k in value}
         elif provider in ('qoder', 'qoder-cn') and value.get('type') == 'user':
             bmk = value.get('businessModelKey') if isinstance(value.get('businessModelKey'), str) else None
             bid = value.get('businessIdentity') if isinstance(value.get('businessIdentity'), dict) else {}
@@ -1431,6 +1436,82 @@ def _qoder_states(root, request, emit, issue):
     flush()
 
 
+def _qoder_model_context(path, saved, overrides, catalog=()):
+    context = _qoder_model_segments(path, saved, overrides)
+    available, identified = set(catalog), set()
+    for segment in context.get('files', {}).values():
+        for observation in segment.get('observations', []):
+            name = observation['model'].lower()
+            if not re.fullmatch(r'[a-z0-9.-]+', name): continue
+            for prefix, owner in (('minimax-m', 'minimax'), ('qwen', 'qwen'), ('glm-', 'z-ai'), ('kimi-k', 'moonshotai'), ('deepseek-v', 'deepseek')):
+                if name.startswith(prefix) and name[len(prefix):len(prefix)+1] in '0123456789' and name[len(prefix):]:
+                    model_id = owner + '/' + name
+                    if model_id in available: identified.add(model_id)
+    context['catalog'] = sorted(identified)
+    return context
+
+
+def _qoder_model_segments(path, saved, overrides):
+    # Same session/project and bounded metadata reader as the local collector.
+    import copy
+    from datetime import datetime
+    context = copy.deepcopy(saved or {'files': {}})
+    context['overrides'] = sorted(set(overrides))
+    project = os.path.dirname(path)
+    projects = os.path.dirname(project)
+    if os.path.basename(projects) != 'projects':
+        return context
+    session = os.path.splitext(os.path.basename(path))[0]
+    folder = os.path.join(os.path.dirname(projects), 'logs', 'sessions', os.path.basename(project), session, 'segments')
+    try:
+        names = sorted(n for n in os.listdir(folder) if n.endswith('.jsonl'))[-128:]
+    except OSError:
+        return context
+    files = context.setdefault('files', {})
+    for name in names:
+        try:
+            with open(os.path.join(folder, name), 'rb') as stream:
+                stat = os.fstat(stream.fileno())
+                signature = ':'.join(str(n) for n in (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns))
+                if files.get(name, {}).get('signature') == signature:
+                    continue
+                remaining, observations = min(stat.st_size, 16 * 1024 * 1024), []
+                while remaining > 0 and len(observations) < 128:
+                    status, consumed, value = _read_jsonl_line(stream, 'qoder-model', max_remaining=remaining, strict_boundary=False)
+                    if status not in ('ok', 'invalid'):
+                        break
+                    remaining -= consumed
+                    if not isinstance(value, dict): continue
+                    data = value.get('data') or {}
+                    if not isinstance(data, dict): continue
+                    entry = data.get('hook_input') or {}
+                    if not isinstance(entry, dict) or value.get('type') != 'hook.started' or data.get('hook_event_name') != 'SessionStart' or entry.get('hook_event_name') != 'SessionStart' or entry.get('session_id') != session:
+                        continue
+                    model, ts = entry.get('model'), value.get('ts')
+                    if not isinstance(model, str) or not 0 < len(model.encode('utf-8')) <= 128:
+                        continue
+                    try:
+                        stamp = round(datetime.fromisoformat(ts.replace('Z', '+00:00')).timestamp() * 1000) if isinstance(ts, str) else int(ts if ts > 10_000_000_000 else ts * 1000)
+                    except (ValueError, TypeError, OverflowError):
+                        continue
+                    if stamp > 0:
+                        observation = dict(timestamp=stamp, sessionId=session, model=model)
+                        if observation not in observations: observations.append(observation)
+                observations.sort(key=lambda o: (o['timestamp'], o['sessionId'], o['model']))
+                files[name] = dict(signature=signature, observations=observations)
+        except (OSError, ValueError, TypeError):
+            continue
+    while len(files) > 128 or sum(len(s.get('observations', [])) for s in files.values()) > 512:
+        del files[min(files)]
+    return context
+
+
+def _qoder_model_fingerprint(context):
+    context = context or {}
+    observations = {json.dumps(o, sort_keys=True) for segment in context.get('files', {}).values() for o in segment.get('observations', [])}
+    return (sorted(observations), sorted(context.get('overrides', [])), sorted(context.get('catalog', [])))
+
+
 def _incremental(request):
     import hashlib
     root = os.path.abspath(os.path.expanduser(request['path']))
@@ -1479,6 +1560,11 @@ def _incremental(request):
         old = cursors.get(path, {})
         if old.get('preciseCounting', old.get('codexPreciseCounting')) != precise or old.get('countingGeneration', 0) != counting_generation:
             old = {}
+        model_context = None
+        if provider in ('qoder', 'qoder-cn'):
+            model_context = _qoder_model_context(path, old.get('qoderModelContext'), request.get('qoderModelOverrides', []), request.get('qoderModelIds', []))
+            if _qoder_model_fingerprint(model_context) != _qoder_model_fingerprint(old.get('qoderModelContext')):
+                old = {}
         inherited = old.get('inheritedHistory')
         if inherited and history:
             refreshed = history.resolve(dict(thread_id=inherited['parentThread'], end_byte_offset=inherited['endByteOffset']))
@@ -1523,6 +1609,7 @@ def _incremental(request):
                 cursor['preciseCounting'] = precise
                 cursor['countingGeneration'] = counting_generation
                 if provider == 'kimi': cursor['inheritedPrefixEnd'] = old.get('inheritedPrefixEnd', 0)
+                if model_context is not None: cursor['qoderModelContext'] = model_context
                 if inherited:
                     cursor['inheritedHistory'] = inherited
                 emit('batch', path=path, reset=reset, events=events, cursor=cursor)
@@ -1566,7 +1653,7 @@ def _incremental(request):
                     bytes_in_batch += encoded
                 if offset - last_commit >= 8 * 1024 * 1024:
                     flush()
-            if offset != last_commit or reset:
+            if offset != last_commit or reset or model_context is not None and model_context != old.get('qoderModelContext'):
                 flush()
             if precise and inherited and history and inherited.get('tokens') is None:
                 issue(path, inherited.get('issue') or '继承历史尚未确认；首段累计暂不计入', 'missingHistoryBase', inherited)
@@ -1668,6 +1755,35 @@ def _incremental(request):
                 except Exception:
                     failed += 1
                     issue(path, 'WorkBuddy usage metadata could not be read', 'fileRead')
+            # The database's `used` is context occupancy. Native request Tokens
+            # are in project transcripts, independently of the turn Credits table.
+            base = os.path.dirname(root) if os.path.basename(root) == 'workbuddy.db' else root
+            projects = os.path.join(base, 'projects')
+            if os.path.isdir(projects):
+                folders = [projects]
+            elif os.path.isfile(path):
+                folders = []
+            else:
+                folders = [root]
+            for folder in folders:
+                def workbuddy_walk_error(error):
+                    nonlocal failed
+                    failed += 1
+                    issue(folder, error)
+                def workbuddy_paths():
+                    for directory, directories, names in os.walk(folder, followlinks=False, onerror=workbuddy_walk_error):
+                        directories[:] = sorted(n for n in directories if n != '.aieyes')
+                        for name in sorted(names):
+                            if name.endswith('.jsonl'):
+                                yield os.path.join(directory, name)
+                paths = [folder] if os.path.isfile(folder) else workbuddy_paths()
+                for transcript in paths:
+                    file_count += 1
+                    try:
+                        jsonl(transcript)
+                    except Exception as error:
+                        failed += 1
+                        issue(transcript, error)
         else:
             roots = [root]
             if provider == 'codex' and os.path.isdir(root) and any(os.path.exists(os.path.join(root, p)) for p in ('sessions', 'archived_sessions', 'auth.json', 'config.toml', '.aieyes')) and os.path.basename(root) not in ('sessions', 'archived_sessions'):

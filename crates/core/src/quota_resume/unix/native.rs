@@ -7,7 +7,7 @@ use rusqlite::OptionalExtension;
 use serde_json::Value;
 use std::{
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::{BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
 
@@ -73,11 +73,87 @@ pub(super) fn failure(source: &Source, session: &LiveSession) -> Option<Failure>
 
 pub(super) fn dev_failure(source: &Source, session: &LiveSession) -> Option<Failure> {
     match source.provider.as_str() {
+        "codex" => {
+            let mut paths: Vec<_> = std::iter::once(&session.path)
+                .chain(&session.log_paths)
+                .filter_map(|path| cli_path(source, path))
+                .filter(|path| {
+                    path.extension().is_some_and(|ext| ext == "jsonl")
+                        && !path.components().any(|c| c.as_os_str() == ".aieyes")
+                })
+                .collect();
+            paths.sort_unstable();
+            paths.dedup();
+            let [path] = paths.as_slice() else {
+                return None;
+            };
+            codex_failure(path, session)
+        }
         "antigravity" => {
             antigravity_failure(&cli_path(source, &session.path)?, &session.native_session)
         }
         _ => None,
     }
+}
+
+/// Standalone Codex TUIs need not be loaded in the shared app-server. Read the
+/// settled native turn instead; an intermediate retry/error is not completion.
+fn codex_failure(path: &Path, session: &LiveSession) -> Option<Failure> {
+    let mut reader = BufReader::new(File::open(path).ok()?);
+    let crate::jsonl::LineRecord::Complete {
+        parsed: Ok(header), ..
+    } = crate::jsonl::read_line(
+        &mut reader,
+        crate::jsonl::Mode::Session,
+        "codex",
+        Some(2 * 1024 * 1024),
+        None,
+    )
+    .ok()?
+    else {
+        return None;
+    };
+    let meta = &header["payload"];
+    if header["type"] != "session_meta"
+        || meta["id"] != session.native_session
+        || !matches!(meta["source"].as_str(), Some("cli" | "vscode" | "exec"))
+        || meta["originator"] == crate::session_events::CODEX_WORK_ORIGINATOR
+        || session.client == crate::session_events::CODEX_WORK_ORIGINATOR
+        || !meta["parent_thread_id"].is_null()
+    {
+        return None;
+    }
+    // The monitor already requires exact interactive-process evidence for an
+    // exec transcript resumed in a TUI. Headless and child sessions never get here.
+    let body = tail(path)?;
+    for line in lines(&body) {
+        let row: Value = serde_json::from_slice(line).ok()?;
+        let payload = &row["payload"];
+        match (row["type"].as_str(), payload["type"].as_str()) {
+            (Some("event_msg"), Some("task_complete" | "turn_aborted")) => {
+                if payload["type"] == "task_complete" && !payload["error"].is_object() {
+                    return None;
+                }
+                let turn = payload["turn_id"]
+                    .as_str()
+                    .filter(|id| super::valid_id(id))?;
+                if !session.turn_id.is_empty() && session.turn_id != turn {
+                    return None;
+                }
+                return Some(Failure {
+                    id: turn.into(),
+                    at: timestamp(&row["timestamp"])?,
+                    model: String::new(),
+                    reset: None,
+                    region: None,
+                });
+            }
+            (Some("event_msg"), Some("task_started" | "user_message"))
+            | (Some("response_item" | "turn_context"), _) => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 fn antigravity_is_subagent(db: &rusqlite::Connection, id: &str) -> bool {
@@ -430,6 +506,75 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::io::Write;
+
+    #[test]
+    fn codex_requires_a_settled_failed_turn_in_the_original_transcript() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("rollout.jsonl");
+        let id = "00000000-0000-7000-8000-000000000001";
+        let turn = "00000000-0000-7000-8000-000000000002";
+        let header = json!({"type":"session_meta","payload":{"id":id,"source":"cli","originator":"codex_cli_rs"}});
+        let failed = json!({"type":"event_msg","timestamp":"2026-12-09T05:11:39Z","payload":{
+            "type":"task_complete","turn_id":turn,"error":{
+                "message":"exceeded retry limit, last status: 429 Too Many Requests",
+                "codex_error_info":{"response_too_many_failed_attempts":{"http_status_code":429}}
+            }
+        }});
+        let session = LiveSession {
+            native_session: id.into(),
+            turn_id: turn.into(),
+            ..Default::default()
+        };
+        let write = |header: &Value, rows: &[Value]| {
+            let mut file = File::create(&path).unwrap();
+            writeln!(file, "{header}").unwrap();
+            for row in rows {
+                writeln!(file, "{row}").unwrap();
+            }
+        };
+        write(&header, std::slice::from_ref(&failed));
+        let failure = codex_failure(&path, &session).unwrap();
+        assert_eq!(failure.id, turn);
+        assert_eq!(failure.at, timestamp(&failed["timestamp"]).unwrap());
+
+        let transient = json!({"type":"event_msg","timestamp":failed["timestamp"],"payload":{"type":"error","turn_id":turn,"will_retry":true}});
+        write(&header, &[transient]);
+        assert!(codex_failure(&path, &session).is_none());
+        for newer in [
+            json!({"type":"event_msg","payload":{"type":"task_started","turn_id":turn}}),
+            json!({"type":"event_msg","payload":{"type":"user_message"}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"user"}}),
+            json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":turn}}),
+        ] {
+            write(&header, &[failed.clone(), newer]);
+            assert!(codex_failure(&path, &session).is_none());
+        }
+        for patch in [
+            json!({"id":"other"}),
+            json!({"source":{"subagent":{"thread_spawn":{"parent_thread_id":id}}}}),
+            json!({"originator":"codex_work_desktop"}),
+        ] {
+            let mut changed = header.clone();
+            changed["payload"]
+                .as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+            write(&changed, std::slice::from_ref(&failed));
+            assert!(codex_failure(&path, &session).is_none());
+        }
+        let mut cancelled = failed.clone();
+        cancelled["payload"] = json!({"type":"turn_aborted","turn_id":turn});
+        write(&header, &[cancelled]);
+        assert_eq!(codex_failure(&path, &session).unwrap().id, turn);
+        // Do not act on a partially appended next turn.
+        File::options()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"{\"type\":")
+            .unwrap();
+        assert!(codex_failure(&path, &session).is_none());
+    }
 
     #[test]
     fn kimi_checks_the_managed_route_and_latest_turn() {

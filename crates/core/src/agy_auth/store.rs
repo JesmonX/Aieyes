@@ -17,6 +17,9 @@ use std::{process::Command, time::Duration};
 
 const KEYRING_SERVICE: &str = "gemini";
 const KEYRING_ACCOUNT: &str = "antigravity";
+const KEYRING_UNIFIED_ACCOUNT: &str = "antigravity-unified";
+
+const DEFAULT_ROOT_NAMES: &[&str] = &["antigravity-cli", "antigravity", "antigravity-ide"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StorageMode {
@@ -37,14 +40,18 @@ impl StorageMode {
     }
 }
 
-/// Derive the user home directory corresponding to an Antigravity CLI root.
+pub fn is_antigravity_dir_name(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|s| DEFAULT_ROOT_NAMES.contains(&s))
+}
+
+/// Derive the user home directory corresponding to an Antigravity CLI, Desktop, or IDE root.
 pub fn inferred_user_home(root: &Path) -> PathBuf {
-    let default_root = crate::store::home().join(".gemini/antigravity-cli");
-    if same_path(root, &default_root) {
+    if is_default_home(root) {
         return crate::store::home();
     }
-    // `<home>/.gemini/antigravity-cli` -> `<home>`
-    if root.file_name().is_some_and(|n| n == "antigravity-cli")
+    // `<home>/.gemini/{antigravity-cli,antigravity,antigravity-ide}` -> `<home>`
+    if root.file_name().is_some_and(is_antigravity_dir_name)
         && let Some(gemini) = root.parent()
         && gemini.file_name().is_some_and(|n| n == ".gemini")
         && let Some(home) = gemini.parent()
@@ -60,9 +67,20 @@ fn same_path(a: &Path, b: &Path) -> bool {
     ca == cb
 }
 
-fn is_default_home(root: &Path) -> bool {
-    let default_root = crate::store::home().join(".gemini/antigravity-cli");
-    same_path(root, &default_root)
+pub fn is_default_home(root: &Path) -> bool {
+    let gemini = crate::store::home().join(".gemini");
+    DEFAULT_ROOT_NAMES
+        .iter()
+        .any(|name| same_path(root, &gemini.join(name)))
+}
+
+fn is_desktop_or_ide_root(root: &Path) -> bool {
+    root.file_name()
+        .is_some_and(|n| n == "antigravity" || n == "antigravity-ide")
+        && root
+            .parent()
+            .and_then(|p| p.file_name())
+            .is_some_and(|n| n == ".gemini")
 }
 
 fn env_forces_file() -> bool {
@@ -74,14 +92,15 @@ fn env_forces_file() -> bool {
         || std::env::var_os("SSH_TTY").is_some_and(|v| !v.is_empty())
 }
 
-/// Primary CLI file-backend token path for a given Antigravity root.
+/// Primary file-backend token path for a given Antigravity root (CLI, Desktop App, or IDE).
 pub fn primary_token_file(root: &Path) -> PathBuf {
-    if root.file_name().is_some_and(|n| n == "antigravity-cli")
-        && root
-            .parent()
-            .and_then(|p| p.file_name())
-            .is_some_and(|n| n == ".gemini")
+    if root.file_name().is_some_and(is_antigravity_dir_name)
+        && let Some(gemini) = root.parent()
+        && gemini.file_name().is_some_and(|n| n == ".gemini")
     {
+        if is_desktop_or_ide_root(root) {
+            return gemini.join("jetski-standalone-oauth-token");
+        }
         root.join("antigravity-oauth-token")
     } else if root.join(".gemini/antigravity-cli").is_dir() || !root.join("conversations").is_dir()
     {
@@ -98,7 +117,7 @@ pub fn primary_token_file(root: &Path) -> PathBuf {
 
 /// Legacy CLI file-backend token path (`<home>/.gemini/antigravity-oauth-token`).
 pub fn legacy_token_file(root: &Path) -> Option<PathBuf> {
-    if root.file_name().is_some_and(|n| n == "antigravity-cli")
+    if root.file_name().is_some_and(is_antigravity_dir_name)
         && let Some(gemini) = root.parent()
         && gemini.file_name().is_some_and(|n| n == ".gemini")
     {
@@ -110,20 +129,52 @@ pub fn legacy_token_file(root: &Path) -> Option<PathBuf> {
     None
 }
 
+fn gemini_dir(root: &Path) -> Option<PathBuf> {
+    if root.file_name().is_some_and(is_antigravity_dir_name)
+        && let Some(gemini) = root.parent()
+        && gemini.file_name().is_some_and(|n| n == ".gemini")
+    {
+        return Some(gemini.to_path_buf());
+    }
+    if root.join(".gemini").is_dir() {
+        return Some(root.join(".gemini"));
+    }
+    None
+}
+
 fn candidate_token_files(root: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    let primary = primary_token_file(root);
-    paths.push(primary.clone());
-    if let Some(legacy) = legacy_token_file(root)
-        && legacy != primary
-    {
-        paths.push(legacy);
+    let mut push = |p: PathBuf| {
+        if !paths.contains(&p) {
+            paths.push(p);
+        }
+    };
+    push(primary_token_file(root));
+    if let Some(gemini) = gemini_dir(root) {
+        push(
+            gemini
+                .join("antigravity-cli")
+                .join("antigravity-oauth-token"),
+        );
+        push(
+            gemini
+                .join("antigravity-cli")
+                .join("antigravity-oauth-token-unified"),
+        );
+        push(gemini.join("antigravity-oauth-token"));
+        push(gemini.join("antigravity-oauth-token-unified"));
+        push(gemini.join("jetski-standalone-oauth-token"));
+        push(gemini.join("jetski-standalone-oauth-token-unified"));
+        push(gemini.join("antigravity").join("antigravity-oauth-token"));
+        push(
+            gemini
+                .join("antigravity-ide")
+                .join("antigravity-oauth-token"),
+        );
+    } else if let Some(legacy) = legacy_token_file(root) {
+        push(legacy);
     }
-    // Also check direct child if primary pointed into .gemini/antigravity-cli.
-    let direct = root.join("antigravity-oauth-token");
-    if !paths.contains(&direct) {
-        paths.push(direct);
-    }
+    push(root.join("antigravity-oauth-token"));
     paths
 }
 
@@ -176,7 +227,41 @@ fn read_file_candidates(root: &Path) -> Result<Vec<Value>> {
             .iter()
             .any(|v| !files::same_owner(&values[0], v))
     {
-        anyhow::bail!("发现多个不同的 CLI 登录身份，请在 agy 中确认当前账户");
+        anyhow::bail!("发现多个不同的 Antigravity 登录身份，请在客户端中确认当前账户");
+    }
+    Ok(values)
+}
+
+fn unified_session_flag(root: &Path) -> bool {
+    gemini_dir(root)
+        .unwrap_or_else(|| crate::store::home().join(".gemini"))
+        .join("antigravity-unified-session")
+        .is_file()
+}
+
+fn read_keyring_values(mode: StorageMode, root: &Path) -> Result<Vec<Value>> {
+    let unified_flag = unified_session_flag(root);
+    let mut values = Vec::new();
+    for account in [KEYRING_UNIFIED_ACCOUNT, KEYRING_ACCOUNT] {
+        let entry = match mode {
+            StorageMode::File => None,
+            StorageMode::Keychain => read_macos_keychain_account(account)?,
+            StorageMode::SecretService => read_linux_secret_service_account(account)?,
+            StorageMode::CredentialManager => read_windows_credential_account(account)?,
+        };
+        if let Some(val) = entry {
+            if unified_flag && account == KEYRING_UNIFIED_ACCOUNT {
+                return Ok(vec![val]);
+            }
+            values.push(val);
+        }
+    }
+    if values.len() > 1
+        && values[1..]
+            .iter()
+            .any(|v| !files::same_owner(&values[0], v))
+    {
+        anyhow::bail!("系统凭据存在多个不同的 Antigravity 登录身份，请在客户端中确认当前账户");
     }
     Ok(values)
 }
@@ -185,20 +270,15 @@ fn read_file_candidates(root: &Path) -> Result<Vec<Value>> {
 pub fn read_active(root: &Path) -> Result<Option<Value>> {
     let file_values = read_file_candidates(root)?;
     let mode = storage_mode(root);
-    let keyring_value = match mode {
-        StorageMode::File => None,
-        StorageMode::Keychain => read_macos_keychain()?,
-        StorageMode::SecretService => read_linux_secret_service()?,
-        StorageMode::CredentialManager => read_windows_credential()?,
-    };
-    if let Some(kr) = keyring_value {
+    let keyring_values = read_keyring_values(mode, root)?;
+    if let Some(kr) = keyring_values.first() {
         if let Some(first_file) = file_values.first() {
             ensure!(
-                files::same_owner(&kr, first_file),
-                "系统凭据与 CLI 文件身份不同，请在 agy 中确认当前账户"
+                files::same_owner(kr, first_file),
+                "系统凭据与本地文件身份不同，请在 Antigravity 中确认当前账户"
             );
         }
-        let mut all = vec![kr];
+        let mut all = keyring_values;
         all.extend(file_values);
         return Ok(files::freshest(all));
     }
@@ -229,17 +309,44 @@ pub fn write_active(root: &Path, credential: &Value) -> Result<()> {
             Ok(())
         }
         StorageMode::Keychain => {
-            write_macos_keychain(credential)?;
+            let update_unified = is_desktop_or_ide_root(root)
+                || unified_session_flag(root)
+                || read_macos_keychain_account(KEYRING_UNIFIED_ACCOUNT)
+                    .ok()
+                    .flatten()
+                    .is_some();
+            write_macos_keychain_account(KEYRING_ACCOUNT, credential)?;
+            if update_unified {
+                write_macos_keychain_account(KEYRING_UNIFIED_ACCOUNT, credential)?;
+            }
             remove_fallback_files(root)?;
             Ok(())
         }
         StorageMode::SecretService => {
-            write_linux_secret_service(credential)?;
+            let update_unified = is_desktop_or_ide_root(root)
+                || unified_session_flag(root)
+                || read_linux_secret_service_account(KEYRING_UNIFIED_ACCOUNT)
+                    .ok()
+                    .flatten()
+                    .is_some();
+            write_linux_secret_service_account(KEYRING_ACCOUNT, credential)?;
+            if update_unified {
+                write_linux_secret_service_account(KEYRING_UNIFIED_ACCOUNT, credential)?;
+            }
             remove_fallback_files(root)?;
             Ok(())
         }
         StorageMode::CredentialManager => {
-            write_windows_credential(credential)?;
+            let update_unified = is_desktop_or_ide_root(root)
+                || unified_session_flag(root)
+                || read_windows_credential_account(KEYRING_UNIFIED_ACCOUNT)
+                    .ok()
+                    .flatten()
+                    .is_some();
+            write_windows_credential_account(KEYRING_ACCOUNT, credential)?;
+            if update_unified {
+                write_windows_credential_account(KEYRING_UNIFIED_ACCOUNT, credential)?;
+            }
             remove_fallback_files(root)?;
             Ok(())
         }
@@ -257,14 +364,14 @@ fn remove_fallback_files(root: &Path) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn read_macos_keychain() -> Result<Option<Value>> {
+fn read_macos_keychain_account(account: &str) -> Result<Option<Value>> {
     let mut cmd = Command::new("/usr/bin/security");
     cmd.args([
         "find-generic-password",
         "-s",
         KEYRING_SERVICE,
         "-a",
-        KEYRING_ACCOUNT,
+        account,
         "-w",
     ]);
     let output = match crate::process::run(cmd, vec![], Duration::from_secs(6)) {
@@ -287,14 +394,14 @@ fn read_macos_keychain() -> Result<Option<Value>> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn read_macos_keychain() -> Result<Option<Value>> {
+fn read_macos_keychain_account(_account: &str) -> Result<Option<Value>> {
     Ok(None)
 }
 
 /// Write to macOS Keychain via `/usr/bin/security -i` stdin (zero argv secret exposure,
 /// `-U` updates existing item in-place to preserve Trusted Application ACLs without prompts).
 #[cfg(target_os = "macos")]
-fn write_macos_keychain(credential: &Value) -> Result<()> {
+fn write_macos_keychain_account(account: &str, credential: &Value) -> Result<()> {
     let encoded = files::encode_keyring_blob(credential)?;
     // Base64 + prefix contains only ASCII [A-Za-z0-9+/=:-], strictly safe for security -i line.
     ensure!(
@@ -303,8 +410,7 @@ fn write_macos_keychain(credential: &Value) -> Result<()> {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b':' | b'+' | b'/' | b'=')),
         "钥匙串编码格式无效"
     );
-    let line =
-        format!("add-generic-password -U -s {KEYRING_SERVICE} -a {KEYRING_ACCOUNT} -w {encoded}\n");
+    let line = format!("add-generic-password -U -s {KEYRING_SERVICE} -a {account} -w {encoded}\n");
     let mut cmd = Command::new("/usr/bin/security");
     cmd.arg("-i");
     crate::process::run(cmd, line.into_bytes(), Duration::from_secs(10))
@@ -313,20 +419,14 @@ fn write_macos_keychain(credential: &Value) -> Result<()> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn write_macos_keychain(_credential: &Value) -> Result<()> {
+fn write_macos_keychain_account(_account: &str, _credential: &Value) -> Result<()> {
     anyhow::bail!("当前平台不支持 macOS 钥匙串")
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn read_linux_secret_service() -> Result<Option<Value>> {
+fn read_linux_secret_service_account(account: &str) -> Result<Option<Value>> {
     let mut cmd = Command::new("secret-tool");
-    cmd.args([
-        "lookup",
-        "service",
-        KEYRING_SERVICE,
-        "username",
-        KEYRING_ACCOUNT,
-    ]);
+    cmd.args(["lookup", "service", KEYRING_SERVICE, "username", account]);
     let output = match crate::process::run(cmd, vec![], Duration::from_secs(6)) {
         Ok(bytes) => bytes,
         Err(_) => return Ok(None),
@@ -338,21 +438,21 @@ fn read_linux_secret_service() -> Result<Option<Value>> {
 }
 
 #[cfg(not(all(unix, not(target_os = "macos"))))]
-fn read_linux_secret_service() -> Result<Option<Value>> {
+fn read_linux_secret_service_account(_account: &str) -> Result<Option<Value>> {
     Ok(None)
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn write_linux_secret_service(credential: &Value) -> Result<()> {
+fn write_linux_secret_service_account(account: &str, credential: &Value) -> Result<()> {
     let encoded = files::encode_keyring_blob(credential)?;
     let mut cmd = Command::new("secret-tool");
     cmd.args([
         "store",
-        "--label=antigravity",
+        &format!("--label={account}"),
         "service",
         KEYRING_SERVICE,
         "username",
-        KEYRING_ACCOUNT,
+        account,
     ]);
     crate::process::run(cmd, encoded.into_bytes(), Duration::from_secs(10))
         .map_err(|_| anyhow::anyhow!("无法写入系统凭据库（secret-tool）"))?;
@@ -360,7 +460,7 @@ fn write_linux_secret_service(credential: &Value) -> Result<()> {
 }
 
 #[cfg(not(all(unix, not(target_os = "macos"))))]
-fn write_linux_secret_service(_credential: &Value) -> Result<()> {
+fn write_linux_secret_service_account(_account: &str, _credential: &Value) -> Result<()> {
     anyhow::bail!("当前平台不支持 Linux Secret Service")
 }
 
@@ -383,7 +483,7 @@ struct CredentialW {
 }
 
 #[cfg(target_os = "windows")]
-fn read_windows_credential() -> Result<Option<Value>> {
+fn read_windows_credential_account(account: &str) -> Result<Option<Value>> {
     #[link(name = "advapi32")]
     unsafe extern "system" {
         fn CredReadW(
@@ -394,7 +494,7 @@ fn read_windows_credential() -> Result<Option<Value>> {
         ) -> i32;
         fn CredFree(buffer: *mut std::ffi::c_void);
     }
-    let target: Vec<u16> = format!("{KEYRING_SERVICE}:{KEYRING_ACCOUNT}")
+    let target: Vec<u16> = format!("{KEYRING_SERVICE}:{account}")
         .encode_utf16()
         .chain(Some(0))
         .collect();
@@ -421,23 +521,26 @@ fn read_windows_credential() -> Result<Option<Value>> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn read_windows_credential() -> Result<Option<Value>> {
+fn read_windows_credential_account(_account: &str) -> Result<Option<Value>> {
     Ok(None)
 }
 
 #[cfg(target_os = "windows")]
-fn write_windows_credential(credential: &Value) -> Result<()> {
+fn write_windows_credential_account(account: &str, credential: &Value) -> Result<()> {
     #[link(name = "advapi32")]
     unsafe extern "system" {
         fn CredWriteW(credential: *const CredentialW, flags: u32) -> i32;
     }
-    let encoded = files::encode_keyring_blob(credential)?;
-    let mut blob = encoded.into_bytes();
-    let mut target: Vec<u16> = format!("{KEYRING_SERVICE}:{KEYRING_ACCOUNT}")
+    // `zalando/go-keyring` on Windows (`keyring_windows.go`) stores raw UTF-8 JSON bytes
+    // in `CredentialBlob` (unlike macOS which uses the `go-keyring-base64:` prefix).
+    ensure!(credential.is_object(), "凭据格式无效");
+    let mut blob = serde_json::to_vec(credential)?;
+    ensure!(blob.len() <= files::LIMIT, "凭据过大");
+    let mut target: Vec<u16> = format!("{KEYRING_SERVICE}:{account}")
         .encode_utf16()
         .chain(Some(0))
         .collect();
-    let mut user: Vec<u16> = KEYRING_ACCOUNT.encode_utf16().chain(Some(0)).collect();
+    let mut user: Vec<u16> = account.encode_utf16().chain(Some(0)).collect();
     let cred = CredentialW {
         flags: 0,
         cred_type: 1, // CRED_TYPE_GENERIC
@@ -461,14 +564,14 @@ fn write_windows_credential(credential: &Value) -> Result<()> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn write_windows_credential(_credential: &Value) -> Result<()> {
+fn write_windows_credential_account(_account: &str, _credential: &Value) -> Result<()> {
     anyhow::bail!("当前平台不支持 Windows 凭据管理器")
 }
 
 /// Seed a credential file into an isolated staging HOME (`<home>/.gemini/antigravity-cli/antigravity-oauth-token`)
 /// with `0600` permissions for `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`.
 pub fn seed_isolated_home(home: &Path, credential: &Value) -> Result<PathBuf> {
-    let dir = home.join(".gemini/antigravity-cli");
+    let dir = home.join(".gemini").join("antigravity-cli");
     files::private_dir(&dir)?;
     let path = dir.join("antigravity-oauth-token");
     files::atomic(&path, credential)?;
@@ -477,11 +580,19 @@ pub fn seed_isolated_home(home: &Path, credential: &Value) -> Result<PathBuf> {
 
 /// Read back any credential written/refreshed inside an isolated staging HOME.
 pub fn read_isolated_home(home: &Path) -> Result<Option<Value>> {
-    for rel in [
-        ".gemini/antigravity-cli/antigravity-oauth-token",
-        ".gemini/antigravity-oauth-token",
+    let gemini = home.join(".gemini");
+    for path in [
+        gemini
+            .join("antigravity-cli")
+            .join("antigravity-oauth-token"),
+        gemini
+            .join("antigravity-cli")
+            .join("antigravity-oauth-token-unified"),
+        gemini.join("antigravity-oauth-token"),
+        gemini.join("antigravity-oauth-token-unified"),
+        gemini.join("jetski-standalone-oauth-token"),
+        gemini.join("jetski-standalone-oauth-token-unified"),
     ] {
-        let path = home.join(rel);
         if path.is_file() {
             files::safe(&path)?;
             let bytes = fs::read(&path)?;
@@ -543,5 +654,48 @@ mod tests {
         .unwrap();
         let err = read_active(&agy_root).unwrap_err().to_string();
         assert!(err.contains("多个不同"));
+    }
+
+    #[test]
+    fn desktop_and_ide_roots_use_standalone_token_and_infer_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(dir.path()).unwrap();
+        let desktop_root = base.join(".gemini/antigravity");
+        let ide_root = base.join(".gemini/antigravity-ide");
+        fs::create_dir_all(&desktop_root).unwrap();
+        fs::create_dir_all(&ide_root).unwrap();
+        assert_eq!(inferred_user_home(&desktop_root), base);
+        assert_eq!(inferred_user_home(&ide_root), base);
+        assert_eq!(
+            primary_token_file(&desktop_root),
+            base.join(".gemini/jetski-standalone-oauth-token")
+        );
+
+        let a = json!({
+            "auth_method": "consumer",
+            "id_token_email": "desktop@example.test",
+            "token": {"access_token": "ya29.desk", "refresh_token": "1//desk", "expiry": "2099-01-01T00:00:00Z"}
+        });
+        let legacy = base.join(".gemini/antigravity-oauth-token");
+        files::atomic(
+            &legacy,
+            &json!({"auth_method":"consumer","token":{"access_token":"ya29.old","refresh_token":"1//old"}}),
+        )
+        .unwrap();
+        write_active(&desktop_root, &a).unwrap();
+        assert!(!legacy.exists());
+        assert!(base.join(".gemini/jetski-standalone-oauth-token").is_file());
+        let active = read_active(&desktop_root).unwrap().unwrap();
+        assert!(files::same_owner(&active, &a));
+
+        // `-unified` standalone fallback file is also discovered and cleaned on write_active.
+        fs::remove_file(base.join(".gemini").join("jetski-standalone-oauth-token")).unwrap();
+        let unified = base
+            .join(".gemini")
+            .join("jetski-standalone-oauth-token-unified");
+        files::atomic(&unified, &a).unwrap();
+        let from_unified = read_active(&desktop_root).unwrap().unwrap();
+        assert!(files::same_owner(&from_unified, &a));
+        assert!(read_isolated_home(&base).unwrap().is_some());
     }
 }

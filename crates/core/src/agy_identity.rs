@@ -59,7 +59,7 @@ pub(crate) fn ide_root(source: &Source, settings: &Settings) -> Option<String> {
 }
 
 fn request(source: &Source, settings: &Settings, flag: &str) -> anyhow::Result<Vec<u8>> {
-    let script = include_str!("../../../scripts/agy_identity.py");
+    let script = crate::agy_auth::oauth::script(include_str!("../../../scripts/agy_identity.py"));
     let account = settings
         .accounts
         .iter()
@@ -94,6 +94,7 @@ fn request(source: &Source, settings: &Settings, flag: &str) -> anyhow::Result<V
             ssh::DEFAULT_SHELL,
         );
         network::apply_env(&mut cmd, source.proxy.as_ref().unwrap_or(&settings.proxy));
+        cmd.env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8");
         if !source.agy_binary.is_empty() {
             cmd.env(
                 "AIEYES_AGY_BINARY",
@@ -103,10 +104,198 @@ fn request(source: &Source, settings: &Settings, flag: &str) -> anyhow::Result<V
         cmd
     };
     cmd.current_dir(std::env::temp_dir());
-    process::run(cmd, script.as_bytes().to_vec(), Duration::from_secs(40))
+    process::run(
+        cmd,
+        script,
+        Duration::from_secs(if flag == "--quota" { 90 } else { 60 }),
+    )
+}
+
+fn non_consumer_env_active() -> bool {
+    ["GEMINI_API_KEY", "AGY_ADC_AUTH", "AGY_LLM_GATEWAY_API_KEY"]
+        .iter()
+        .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()))
+}
+
+fn should_use_native_local(source: &Source, settings: &Settings) -> bool {
+    if source.host_id.is_some() {
+        return false;
+    }
+    if std::env::var_os("PYTHONPATH").is_some_and(|v| !v.is_empty()) {
+        return false;
+    }
+    if std::env::var("AIEYES_AGY_IDENTITY_USE_PYTHON")
+        .is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    {
+        return false;
+    }
+    let account = settings
+        .accounts
+        .iter()
+        .find(|a| a.provider == source.provider && a.id == source.account_id);
+    accounts::pre_command(settings, account, source)
+        .trim()
+        .is_empty()
+}
+
+fn local_root(source: &Source) -> PathBuf {
+    let raw = if source.path.trim().is_empty() {
+        crate::store::home().join(".gemini").join("antigravity-cli")
+    } else {
+        crate::store::expand(&crate::agy_auth::files::home_path(&source.path))
+    };
+    dunce::canonicalize(&raw).unwrap_or(raw)
+}
+
+fn local_location(
+    source: &Source,
+    settings: &Settings,
+    root: &std::path::Path,
+) -> crate::agy_auth::local::Location {
+    crate::agy_auth::local::Location {
+        path: root.to_string_lossy().into_owned(),
+        binary: source.agy_binary.clone(),
+        proxy: source
+            .proxy
+            .clone()
+            .unwrap_or_else(|| settings.proxy.clone()),
+        pre_command: String::new(),
+        shell: String::new(),
+    }
+}
+
+fn read_local(source: &Source, settings: &Settings, identity_only: bool) -> Option<Observation> {
+    use crate::agy_auth::{files, local, store};
+    if non_consumer_env_active() {
+        return Some(Observation {
+            identity: None,
+            metadata_error: Some("此登录方式暂不支持账户身份识别".into()),
+        });
+    }
+    let root = local_root(source);
+    let cred = match store::read_active(&root) {
+        Ok(Some(c)) => c,
+        Ok(None) => {
+            // Fall back to `agy_identity.py` only when a legacy IDE state.vscdb exists.
+            if ide_paths().iter().any(|p| p.is_file()) {
+                return None;
+            }
+            return Some(Observation {
+                identity: None,
+                metadata_error: Some("无法读取 agy 登录身份，请检查凭据库或 CLI 登录状态".into()),
+            });
+        }
+        Err(err) => {
+            return Some(Observation {
+                identity: None,
+                metadata_error: Some(err.to_string()),
+            });
+        }
+    };
+    let loc = local_location(source, settings, &root);
+    if let Err(err) = crate::agy_auth::oauth::access_token(&loc, &cred) {
+        let message = if err.to_string().contains("过期") {
+            "Antigravity 登录已失效，请点击“登录 / 检查”手动重新登录".into()
+        } else {
+            err.to_string()
+        };
+        return Some(Observation {
+            identity: None,
+            metadata_error: Some(message),
+        });
+    }
+    let resolved = match local::resolve_identity(&loc, &cred, false) {
+        Ok(id) => id,
+        Err(err) => {
+            let message = if err.to_string().contains("已失效") {
+                "Antigravity 登录已失效，请点击“登录 / 检查”手动重新登录".into()
+            } else {
+                err.to_string()
+            };
+            return Some(Observation {
+                identity: None,
+                metadata_error: Some(message),
+            });
+        }
+    };
+    if !(resolved.key.starts_with("google:")
+        && resolved.key.len() == 71
+        && resolved.email.contains('@'))
+    {
+        return Some(Observation {
+            identity: None,
+            metadata_error: Some("现有登录未提供可靠的 Google 账户身份".into()),
+        });
+    }
+    let mut ident = AccountIdentity {
+        provider_account_id: None,
+        key: resolved.key,
+        email: resolved.email,
+        subscription: None,
+        checked_at: now(),
+        subscription_checked_at: None,
+        stale: false,
+    };
+    let mut metadata_error = None;
+    if !identity_only {
+        match local::request_json(&loc, &cred, local::LICENSE_URL, None) {
+            Ok(val) => {
+                ident.subscription = local::parse_subscription(&val);
+                ident.subscription_checked_at = Some(now());
+                if ident.subscription.is_none() {
+                    metadata_error = Some("订阅类型未知".into());
+                }
+            }
+            Err(_) => {
+                ident.stale = true;
+                metadata_error = Some("订阅查询暂不可用，请稍后刷新".into());
+            }
+        }
+    }
+    match store::read_active(&root) {
+        Ok(Some(after)) if files::same_owner(&cred, &after) => Some(Observation {
+            identity: Some(ident),
+            metadata_error,
+        }),
+        Ok(_) => Some(Observation {
+            identity: None,
+            metadata_error: Some("登录账户已变化，请重新检查".into()),
+        }),
+        Err(_) => Some(Observation {
+            identity: None,
+            metadata_error: Some("登录状态已变化，请重新检查".into()),
+        }),
+    }
+}
+
+fn quota_local(source: &Source, settings: &Settings) -> Option<anyhow::Result<serde_json::Value>> {
+    use crate::agy_auth::{local, store};
+    if non_consumer_env_active() {
+        return Some(Err(anyhow::anyhow!("此登录方式暂不支持只读额度查询")));
+    }
+    let root = local_root(source);
+    let cred = match store::read_active(&root) {
+        Ok(Some(c)) => c,
+        Ok(None) => {
+            if ide_paths().iter().any(|p| p.is_file()) {
+                return None;
+            }
+            return Some(Err(anyhow::anyhow!(
+                "无法读取 agy 登录身份，请检查凭据库或 CLI 登录状态"
+            )));
+        }
+        Err(err) => return Some(Err(err)),
+    };
+    let loc = local_location(source, settings, &root);
+    Some(local::query_active_quota(&loc, &root, &cred))
 }
 
 pub(crate) fn quota(source: &Source, settings: &Settings) -> anyhow::Result<serde_json::Value> {
+    if should_use_native_local(source, settings)
+        && let Some(result) = quota_local(source, settings)
+    {
+        return result;
+    }
     let raw = request(source, settings, "--quota")
         .map_err(|_| anyhow::anyhow!("Antigravity 只读额度查询失败，请检查 Python 3 与 curl"))?;
     let value: serde_json::Value = serde_json::from_slice(&raw)
@@ -118,6 +307,11 @@ pub(crate) fn quota(source: &Source, settings: &Settings) -> anyhow::Result<serd
 }
 
 fn read_inner(source: &Source, settings: &Settings, identity_only: bool) -> Observation {
+    if should_use_native_local(source, settings)
+        && let Some(observation) = read_local(source, settings, identity_only)
+    {
+        return observation;
+    }
     let result = (|| -> anyhow::Result<Observation> {
         let raw = request(
             source,

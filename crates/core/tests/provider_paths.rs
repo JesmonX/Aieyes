@@ -261,3 +261,51 @@ fn invalid_local_override_never_discovers_the_legacy_default_or_saves_a_wrong_pr
         serde_json::from_slice::<Value>(&after.stdout).unwrap()
     );
 }
+
+#[test]
+fn antigravity_discovers_desktop_client_and_cli_roots() {
+    // 1. Desktop-only install (`~/.gemini/antigravity` without `~/.gemini/antigravity-cli`).
+    let desktop_only = tempfile::tempdir().unwrap();
+    let root = desktop_only.path();
+    roots(root);
+    let desktop_dir = root.join("home").join(".gemini").join("antigravity");
+    std::fs::create_dir_all(desktop_dir.join("conversations")).unwrap();
+    let settings = rpc(root, "settings.get", json!({}));
+    let agy_sources: Vec<&Value> = settings["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["provider"] == "antigravity")
+        .collect();
+    assert_eq!(agy_sources.len(), 1);
+    assert_eq!(agy_sources[0]["path"], desktop_dir.to_str().unwrap());
+    assert_eq!(
+        rpc(
+            root,
+            "sources.defaultPath",
+            json!({"provider": "antigravity"})
+        )["path"],
+        desktop_dir.to_str().unwrap()
+    );
+
+    // 2. Both CLI and Desktop App installed: both roots discovered without duplicating accounts.
+    let both = tempfile::tempdir().unwrap();
+    let root = both.path();
+    roots(root);
+    let cli_dir = root.join("home").join(".gemini").join("antigravity-cli");
+    let desk_dir = root.join("home").join(".gemini").join("antigravity");
+    std::fs::create_dir_all(cli_dir.join("conversations")).unwrap();
+    std::fs::create_dir_all(desk_dir.join("conversations")).unwrap();
+    let settings = rpc(root, "settings.get", json!({}));
+    let paths: Vec<std::path::PathBuf> = settings["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["provider"] == "antigravity")
+        .filter_map(|s| s["path"].as_str())
+        .map(std::path::PathBuf::from)
+        .collect();
+    assert_eq!(paths.len(), 2);
+    assert!(paths.contains(&cli_dir));
+    assert!(paths.contains(&desk_dir));
+}

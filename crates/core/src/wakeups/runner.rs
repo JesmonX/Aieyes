@@ -60,7 +60,12 @@ pub fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
 }
 fn command(m: &Manifest, args: &[String], cwd: &Path) -> Command {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let mut cmd = process::cli_command_with_pre_command(&m.binary, &args, &m.pre_command, &m.shell);
+    let binary = if crate::providers::antigravity(&m.provider) {
+        crate::agy_auth::local::resolve_binary(&m.binary)
+    } else {
+        m.binary.clone()
+    };
+    let mut cmd = process::cli_command_with_pre_command(&binary, &args, &m.pre_command, &m.shell);
     cmd.current_dir(cwd);
     for key in CLEAR_ENV {
         cmd.env_remove(key);
@@ -153,6 +158,7 @@ pub(crate) fn invoke_agy_profile(
     for rel in [
         ".gemini/antigravity-cli/antigravity-oauth-token",
         ".gemini/antigravity-oauth-token",
+        ".gemini/jetski-standalone-oauth-token",
     ] {
         let path = isolated_home.join(rel);
         if path.is_file() {
@@ -188,13 +194,8 @@ pub(crate) fn auth_check(m: &Manifest, cwd: &Path) -> Result<()> {
         );
     }
     if crate::providers::antigravity(&m.provider) && m.codex_profile_id.is_none() {
-        // Unmanaged agy wakeups run against the user's default login store.
-        let default_root = store::home().join(".gemini/antigravity-cli");
-        let same_root = Path::new(&m.config_path) == default_root
-            || dunce::canonicalize(&m.config_path)
-                .ok()
-                .zip(dunce::canonicalize(&default_root).ok())
-                .is_some_and(|(left, right)| left == right);
+        // Unmanaged agy wakeups run against the user's default login store (CLI, Desktop, or IDE).
+        let same_root = crate::agy_auth::store::is_default_home(Path::new(&m.config_path));
         ensure!(same_root, "agy 唤醒当前仅支持目标用户的默认登录目录");
         let bytes = invoke(
             m,

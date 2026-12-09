@@ -372,3 +372,7 @@ SSH 上的 Codex：inspect 时远程脚本返回原始请求（文件修改另�
 | ZCode | 原 CLI 会话最后一个 Coding Plan 请求的额度错误，以及同地区 GLM Coding Plan 模型额度恢复 | 原终端 |
 
 终端投递可用 macOS 原生版的 Ghostty、iTerm2、Terminal（在同一设置区授权终端自动化），或 macOS/Linux 的 tmux。额度来源须已启用查询并对应原会话登录。原会话关闭、已进入后续轮次、正在等审批，或无法核对进程时会跳过。发送前记下本轮投递，无法确认送达时保留记录，防止重复发送。
+
+macOS 开发版另有失败／中断自动续跑开关（`codexFailureAutoResume`），与上述“订阅额度恢复后继续”独立。它支持 Codex 的已终结失败轮次和 agy 的原生 executor 失败，包括 `exceeded retry limit ... 429` 和 `user_session_limit / Too many concurrent sessions`。普通发行版不启用此开发功能。它发送下一轮“继续”，不能解除服务端限流；新的失败轮次按现有节流规则再次处理。
+
+Codex 优先使用 app-server；独立 TUI 未出现在该接口的已加载线程列表时，才按原始 JSONL 的最终失败记录尝试原终端。已加载线程仍受队列／审批检查保护，控制接口不可读取时不推断终端可用。两条投递路径共享同一轮次的持久去重标记。agy 来源因“仅显示最近 256 个会话”而降级时不再整体禁用恢复，仍逐条核对原始失败、前台进程及进程启动时间。Hook 与日志合并使用最新轮次；正在重试、已有新输入、子会话和无法定位的进程不会被误触发。

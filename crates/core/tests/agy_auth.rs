@@ -261,11 +261,15 @@ print(json.dumps({'status':'SUCCESS','command':{'name':'usage','data':{'groups':
 }
 
 #[test]
-fn expired_background_checks_wait_for_explicit_manual_login() {
+fn expired_credentials_without_refresh_wait_for_explicit_manual_login() {
     let (root, mut engine, source) = identity_fixture();
     let path = root.path().join(".gemini/antigravity-oauth-token");
     let mut credential: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     credential["token"]["expiry"] = json!("2001-01-01T00:00:00Z");
+    credential["token"]
+        .as_object_mut()
+        .unwrap()
+        .remove("refresh_token");
     std::fs::write(&path, credential.to_string()).unwrap();
     std::fs::write(
         &source.agy_binary,

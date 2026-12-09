@@ -75,8 +75,14 @@ pub(crate) fn current_settings(
 }
 
 pub fn paths(source: &Source) -> Result<Vec<PathBuf>> {
-    let root = expand(&source.path);
+    let mut root = expand(&source.path);
     anyhow::ensure!(root.exists(), "数据目录不存在");
+    if source.provider == "workbuddy" && root.file_name().is_some_and(|n| n == "workbuddy.db") {
+        root = root
+            .parent()
+            .context("WorkBuddy 数据目录无效")?
+            .to_path_buf();
+    }
     if root.is_file() {
         if source.provider == "cursor" && cursor_private_history(&root) {
             return Ok(Vec::new());
@@ -110,7 +116,13 @@ pub fn paths(source: &Source) -> Result<Vec<PathBuf>> {
                 .filter(|p| p.exists())
                 .collect()
         }
-        "claude" | "codebuddy" | "qoder" | "qoder-cn" if root.join("projects").exists() => {
+        "workbuddy" if root.join("workbuddy.db").exists() => vec![root.join("projects")]
+            .into_iter()
+            .filter(|p| p.is_dir())
+            .collect(),
+        "claude" | "codebuddy" | "workbuddy" | "qoder" | "qoder-cn"
+            if root.join("projects").exists() =>
+        {
             vec![root.join("projects")]
         }
         "kimi" | "grok" | "pi" | "omp" if root.join("sessions").exists() => {
@@ -223,10 +235,13 @@ fn scan_locked(
             crate::opencode::scan(store, settings, source, &path)
         };
     }
-    // WorkBuddy Credits live in workbuddy.db; its transcripts carry no usage.
-    if source.provider == "workbuddy" {
-        return crate::workbuddy::scan(store, settings, source, full);
-    }
+    // WorkBuddy's database has Credits and context occupancy. Request Tokens
+    // live in projects/**/*.jsonl and must go through the same bounded importer.
+    let workbuddy = if source.provider == "workbuddy" {
+        Some(crate::workbuddy::scan(store, settings, source, full)?)
+    } else {
+        None
+    };
     if source.provider == "codebuddy" && crate::codebuddy_ide::directory(&source.path).is_some() {
         return crate::codebuddy_ide::scan(store, settings, source, full);
     }
@@ -312,6 +327,13 @@ fn scan_locked(
         qoder_issues = report.issues;
     }
     let mut result = json!({"updatedAt":now(),"newEvents":count,"files":files.len(),"readBytes":read_bytes,"malformedLines":malformed});
+    if let Some(native) = workbuddy {
+        for field in ["newEvents", "files", "readBytes", "scannedRecords"] {
+            result[field] =
+                json!(result[field].as_u64().unwrap_or(0) + native[field].as_u64().unwrap_or(0));
+        }
+        result["format"] = json!("workbuddy-native");
+    }
     if malformed > 0 {
         file_issues.push(json!({"code":"invalidRecord","message":format!("{malformed} 行记录或用量格式无效，已保留其他历史并保留失败位置供重试。") }));
     }
@@ -442,11 +464,13 @@ fn scan_file(
         hash(&String::from_utf8_lossy(&prefix))
     };
     let key = path.to_string_lossy();
-    let mut cursor = if full {
-        None
-    } else {
-        store.cursor(&source.id, &key)?
-    };
+    let saved_cursor = store.cursor(&source.id, &key)?;
+    let saved_models = saved_cursor
+        .as_ref()
+        .and_then(|(_, _, p)| p.qoder_model_context.as_ref())
+        .cloned()
+        .unwrap_or_default();
+    let mut cursor = if full { None } else { saved_cursor };
     let valid_file = if let Some((_, offset, state)) = &cursor {
         if let Some(saved) = &state.file_checkpoint {
             saved.identity == identity
@@ -465,6 +489,15 @@ fn scan_file(
     if !valid_file {
         cursor = None;
     }
+    let qoder_context = crate::qoder_family::is_qoder(&source.provider)
+        .then(|| crate::qoder_models::load(source, path, &saved_models, settings, prices));
+    let model_metadata_changed = qoder_context.as_ref().is_some_and(|next| {
+        cursor
+            .as_ref()
+            .and_then(|(_, _, p)| p.qoder_model_context.as_ref())
+            .map(|c| c.fingerprint())
+            != Some(next.fingerprint())
+    });
     let parent_changed = cursor
         .as_ref()
         .and_then(|(_, _, state)| state.inherited_history.as_ref())
@@ -485,6 +518,7 @@ fn scan_file(
                 && p.parser_version == usage::parser_version(&source.provider)
                 && p.precise_counting == Some(settings.precise_counting)
                 && p.counting_generation == settings.counting_generation
+                && !model_metadata_changed
                 && !parent_changed =>
         {
             (o, p)
@@ -509,9 +543,11 @@ fn scan_file(
             },
         ),
     };
+    let metadata_updated = state.qoder_model_context != qoder_context;
+    state.qoder_model_context = qoder_context;
     if offset == len {
         if let Some(saved) = &mut state.file_checkpoint
-            && saved.modified != modified
+            && (saved.modified != modified || metadata_updated)
         {
             saved.modified = modified;
             let tx = store.write_transaction()?;

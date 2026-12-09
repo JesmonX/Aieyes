@@ -176,6 +176,33 @@ sys.exit(1)
         assert len(listed["result"]["profiles"]) == 1
         assert listed["result"]["profiles"][0]["id"] == pid_b
 
+    # 6. Desktop Client root (~/.gemini/antigravity) with jetski-standalone-oauth-token and no CLI.
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp).resolve()
+        desk_root = base / ".gemini" / "antigravity"
+        desk_root.mkdir(parents=True)
+        standalone_tok = base / ".gemini" / "jetski-standalone-oauth-token"
+        cred_d1 = make_cred("sub-d1", "desk1@example.test", "ya29.d1", "1//d1")
+        cred_d2 = make_cred("sub-d2", "desk2@example.test", "ya29.d2", "1//d2")
+        standalone_tok.write_text(json.dumps(cred_d1), encoding="utf-8")
+        loc = {"path": str(desk_root), "binary": str(base / "missing-agy"), "proxy": {"mode": "direct", "url": ""}}
+        env = {"HOME": str(base)}
+        insp = call_helper(loc, "inspect", {}, env)
+        assert "error" not in insp, insp
+        assert insp["result"]["cliAvailable"] is False
+        assert insp["result"]["desktopAvailable"] is True
+        a1 = call_helper(loc, "adopt", {}, env)
+        assert "error" not in a1, a1
+        p1 = a1["result"]["profile"]["id"]
+        standalone_tok.write_text(json.dumps(cred_d2), encoding="utf-8")
+        a2 = call_helper(loc, "adopt", {}, env)
+        assert "error" not in a2, a2
+        prep = call_helper(loc, "switch.prepare", {"profileId": p1}, env)
+        assert "error" not in prep, prep
+        commit = call_helper(loc, "switch.commit", {"operationId": prep["result"]["operationId"], "closeProcesses": True}, env)
+        assert "error" not in commit and commit["result"]["status"] == "succeeded", commit
+        assert json.loads(standalone_tok.read_text())["id_token_email"] == "desk1@example.test"
+
     print("remote_agy_auth.py tests passed")
 
 

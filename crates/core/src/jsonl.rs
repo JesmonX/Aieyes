@@ -240,6 +240,23 @@ fn history_action(provider: &str, path: &[&str], key: &str) -> Action {
             },
             _ => Action::Skip,
         },
+        "qoder-model" => match path {
+            [] => match key {
+                "type" | "ts" => Action::KeepAll,
+                "data" => Action::Filter,
+                _ => Action::Skip,
+            },
+            ["data"] => match key {
+                "hook_event_name" => Action::KeepAll,
+                "hook_input" => Action::Filter,
+                _ => Action::Skip,
+            },
+            ["data", "hook_input"] => match key {
+                "hook_event_name" | "session_id" | "model" => Action::KeepAll,
+                _ => Action::Skip,
+            },
+            _ => Action::Skip,
+        },
         "claude" | "qoder" | "qoder-cn" => match path {
             [] => match key {
                 "message" => Action::Filter,
@@ -295,7 +312,7 @@ fn history_action(provider: &str, path: &[&str], key: &str) -> Action {
             },
             _ => Action::Skip,
         },
-        "codebuddy" => match path {
+        "codebuddy" | "workbuddy" => match path {
             [] => match key {
                 "providerData" => Action::Filter,
                 "type" | "role" | "status" => Action::KeepAll,

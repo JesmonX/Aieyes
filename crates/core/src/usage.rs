@@ -17,7 +17,7 @@ pub fn parser_version(provider: &str) -> u32 {
         return 9;
     }
     if crate::qoder_family::is_qoder(provider) {
-        return 13;
+        return 14;
     }
     if provider == "deepseek-harness" {
         return 11;
@@ -32,7 +32,7 @@ pub fn parser_version(provider: &str) -> u32 {
         return 9;
     }
     if provider == "workbuddy" {
-        return 8;
+        return 9;
     }
     if provider == "grok" {
         9
@@ -126,7 +126,9 @@ pub fn parse(source: &Source, state: &mut ParseState, v: &Value) -> Option<Usage
         }
         "claude" | "qoder" | "qoder-cn" => parse_claude(source, state, v),
         "pi" | "omp" => crate::pi_history::parse(source, state, v),
-        "kimi" | "codebuddy" | "copilot" => crate::native_agents::parse(source, state, v),
+        "kimi" | "codebuddy" | "workbuddy" | "copilot" => {
+            crate::native_agents::parse(source, state, v)
+        }
         "deepseek-harness" if v["type"].is_string() => {
             crate::native_agents::parse_dsh(source, state, v)
         }
@@ -435,6 +437,7 @@ fn update_qoder_session(source: &Source, state: &mut ParseState, v: &Value) {
         if !placeholder && state.session_id != id {
             state.qoder_main_model.clear();
             state.qoder_selected_model.clear();
+            state.qoder_resolved_model.clear();
         }
         state.session_id = id.into();
     }
@@ -444,6 +447,9 @@ fn update_qoder_selected_model(state: &mut ParseState, selected: &str) {
     let selected = selected.trim();
     if selected.starts_with('<') {
         return;
+    }
+    if selected != state.qoder_selected_model {
+        state.qoder_resolved_model.clear();
     }
     if selected.is_empty() || selected.eq_ignore_ascii_case("auto") {
         state.qoder_selected_model.clear();
@@ -469,6 +475,15 @@ fn parse_claude(source: &Source, state: &mut ParseState, v: &Value) -> Option<Us
                 update_qoder_session(source, state, v);
                 if let Some(selected) = v["model"].as_str() {
                     update_qoder_selected_model(state, selected);
+                    state.qoder_resolved_model = millis(&v["timestamp"])
+                        .and_then(|stamp| {
+                            state.qoder_model_context.as_ref()?.resolve(
+                                &state.session_id,
+                                selected,
+                                stamp,
+                            )
+                        })
+                        .unwrap_or_default();
                 }
                 return None;
             }
@@ -495,11 +510,19 @@ fn parse_claude(source: &Source, state: &mut ParseState, v: &Value) -> Option<Us
     }
     let model: String = if crate::qoder_family::is_qoder(&source.provider) {
         update_qoder_session(source, state, v);
-        let resolved = if raw_model.eq_ignore_ascii_case("auto")
-            && v["modelSource"].as_str() != Some("custom")
-            && !state.qoder_selected_model.is_empty()
-        {
-            state.qoder_selected_model.clone()
+        let resolved = if v["modelSource"].as_str() != Some("custom") {
+            if !state.qoder_selected_model.is_empty()
+                && (raw_model.eq_ignore_ascii_case("auto")
+                    || raw_model == state.qoder_selected_model)
+            {
+                if state.qoder_resolved_model.is_empty() {
+                    state.qoder_selected_model.clone()
+                } else {
+                    state.qoder_resolved_model.clone()
+                }
+            } else {
+                raw_model.to_owned()
+            }
         } else {
             raw_model.to_owned()
         };
@@ -625,6 +648,7 @@ pub(crate) fn parse_normalized(
     {
         state.qoder_main_model.clear();
         state.qoder_selected_model.clear();
+        state.qoder_resolved_model.clear();
     }
     state.session_id = session.into();
     let model = v["model"].as_str()?.to_string();

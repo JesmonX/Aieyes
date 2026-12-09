@@ -55,6 +55,7 @@ pub mod providers;
 mod qoder_desktop;
 mod qoder_env;
 mod qoder_family;
+mod qoder_models;
 mod qoder_state;
 pub mod quota;
 pub mod quota_notifications;

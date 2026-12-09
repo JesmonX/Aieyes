@@ -137,7 +137,7 @@ pub fn target(source: &Source) -> Target {
     } else if source.provider == "antigravity"
         && path
             .file_name()
-            .is_some_and(|n| n == "antigravity-cli" || n == "antigravity")
+            .is_some_and(|n| n == "antigravity-cli" || n == "antigravity" || n == "antigravity-ide")
     {
         let home = path.parent().unwrap_or(&path).join("config");
         Target {
@@ -623,8 +623,25 @@ fn hook_ancestor(provider: &str) -> (u32, u64, Option<&'static str>) {
             verdict = session_events::headless_argv(provider, &argv);
         }
         let name = process.name().to_string_lossy().to_lowercase();
+        let name_no_exe = name.strip_suffix(".exe").unwrap_or(&name);
+        if provider == "antigravity" && !helper {
+            if name_no_exe == "agy" {
+                return (pid.as_u32(), process.start_time(), verdict);
+            }
+            if matches!(
+                name_no_exe,
+                "antigravity" | "antigravity-ide" | "antigravity ide"
+            ) || (name_no_exe == "language_server"
+                && argv.first().is_some_and(|exe| {
+                    crate::agy_auth::processes::classify_executable(exe, &argv).is_some()
+                }))
+            {
+                // Desktop App & IDE share one language_server across conversations;
+                // leave process unbound so concurrent windows never collide, and mark interactive.
+                return (0, 0, Some(session_events::INTERACTIVE));
+            }
+        }
         if (provider == "claude" && name.starts_with("claude"))
-            || (provider == "antigravity" && (name == "agy" || name == "agy.exe"))
             || (!helper
                 && (unbound_hook(provider) || matches!(provider, "qoder" | "qoder-cn"))
                 && session_events::is_program(provider, &argv))

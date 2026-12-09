@@ -592,8 +592,9 @@ test('quota rings pick windows, rings and compact times like quota_ring.rs', () 
   const single = rings.ring({ provider: 'cursor', windows: [w('Cursor', 36, null, 10), w('其他', 12, null, null)] });
   assert.deepEqual([single.kind, single.top.remaining], ['single', 64]);
   const agy = { provider: 'antigravity', accountId: 'a', name: 'A', windows: [w('Claude · 5h', 28, 300, null, { groupName: 'Claude' }), w('Claude · 7d', 28, 10080, null, { groupName: 'Claude' }), w('Gemini · 5h', 65, 300, null, { groupName: 'Gemini' })] };
-  assert.equal(rings.ring(agy).top.remaining, 72);
-  assert.deepEqual(JSON.parse(JSON.stringify(rings.models(agy).map(m => [m.id, m.name, m.group, m.ring.kind]))), [['antigravity:a#window:claude', 'A', 'Claude', 'duo'], ['antigravity:a#window:gemini', 'A', 'Gemini', 'single']]);
+  assert.equal(rings.ring(agy).top.remaining, 35);
+  assert.deepEqual(JSON.parse(JSON.stringify(rings.models(agy).map(m => [m.id, m.name, m.group, m.ring.kind]))), [['antigravity:a#window:gemini', 'A', 'Gemini', 'single'], ['antigravity:a#window:claude', 'A', 'Claude', 'duo']]);
+  assert.equal(rings.ring({...agy, provider: 'other'}).top.remaining, 72, 'other providers retain the first group');
   assert.deepEqual(JSON.parse(JSON.stringify(rings.ring({ provider: 'deepseek', windows: [], balances: [{ currency: 'CNY', total: '38.20' }], isAvailable: false }))), { kind: 'coin', amount: '¥38.20', low: true, split: null });
   assert.deepEqual(JSON.parse(JSON.stringify(rings.ring({ provider: 'deepseek', windows: [], balances: [{ currency: 'CNY', total: '10', granted: '2.5', toppedUp: '7.5' }] }).split)), { granted: '¥2.50', paid: '¥7.50', share: 0.25 });
   assert.equal(rings.ring({ provider: 'copilot', windows: [], meters: [{ id: 'p', used: 75, total: 300, unit: 'requests' }] }).top.remaining, 75);

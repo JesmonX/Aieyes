@@ -1,7 +1,7 @@
 """Read agy's public account summary on the login machine (also used over SSH).
 
 No credentials are written, passed in argv, or returned by this helper. Background
-checks require an existing valid login; only manual sign-in may authorize again.
+checks may renew an existing grant in memory; only manual sign-in may authorize again.
 curl reads authorization through stdin.
 """
 import base64
@@ -19,12 +19,23 @@ import sys
 import tempfile
 import time
 
+_AGY_OAUTH_CODE = r'''__AIEYES_AGY_OAUTH_HELPER__'''
+if _AGY_OAUTH_CODE.startswith('__AIEYES_'):
+    _AGY_OAUTH_CODE = pathlib.Path(__file__).with_name('agy_oauth.py').read_text(encoding='utf-8')
+exec(_AGY_OAUTH_CODE, globals())
+
+_AGY_MODEL_QUOTA_CODE = r'''__AIEYES_AGY_MODEL_QUOTA_HELPER__'''
+if _AGY_MODEL_QUOTA_CODE.startswith('__AIEYES_'):
+    _AGY_MODEL_QUOTA_CODE = pathlib.Path(__file__).with_name('agy_model_quota.py').read_text(encoding='utf-8')
+exec(_AGY_MODEL_QUOTA_CODE, globals())
+
 LIMIT = 1024 * 1024
 LICENSE_URL = 'https://aicode.googleapis.com/v1:fetchLicenses'
 USERINFO_URL = 'https://www.googleapis.com/oauth2/v2/userinfo'
 ASSIST_URL = 'https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist'
+DAILY_QUOTA_URL = 'https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary'
 QUOTA_URL = 'https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary'
-USER_AGENT = 'antigravity (aieyes read-only quota)'
+USER_AGENT = AGY_QUOTA_USER_AGENT
 RELOGIN = 'Antigravity 登录已失效，请点击“登录 / 检查”手动重新登录'
 RELOGIN_IDE = 'Antigravity IDE 登录已过期，请在 IDE 中重新登录'
 IDE_INVALID = 'Antigravity IDE 登录凭据无法读取，请在 IDE 中重新登录'
@@ -115,20 +126,23 @@ def ide_token(raw):
         value = json.loads(raw)
         access, kind, expires = (value.get('accessToken'), value.get('tokenType'),
                                  value.get('expiryDateSeconds'))
+        refresh = value.get('refreshToken')
         enterprise = value.get('isGcpTos', False)
     else:
         fields = proto_base64(raw)
         access = proto_one(fields, 1, 2).decode('utf-8')
         kind = proto_one(fields, 2, 2).decode('utf-8')
-        # Field 3 is the refresh token; it is never decoded or projected.
+        refresh = proto_one(fields, 3, 2).decode('utf-8')
         expiry = proto_fields(proto_one(fields, 4, 2))
         expires = proto_one(expiry, 1, 0, 0)
         enterprise = bool(proto_one(fields, 6, 0, 0))
     if not isinstance(access, str) or not access or not isinstance(expires, (int, float)):
         raise PublicError(IDE_INVALID)
     expiry = datetime.datetime.fromtimestamp(expires, datetime.timezone.utc).isoformat()
-    return {'_origin': 'ide', 'auth_method': 'enterprise' if enterprise else 'consumer',
-            'token': {'access_token': access, 'token_type': kind, 'expiry': expiry}}
+    token = {'access_token': access, 'token_type': kind, 'expiry': expiry}
+    if isinstance(refresh, str) and refresh:
+        token['refresh_token'] = refresh
+    return {'_origin': 'ide', 'auth_method': 'enterprise' if enterprise else 'consumer', 'token': token}
 
 
 def read_ide_credential():
@@ -172,7 +186,9 @@ def read_ide_credential():
 def decode(raw):
     if len(raw) > LIMIT:
         raise PublicError('凭据格式无法识别')
-    raw = raw.strip()
+    if len(raw) >= 2 and len(raw) % 2 == 0 and raw[1] == 0 and raw[0] in (ord('{'), ord('g'), ord(' '), ord('\t'), ord('\r'), ord('\n')):
+        raw = raw.decode('utf-16-le').encode('utf-8')
+    raw = raw.strip(b' \t\r\n\x00')
     if raw.startswith(b'go-keyring-base64:'):
         raw = base64.b64decode(raw.split(b':', 1)[1], validate=True)
     value = json.loads(raw)
@@ -243,42 +259,120 @@ def freshest(credentials):
     return max(credentials, key=expiry)
 
 
+def read_windows_credential(account):
+    """Read a generic Windows Credential Manager entry (gemini:<account>) via advapi32."""
+    if sys.platform != 'win32':
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class _FILETIME(ctypes.Structure):
+        _fields_ = [('dwLowDateTime', wintypes.DWORD), ('dwHighDateTime', wintypes.DWORD)]
+
+    class _CREDENTIALW(ctypes.Structure):
+        _fields_ = [
+            ('Flags', wintypes.DWORD),
+            ('Type', wintypes.DWORD),
+            ('TargetName', wintypes.LPWSTR),
+            ('Comment', wintypes.LPWSTR),
+            ('LastWritten', _FILETIME),
+            ('CredentialBlobSize', wintypes.DWORD),
+            ('CredentialBlob', ctypes.POINTER(ctypes.c_ubyte)),
+            ('Persist', wintypes.DWORD),
+            ('AttributeCount', wintypes.DWORD),
+            ('Attributes', ctypes.c_void_p),
+            ('TargetAlias', wintypes.LPWSTR),
+            ('UserName', wintypes.LPWSTR),
+        ]
+
+    advapi32 = ctypes.windll.advapi32
+    advapi32.CredReadW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.POINTER(_CREDENTIALW))]
+    advapi32.CredReadW.restype = wintypes.BOOL
+    advapi32.CredFree.argtypes = [ctypes.c_void_p]
+    advapi32.CredFree.restype = None
+
+    cred_ptr = ctypes.POINTER(_CREDENTIALW)()
+    ok = advapi32.CredReadW(f'gemini:{account}', 1, 0, ctypes.byref(cred_ptr))
+    if not ok or not cred_ptr:
+        return None
+    try:
+        cred = cred_ptr.contents
+        if not cred.CredentialBlob or cred.CredentialBlobSize == 0:
+            raise PublicError('无法读取 agy 登录身份，请检查凭据库或 CLI 登录状态')
+        raw = bytes(ctypes.string_at(cred.CredentialBlob, cred.CredentialBlobSize))
+        if not raw.strip():
+            raise PublicError('无法读取 agy 登录身份，请检查凭据库或 CLI 登录状态')
+        return decode(raw)
+    finally:
+        advapi32.CredFree(cred_ptr)
+
+
+def read_keyring_credentials():
+    unified_flag = (pathlib.Path.home() / '.gemini' / 'antigravity-unified-session').is_file()
+    values = []
+    for account in ('antigravity-unified', 'antigravity'):
+        val = None
+        if sys.platform == 'win32':
+            val = read_windows_credential(account)
+        else:
+            command = (['/usr/bin/security', 'find-generic-password', '-s', 'gemini', '-a', account, '-w']
+                       if sys.platform == 'darwin' else
+                       ['secret-tool', 'lookup', 'service', 'gemini', 'username', account])
+            try:
+                result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL, timeout=4, check=False)
+                if result.returncode == 0:
+                    if not result.stdout.strip():
+                        raise PublicError('无法读取 agy 登录身份，请检查凭据库或 CLI 登录状态')
+                    val = decode(result.stdout)
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+        if val is not None:
+            if unified_flag and account == 'antigravity-unified':
+                return [val]
+            values.append(val)
+    if len(values) > 1 and any(not same_owner(values[0], v) for v in values[1:]):
+        raise PublicError('系统凭据存在多个不同的 Antigravity 登录身份，请在客户端中确认当前账户')
+    return values
+
+
 def read_credential():
     if any(os.environ.get(k) for k in ('GEMINI_API_KEY', 'AGY_ADC_AUTH', 'AGY_LLM_GATEWAY_API_KEY')):
         raise PublicError('此登录方式暂不支持账户身份识别')
-    # Auth belongs to the CLI's home, never the history source directory.
+    # Auth belongs to the user's home, shared across CLI, Desktop App, and IDE.
     root = pathlib.Path.home() / '.gemini'
     candidates = [root / 'antigravity-oauth-token',
-                  root / 'antigravity-cli' / 'antigravity-oauth-token']
+                  root / 'antigravity-oauth-token-unified',
+                  root / 'antigravity-cli' / 'antigravity-oauth-token',
+                  root / 'antigravity-cli' / 'antigravity-oauth-token-unified',
+                  root / 'jetski-standalone-oauth-token',
+                  root / 'jetski-standalone-oauth-token-unified',
+                  root / 'antigravity' / 'antigravity-oauth-token',
+                  root / 'antigravity-ide' / 'antigravity-oauth-token']
     files = [p for p in candidates if p.is_file()]
-    # SSH/headless installations use the CLI file backend. If multiple CLI
-    # generations left different accounts behind, do not guess which is active.
+    # SSH/headless installations use the file backend. If multiple generations
+    # left different accounts behind, do not guess which is active.
     file_values = [read_file(p) for p in files]
     if file_values and any(not same_owner(file_values[0], v) for v in file_values[1:]):
         raise PublicError('发现多个不同的 CLI 登录身份，请在 agy 中确认当前账户')
-    bypass = bool(os.environ.get('SSH_CONNECTION') or os.environ.get('SSH_TTY'))
+    bypass = bool(
+        os.environ.get('SSH_CONNECTION')
+        or os.environ.get('SSH_TTY')
+        or os.environ.get('AGY_CLI_FORCE_FILE_TOKEN_STORAGE', '').lower() in ('1', 'true', 'yes')
+        or os.environ.get('AIEYES_AGY_FORCE_FILE_STORE', '').lower() in ('1', 'true', 'yes')
+    )
     if bypass and file_values:
         return freshest(file_values)
-    command = (['/usr/bin/security', 'find-generic-password', '-s', 'gemini', '-a', 'antigravity', '-w']
-               if sys.platform == 'darwin' else
-               ['secret-tool', 'lookup', 'service', 'gemini', 'username', 'antigravity'])
-    try:
-        result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, timeout=4, check=False)
-        if result.returncode == 0:
-            if not result.stdout.strip():
-                raise PublicError('无法读取 agy 登录身份，请检查凭据库或 CLI 登录状态')
-            value = decode(result.stdout)
-            # A recent keyring failure can make the CLI use its file backend.
-            # Avoid claiming identity when those stores disagree.
-            if file_values and not same_owner(value, file_values[0]):
-                raise PublicError('系统凭据与 CLI 文件身份不同，请在 agy 中确认当前账户')
-            return freshest([value, *file_values])
-    except (OSError, subprocess.TimeoutExpired):
-        pass
+    keyring_values = read_keyring_credentials()
+    if keyring_values:
+        # A recent keyring failure can make the client use its file backend.
+        # Avoid claiming identity when those stores disagree.
+        if file_values and not same_owner(keyring_values[0], file_values[0]):
+            raise PublicError('系统凭据与 CLI 文件身份不同，请在 agy 中确认当前账户')
+        return freshest([*keyring_values, *file_values])
     if file_values:
         return freshest(file_values)
-    # A present CLI store, including expired/empty/corrupt credentials, never
+    # A present CLI/desktop store, including expired/empty/corrupt credentials, never
     # silently switches the query to an unrelated IDE account.
     value = read_ide_credential()
     if value is not None:
@@ -317,10 +411,20 @@ def access_token(credential):
     return token
 
 
-def request_json(credential, url, body=None):
-    if url not in (LICENSE_URL, USERINFO_URL, ASSIST_URL, QUOTA_URL):
+def query_access_token(credential, force=False):
+    try:
+        return temporary_access_token(credential, access_token, force=force)
+    except OAuthError as error:
+        message = str(error)
+        if '登录已失效' in message:
+            message = RELOGIN_IDE if credential.get('_origin') == 'ide' else RELOGIN
+        raise PublicError(message) from None
+
+
+def request_json(credential, url, body=None, retry_auth=True):
+    if url not in (LICENSE_URL, USERINFO_URL, ASSIST_URL, DAILY_QUOTA_URL, QUOTA_URL, AGY_MODEL_ASSIST_URL, AGY_MODELS_URL):
         raise PublicError('Antigravity 查询地址不支持')
-    token = access_token(credential)
+    token = query_access_token(credential)
     config = 'header = "Authorization: Bearer ' + token + '"\n'
     # Code Assist rejects unknown clients (curl/x.y) as UNSUPPORTED_CLIENT: no
     # tier or project, and the quota summary answers 403 "no valid license".
@@ -341,6 +445,9 @@ def request_json(credential, url, body=None):
     if result.returncode:
         status = (result.stderr or b'').strip()
         if result.returncode == 22 and status == b'401':
+            if retry_auth and (credential.get('token') or {}).get('refresh_token'):
+                query_access_token(credential, force=True)
+                return request_json(credential, url, body, retry_auth=False)
             raise PublicError(RELOGIN_IDE if credential.get('_origin') == 'ide' else RELOGIN)
         if result.returncode == 22 and status == b'403':
             raise PublicError('Antigravity 拒绝访问，请检查当前账户的服务权限')
@@ -372,10 +479,28 @@ def native_quota(credential):
         return None
     if credential.get('auth_method') not in (None, '', 'consumer'):
         raise PublicError('此登录方式暂不支持只读额度查询')
+    # A renewed access token stays in memory. Use REST for it instead of letting
+    # a CLI rewrite the active store or seed the temporary token to disk.
+    access = query_access_token(credential)
+    try:
+        if access_token(credential) != access:
+            return None
+    except PublicError:
+        return None
     binary = os.environ.get('AIEYES_AGY_BINARY') or shutil.which('agy')
     if not binary:
-        installed = pathlib.Path.home() / '.local' / 'bin' / 'agy'
-        binary = str(installed) if installed.is_file() else None
+        candidates = []
+        if sys.platform == 'win32':
+            local_app_data = os.environ.get('LOCALAPPDATA')
+            if local_app_data:
+                candidates.append(pathlib.Path(local_app_data) / 'agy' / 'bin' / 'agy.exe')
+            candidates.append(pathlib.Path.home() / '.local' / 'bin' / 'agy.exe')
+        else:
+            candidates.append(pathlib.Path.home() / '.local' / 'bin' / 'agy')
+        for installed in candidates:
+            if installed.is_file():
+                binary = str(installed)
+                break
     if not binary:
         return None
     # Print mode can still start browser OAuth when the saved grant is expired
@@ -412,7 +537,7 @@ def native_quota(credential):
 
 def identity_credential(credential):
     # Identity polling must not launch a CLI login as a side effect of expiry.
-    access_token(credential)
+    query_access_token(credential)
     return credential
 
 
@@ -436,8 +561,9 @@ def quota():
     try:
         credential = read_credential()
         result = native_quota(credential)
+        needs_model_quota = result is None
         if result is None:
-            access_token(credential)
+            query_access_token(credential)
         current = read_credential() if result is not None else credential
         if not same_owner(credential, current):
             raise PublicError('登录账户已变化，请重新检查')
@@ -450,9 +576,19 @@ def quota():
         project = assist.get('cloudaicompanionProject', assist.get('cloudaicompanion_project'))
         body = {'project': project} if isinstance(project, str) and project else {}
         if result is None:
-            result = request_json(credential, QUOTA_URL, body)
+            try:
+                result = request_json(credential, DAILY_QUOTA_URL, body)
+                if not isinstance(result.get('groups'), list) or not result['groups']:
+                    result = agy_without_gemini_groups(request_json(credential, QUOTA_URL, body))
+            except PublicError as err:
+                if str(err) in (RELOGIN, RELOGIN_IDE):
+                    raise
+                result = agy_without_gemini_groups(request_json(credential, QUOTA_URL, body))
         if not isinstance(result.get('groups'), list):
             raise PublicError('Antigravity 未返回模型组额度')
+        if needs_model_quota:
+            result, metadata_error = agy_supplement_model_quota_or_preserve(
+                result, lambda url, body: request_json(credential, url, body), metadata_error)
         # Only public quota/tier fields may leave the credential machine.
         groups = []
         for group in result['groups']:
@@ -499,17 +635,16 @@ def observe(identity_only=False):
     except Exception as error:
         message = public_error(error, '无法确认账户身份，请检查 Antigravity 登录方式与凭据库')
         return {'identity': None, 'metadataError': message}
-    if identity_only:
-        return {'identity': summary, 'metadataError': None}
     error = None
-    try:
-        summary['subscription'] = fetch_license(credential)
-        summary['subscriptionCheckedAt'] = int(time.time())
-        if not summary['subscription']:
-            error = '订阅类型未知'
-    except Exception:
-        error = '订阅查询暂不可用，请稍后刷新'
-        summary['stale'] = True
+    if not identity_only:
+        try:
+            summary['subscription'] = fetch_license(credential)
+            summary['subscriptionCheckedAt'] = int(time.time())
+            if not summary['subscription']:
+                error = '订阅类型未知'
+        except Exception:
+            error = '订阅查询暂不可用，请稍后刷新'
+            summary['stale'] = True
     # Do not attach a response obtained while the credential was changing.
     try:
         if not same_owner(credential, read_credential()):
@@ -525,7 +660,12 @@ def probe_ide():
         credential = read_ide_credential()
         if credential is None:
             return {'root': None}
-        access_token(credential)
+        try:
+            access_token(credential)
+        except PublicError as error:
+            if ('有效期无法确认' in str(error) or credential.get('auth_method') not in (None, '', 'consumer')
+                    or not _oauth_valid_token((credential.get('token') or {}).get('refresh_token'))):
+                return {'root': None}
         return {'root': str(pathlib.Path(credential['_store_path']).parents[2])}
     except Exception:
         return {'root': None}
@@ -533,4 +673,4 @@ def probe_ide():
 
 if __name__ == '__main__':
     result = probe_ide() if '--probe-ide' in sys.argv else quota() if '--quota' in sys.argv else observe('--identity-only' in sys.argv)
-    print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))
+    print(json.dumps(result, ensure_ascii=True, separators=(',', ':')))

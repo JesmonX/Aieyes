@@ -204,7 +204,7 @@ struct AgentMachinesSection: View {
             }
             if !unbound {
                 Menu {
-                    if let source = sources.first(where: { source in model.settings.sourceEnabled(source) && model.accountStatuses.contains { $0.sourceId == source.id && ($0.current == true || $0.credential == true) } }) ?? sources.first(where: { model.settings.sourceEnabled($0) }) {
+                    if let source = sources.first(where: { agent.provider == "antigravity" && $0.agyHomeId != nil && model.settings.sourceEnabled($0) }) ?? sources.first(where: { source in model.settings.sourceEnabled(source) && model.accountStatuses.contains { $0.sourceId == source.id && ($0.current == true || $0.credential == true) } }) ?? sources.first(where: { model.settings.sourceEnabled($0) }) {
                         if ["codex", "antigravity"].contains(agent.provider) {
                             Button(L("登录")) { authIntent = "login"; sourceToManage = source }.help(source.path)
                             Button(L("切换账户")) { authIntent = "switch"; sourceToManage = source }.help(source.path)

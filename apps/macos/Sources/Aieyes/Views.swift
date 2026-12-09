@@ -468,7 +468,6 @@ struct RootView: View, Equatable {
                 VStack(alignment:.leading,spacing:8) { HStack { todayHeading; Spacer(); analysisAction }; todayReading }
             }
         }
-        if usageDashboard.summary.hasDisplayCredits { NativeCreditsView(usage: usageDashboard.summary, compact: true) }
         quotaSection
         if !model.runningEstimates.isEmpty { Button(model.samplingSummary + L(" · 管理采样")) { model.openSettings(.init(category: "general", section: "advanced")) }.font(AppFont.caption) }
     }
@@ -534,7 +533,6 @@ struct RootView: View, Equatable {
                 StatCard(title: L("API 等价成本"), value: usageDashboard.summary.costAvailable ? Format.money(usageDashboard.summary.cost) : "—", detail: "", icon: "dollarsign.circle", accent: Palette.accent, pricingIncomplete: usageDashboard.summary.total > usageDashboard.summary.pricedTokens, onPricing: { model.openPricing() }, change: compact ? nil : PeriodChange.make(usageDashboard.comparison, cost: true), series: compact ? [] : PeriodChange.series(usageDashboard.trendDays, usageDashboard.comparison, cost: true))
             }
             if !compact { CacheSummaryCard(tokens: usageDashboard.summary.tokens) }
-            if usageDashboard.summary.hasDisplayCredits { Surface { NativeCreditsView(usage: usageDashboard.summary, models: usageDashboard.models, compact: compact, modelNames: usageDashboard.modelDisplayNames ?? [:]) } }
         } else if !dashboardReady && !model.settings.sources.isEmpty { usageSkeleton }
         else if !model.settings.sources.isEmpty { usageEmptyState }
         if !model.runningEstimates.isEmpty {
@@ -993,9 +991,10 @@ private final class UsageChartData {
     }
     private init(days: [Aggregate], rows: [DayModel]) {
         self.days = days; self.rows = rows
-        models = Array(Set(rows.map(\.model))).sorted(); dates = days.map(\.key)
+        let usageRows = rows.filter { $0.usage.total > 0 }
+        models = Array(Set(usageRows.map(\.model))).sorted(); dates = days.map(\.key)
         axisDates = days.enumerated().filter { $0.offset % max(1, days.count / 7) == 0 }.map { $0.element.key }
-        grouped = Dictionary(grouping: rows, by: \.day)
+        grouped = Dictionary(grouping: usageRows, by: \.day)
         var tokens: [String: Double] = [:], costs: [String: Double] = [:]
         for row in rows {
             tokens[row.model, default: 0] += row.usage.total
@@ -1033,7 +1032,7 @@ struct UsageChart: View, Equatable {
             modelLegend
         }
     }
-    private var visibleRows: [DayModel] { rows.filter { !hidden.contains($0.model) } }
+    private var visibleRows: [DayModel] { rows.filter { $0.usage.total > 0 && !hidden.contains($0.model) } }
     private var modelColors: [Color] { models.map { Palette.model($0, preset: chartPalette, contrast: chartContrast) } }
     private var usageChart: some View {
         Chart {
@@ -1184,7 +1183,7 @@ private struct DailyUsageDay: View {
     let day: Aggregate, rows: [DayModel], cost: Bool
     let modelNames: [String: String]
     @State private var expanded = false
-    private func exact(_ usage: Aggregate) -> String { String(format: "%.0f Token", usage.total) + " · " + (usage.costAvailable ? String(format: "%.6f USD", usage.cost) : L("API 等价成本 —")) + (usage.hasDisplayCredits ? " · " + usage.nativeCreditText : "") + L(" · 读取命中率 ") + Format.percent(usage.tokens.cacheRate.map { $0 * 100 }) }
+    private func exact(_ usage: Aggregate) -> String { String(format: "%.0f Token", usage.total) + " · " + (usage.costAvailable ? String(format: "%.6f USD", usage.cost) : L("API 等价成本 —")) + L(" · 读取命中率 ") + Format.percent(usage.tokens.cacheRate.map { $0 * 100 }) }
     private func display(_ usage: Aggregate) -> String { Format.compact(usage.total) + " Token · " + (usage.costAvailable ? String(format: "%.6f USD", usage.cost) : L("API 等价成本 —")) + L(" · 读取命中率 ") + Format.percent(usage.tokens.cacheRate.map { $0 * 100 }) }
     private func modelRow(_ row: DayModel, day: String) -> some View {
         let value = exact(row.usage)
@@ -1192,7 +1191,6 @@ private struct DailyUsageDay: View {
         return VStack(alignment: .leading, spacing: 4) {
             Text(modelNames[row.model] ?? row.model).fontWeight(.medium).textSelection(.enabled)
             Text(display(row.usage)).help(value).monospacedDigit().textSelection(.enabled)
-            if row.usage.hasDisplayCredits { Text(row.usage.nativeCreditText).textSelection(.enabled) }
         }.font(AppFont.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 5)
             .accessibilityElement(children: .combine).accessibilityLabel(label)
             .contextMenu { Button(L("复制模型与精确数值")) {
@@ -1205,11 +1203,10 @@ private struct DailyUsageDay: View {
         DisclosureGroup(isExpanded: $expanded) {
             if expanded {
                 Text(display(day)).help(exact(day)).font(AppFont.secondary).monospacedDigit().textSelection(.enabled)
-                ForEach(rows) { row in modelRow(row, day: day.key) }
-                if day.hasDisplayCredits { Text(day.nativeCreditText).font(AppFont.secondary).textSelection(.enabled) }
-                if day.total == 0 && !day.hasNativeCredits { Text(L("当日用量为零")).font(AppFont.secondary).foregroundStyle(.secondary) }
+                ForEach(rows.filter { $0.usage.total > 0 }) { row in modelRow(row, day: day.key) }
+                if day.total == 0 { Text(L("当日用量为零")).font(AppFont.secondary).foregroundStyle(.secondary) }
             }
-        } label: { HStack { Text(day.key); Spacer(); Text(cost ? Format.money(day.cost) + " USD" : Format.compact(day.total) + " Token").monospacedDigit() }.font(AppFont.secondary) }
+        } label: { HStack { Text(day.key); Spacer(); Text(cost ? (day.costAvailable ? Format.money(day.cost) + " USD" : "—") : Format.compact(day.total) + " Token").monospacedDigit() }.font(AppFont.secondary) }
     }
 }
 private struct YearlyHeatmaps: View {
@@ -1242,7 +1239,7 @@ struct ModelChart: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.models == rhs.models && lhs.cost == rhs.cost && lhs.modelNames == rhs.modelNames
     }
-    private var ranked: [Aggregate] { models.sorted { value($0) == value($1) ? $0.key < $1.key : value($0) > value($1) } }
+    private var ranked: [Aggregate] { models.filter { $0.total > 0 }.sorted { value($0) == value($1) ? $0.key < $1.key : value($0) > value($1) } }
     private func value(_ item: Aggregate) -> Double { cost ? item.cost : item.total }
     private var total: Double { models.reduce(0) { $0 + value($1) } }
     private var slices: [Aggregate] {
@@ -1260,7 +1257,7 @@ struct ModelChart: View, Equatable {
             Chart(slices) { item in SectorMark(angle: .value(cost ? "USD" : "Token", value(item)), innerRadius: .ratio(DesignTokens.modelChartInnerRatio), angularInset: DesignTokens.modelChartAngularInset).foregroundStyle(color(item.key, ring: ringKeys)).cornerRadius(DesignTokens.modelChartCorner).accessibilityLabel(Text(modelNames[item.key] ?? item.key)) }.frame(width: DesignTokens.modelChartSize, height: DesignTokens.modelChartHeight)
                 .motion(.slow, value: cost)
                 .motion(.slow, value: models)
-                .chartBackground { _ in VStack { Text("\(models.count)").font(.system(size: DesignTokens.fontPanelOverview, weight: DesignTokens.weightStrong)).monospacedDigit().numericTransition(value: models.count); Text(L("模型")).font(AppFont.secondary) } }.accessibilityLabel(L("前五模型与其他；完整数值见列表"))
+                .chartBackground { _ in VStack { Text("\(ranked.count)").font(.system(size: DesignTokens.fontPanelOverview, weight: DesignTokens.weightStrong)).monospacedDigit().numericTransition(value: ranked.count); Text(L("模型")).font(AppFont.secondary) } }.accessibilityLabel(L("前五模型与其他；完整数值见列表"))
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(showAll ? ranked : Array(ranked.prefix(5))) { item in
                     // Models past the top five appear in the ring as its "其他" slice.
@@ -1704,10 +1701,7 @@ struct QuotaCard: View, Equatable {
             .modifier(QuotaTypeMenu(type: quota.quotaType(meter), hide: onHideQuotaType))
     }
     private var agyGroups: [String] {
-        quota.windows.reduce(into: [String]()) { result, w in
-            let group = w.groupLabel
-            if !result.contains(group) { result.append(group) }
-        }
+        QuotaRingModel.windowGroups(quota)
     }
     private var agyWindows: some View {
         VStack(alignment: .leading, spacing: 12) {

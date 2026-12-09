@@ -82,6 +82,15 @@ struct QuotaRingItem: Identifiable, Equatable {
 
 /// Same rules as the core's `quota_ring.rs` and the Web UI's `quota-rings.js`.
 enum QuotaRingModel {
+    static func windowGroups(_ quota: Quota) -> [String] {
+        var groups = quota.windows.reduce(into: [String]()) { result, window in if !result.contains(window.groupLabel) { result.append(window.groupLabel) } }
+        if quota.provider == "antigravity",
+           let gemini = quota.windows.first(where: { quota.quotaType($0).id == "window:gemini" }),
+           let index = groups.firstIndex(of: gemini.groupLabel), index > 0 {
+            groups.insert(groups.remove(at: index), at: 0)
+        }
+        return groups
+    }
     static func items(_ quota: Quota, accessory: Bool = false) -> [QuotaRingItem] {
         let meters = quota.visibleMeters.filter(quota.isCreditMeter)
         if !meters.isEmpty, quota.provider == "kiro" || !isQoderCredits(quota) && quota.windows.isEmpty && (quota.balances ?? []).isEmpty && quota.extraUsage == nil {
@@ -96,7 +105,7 @@ enum QuotaRingModel {
             let (kind, hidden) = ring(quota.windows, quota: quota, accessory: accessory)
             return [QuotaRingItem(quota: quota, group: nil, kind: kind, hidden: hidden)]
         }
-        let groups = quota.windows.reduce(into: [String]()) { result, window in if !result.contains(window.groupLabel) { result.append(window.groupLabel) } }
+        let groups = windowGroups(quota)
         return groups.map { group in
             let (kind, hidden) = ring(quota.windows.filter { $0.groupLabel == group }, quota: quota)
             return QuotaRingItem(quota: quota, group: group.isEmpty ? nil : group, kind: kind, hidden: hidden)

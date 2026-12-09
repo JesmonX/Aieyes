@@ -12,6 +12,7 @@ const NEW: &str = "00000000-0000-7000-8000-000000000003";
 const NEXT: &str = "00000000-0000-7000-8000-000000000004";
 
 struct State {
+    loaded: bool,
     allowed: Value,
     user: &'static str,
     latest: &'static str,
@@ -27,6 +28,7 @@ struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            loaded: true,
             allowed: json!(false),
             user: "original-user",
             latest: TURN,
@@ -67,7 +69,9 @@ fn serve(root: &Path, state: Arc<Mutex<State>>) -> (mpsc::Sender<()>, std::threa
                         let mut state = state.lock().unwrap();
                         let result = match msg["method"].as_str().unwrap() {
                             "initialize" => json!({}),
-                            "thread/loaded/list" => json!({"data":[THREAD],"nextCursor":null}),
+                            "thread/loaded/list" => {
+                                json!({"data":if state.loaded { vec![THREAD] } else { vec![] },"nextCursor":null})
+                            }
                             "thread/list" => {
                                 assert_eq!(msg["params"]["currentAccountOnly"], true);
                                 json!({"data":[{"id":THREAD}]})
@@ -109,6 +113,36 @@ fn serve(root: &Path, state: Arc<Mutex<State>>) -> (mpsc::Sender<()>, std::threa
         }
     });
     (stop, worker)
+}
+
+#[test]
+fn terminal_fallback_never_bypasses_a_loaded_or_unreadable_codex_server() {
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let source = Source {
+        provider: "codex".into(),
+        path: temp.path().to_string_lossy().into(),
+        ..Default::default()
+    };
+    let settings = Settings::default();
+    let session = crate::sessions::LiveSession {
+        native_session: THREAD.into(),
+        ..Default::default()
+    };
+    let state = Arc::new(Mutex::new(State::default()));
+    let (stop, worker) = serve(temp.path(), state.clone());
+    assert!(!terminal::codex_terminal_available(
+        &settings, &source, &session
+    ));
+    state.lock().unwrap().loaded = false;
+    assert!(terminal::codex_terminal_available(
+        &settings, &source, &session
+    ));
+    stop.send(()).unwrap();
+    worker.join().unwrap();
+    // The socket file is present, but its process has stopped.
+    assert!(!terminal::codex_terminal_available(
+        &settings, &source, &session
+    ));
 }
 
 #[test]

@@ -76,7 +76,12 @@
     if (!groupsWindows(q) || !windows.length) return [{ label: '', windows }];
     const sets = new Map();
     for (const w of windows) {const label = groupLabel(w);if (!sets.has(label)) sets.set(label, []);sets.get(label).push(w);}
-    return [...sets].map(([label, rows]) => ({ label, windows: rows }));
+    const result = [...sets].map(([label, rows]) => ({ label, windows: rows }));
+    if (q.provider === 'antigravity') {
+      const gemini = result.findIndex(set => windowType(q, set.windows[0]).id === 'window:gemini');
+      if (gemini > 0) result.unshift(...result.splice(gemini, 1));
+    }
+    return result;
   }
   const timed = (w) => Number.isFinite(w.windowMinutes) && w.windowMinutes > 0;
   // A 5h + 7d pair wins; otherwise two windows of different known lengths, shorter on top;
@@ -511,6 +516,6 @@
     switchHTML, gridHTML, replace, refreshTimes, legendHTML, displayAccountName, agyGroupKind, groupIconHTML, groupBadgeHTML,
     // Exposed for tests: the same rules as quota_ring.rs.
     visibleMeters, isCreditMeter, meterLabel, qoderCreditSum, ringSVG, shortName, pick, ring, models, compactMinutes, resetText, level, groupsWindows,
-    windowType, meterType, quotaTypes, visibleQuota, isFullyHidden,
+    windowSets, windowType, meterType, quotaTypes, visibleQuota, isFullyHidden,
   };
 })();

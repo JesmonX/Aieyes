@@ -425,11 +425,13 @@ def auth(m):
             raise ValueError('目标 Claude CLI 未使用订阅登录')
     if m['provider'] in ('agy', 'antigravity') and not m.get('codexProfileId'):
         config = pathlib.Path(m['configPath'])
-        default = pathlib.Path.home() / '.gemini/antigravity-cli'
-        same_root = config == default
+        gemini = pathlib.Path.home() / '.gemini'
+        defaults = [gemini / name for name in ('antigravity-cli', 'antigravity', 'antigravity-ide')]
+        same_root = any(config == d for d in defaults)
         if not same_root:
             try:
-                same_root = config.resolve() == default.resolve()
+                resolved = config.resolve()
+                same_root = any(resolved == d.resolve() for d in defaults)
             except OSError:
                 same_root = False
         if not same_root:

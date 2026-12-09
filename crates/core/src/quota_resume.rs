@@ -460,11 +460,19 @@ mod unix {
         Ok(visible["data"][0]["id"] == thread_id)
     }
 
+    fn failure_job_id(thread_id: &str, turn_id: &str) -> String {
+        format!(
+            "codex-failure-{}",
+            hash(&json!([thread_id, turn_id]).to_string())
+        )
+    }
+
     fn attempted(store: &Store, thread_id: &str, turn_id: &str) -> Result<bool> {
         Ok(store.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM quota_resume_turns
-                WHERE thread_id=?1 AND turn_id=?2 AND attempted=1)",
-            params![thread_id, turn_id],
+                WHERE thread_id=?1 AND turn_id=?2 AND attempted=1)
+             OR EXISTS(SELECT 1 FROM quota_resume_jobs WHERE id=?3 AND attempted=1)",
+            params![thread_id, turn_id, failure_job_id(thread_id, turn_id)],
             |row| row.get(0),
         )?)
     }
@@ -562,28 +570,31 @@ mod unix {
 
         // Claim before writing to the socket. A connection loss can hide a successful
         // submission; restarting Aieyes or a second worker must not send it again.
-        match continuation {
+        // The terminal fallback and socket adapter share the same turn claim.
+        let tx = store.write_transaction()?;
+        if attempted(store, thread_id, turn_id)? {
+            return Ok(());
+        }
+        let claimed = match continuation {
             Continuation::Quota(account) if is_quota_failure(&latest) == Some(turn_id) => {
-                let claimed = store.db.execute(
+                store.db.execute(
                     "UPDATE quota_resume_turns SET attempted=1
                      WHERE thread_id=?1 AND turn_id=?2 AND runtime=?3 AND account=?4 AND attempted=0",
                     params![thread_id, turn_id, runtime.identity, account],
-                )?;
-                if claimed == 1 {
-                    let _ = client.start_turn(thread_id, "继续");
-                }
+                )?
             }
             Continuation::Failure if interrupted_turn(&latest) == Some(turn_id) => {
-                let claimed = store.db.execute(
+                store.db.execute(
                     "INSERT INTO quota_resume_turns(thread_id,turn_id,runtime,account,attempted) VALUES(?1,?2,?3,'',1)
                      ON CONFLICT(thread_id,turn_id) DO UPDATE SET attempted=1 WHERE quota_resume_turns.attempted=0",
                     params![thread_id, turn_id, runtime.identity],
-                )?;
-                if claimed == 1 {
-                    let _ = client.start_turn(thread_id, "继续");
-                }
+                )?
             }
-            _ => {}
+            _ => 0,
+        };
+        tx.commit()?;
+        if claimed == 1 {
+            let _ = client.start_turn(thread_id, "继续");
         }
         Ok(())
     }

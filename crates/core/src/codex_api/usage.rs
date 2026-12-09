@@ -150,22 +150,19 @@ impl Store {
 
     #[cfg(test)]
     pub(crate) fn billing_summary(&self, filter: &Filter) -> Result<Value> {
-        use chrono::{Duration as Days, Local, TimeZone};
         if filter.provider.as_deref().is_some_and(|v| v != "codex") {
             return Ok(json!({}));
         }
-        let today = Local::now().date_naive();
-        let day = today - Days::days(filter.days.unwrap_or(1).clamp(1, 3660) as i64 - 1);
-        let start = Local
-            .from_local_datetime(&day.and_hms_opt(0, 0, 0).unwrap())
-            .earliest()
-            .map(|v| v.timestamp())
-            .unwrap_or(0);
-        let end = Local
-            .from_local_datetime(&(today + Days::days(1)).and_hms_opt(0, 0, 0).unwrap())
-            .earliest()
-            .map(|v| v.timestamp())
-            .unwrap_or(i64::MAX);
+        let (start, end) = if matches!(filter.date_range, Some(DateRange::All)) {
+            // Legacy ledger requests need not have matching history events.
+            (i64::MIN, i64::MAX)
+        } else {
+            let bounds = crate::usage_cache::date_bounds(self, filter, false)?;
+            (
+                crate::usage_cache::boundary(bounds.start),
+                crate::usage_cache::boundary(bounds.end + chrono::Duration::days(1)),
+            )
+        };
         let key = json!([
             filter.provider,
             filter.source_id,

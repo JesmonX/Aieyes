@@ -159,12 +159,20 @@ pub(crate) fn visible_ring_quota<'a>(
     (!has_types(quota) || has_types(&shown)).then_some(Cow::Owned(shown))
 }
 
-/// The windows of the first group, or all windows when the quota is not grouped.
+/// The first displayed group (Gemini first for Antigravity), or all ungrouped windows.
 fn ring_windows(quota: &QuotaSnapshot) -> Vec<&QuotaWindow> {
     if !groups_windows(quota) {
         return quota.windows.iter().collect();
     }
-    let Some(first) = quota.windows.first().map(group_label) else {
+    let preferred = (quota.provider == "antigravity")
+        .then(|| {
+            quota
+                .windows
+                .iter()
+                .find(|window| window_type(window, true, &quota.provider) == "window:gemini")
+        })
+        .flatten();
+    let Some(first) = preferred.or_else(|| quota.windows.first()).map(group_label) else {
         return vec![];
     };
     quota
@@ -480,7 +488,7 @@ mod tests {
     }
 
     #[test]
-    fn grouped_windows_use_the_first_group() {
+    fn antigravity_prefers_gemini_and_other_providers_keep_the_first_group() {
         let quota = QuotaSnapshot {
             provider: "antigravity".into(),
             windows: vec![
@@ -499,21 +507,26 @@ mod tests {
             ],
             ..Default::default()
         };
-        assert!(matches!(ring(&quota), Ring::Duo { top, .. } if top.remaining == 72.0));
+        assert!(matches!(ring(&quota), Ring::Single { top } if top.remaining == 35.0));
+        let other = QuotaSnapshot {
+            provider: "other".into(),
+            ..quota.clone()
+        };
+        assert!(matches!(ring(&other), Ring::Duo { top, .. } if top.remaining == 72.0));
         let mut settings = Settings::default();
-        settings.hidden_quota_types.push(crate::models::QuotaType {
-            provider: "antigravity".into(),
-            id: "window:claude".into(),
-            label: "Claude".into(),
-        });
-        assert!(matches!(
-            menu_ring(&settings, std::slice::from_ref(&quota), 0).map(|menu| menu.ring),
-            Some(Ring::Single { top }) if top.remaining == 35.0
-        ));
         settings.hidden_quota_types.push(crate::models::QuotaType {
             provider: "antigravity".into(),
             id: "window:gemini".into(),
             label: "Gemini".into(),
+        });
+        assert!(matches!(
+            menu_ring(&settings, std::slice::from_ref(&quota), 0).map(|menu| menu.ring),
+            Some(Ring::Duo { top, .. }) if top.remaining == 72.0
+        ));
+        settings.hidden_quota_types.push(crate::models::QuotaType {
+            provider: "antigravity".into(),
+            id: "window:claude".into(),
+            label: "Claude".into(),
         });
         assert!(menu_ring(&settings, std::slice::from_ref(&quota), 0).is_none());
         assert_eq!(quota.windows.len(), 3);

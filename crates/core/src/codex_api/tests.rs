@@ -113,9 +113,9 @@ fn mixed_estimates_exclude_api_and_do_not_accept_unknown_intervals() {
 #[test]
 fn ledger_cursor_imports_late_completion_and_summary_deduplicates_responses() {
     let (_temporary, store, settings, root) = fixture();
-    let stamp = now();
-    // The pending request may start on the previous day; this test covers the
-    // complete ledger rather than the dashboard's default "today" range.
+    let stamp = now() - 86_400;
+    // Keep the ledger on the previous day to exercise the explicit all-time
+    // filter regardless of when the test runs or whether history events exist.
     let filter = Filter {
         date_range: Some(crate::models::DateRange::All),
         ..Default::default()

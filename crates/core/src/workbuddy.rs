@@ -1,8 +1,9 @@
 //! WorkBuddy's local Credits. WorkBuddy 5.5.6 persists usage per session in
 //! `workbuddy.db` `session_usage` (`SqliteConversationUsagePort.persistUsage`):
 //! one row per session, rewritten in place, with `credit_json` holding
-//! `{requestId: credits}`. Its transcripts carry no usage, so this table is the
-//! only Credits record. The database is opened read-only and never checkpointed;
+//! `{requestId: credits}`. Request Tokens are imported separately from the native
+//! transcripts; `used`/`size` are context occupancy, not cumulative Tokens.
+//! The database is opened read-only and never checkpointed;
 //! prompts, titles and the encrypted login are never read.
 use crate::{
     models::*,
@@ -258,11 +259,116 @@ mod tests {
     use super::*;
 
     const FIXTURE: &str = include_str!("../tests/fixtures/workbuddy/workbuddy.sql");
+    const REQUESTS: &str = include_str!("../tests/fixtures/workbuddy/request-usage.jsonl");
 
     fn database(dir: &Path) -> Connection {
         let db = Connection::open(dir.join("workbuddy.db")).unwrap();
         db.execute_batch(FIXTURE).unwrap();
         db
+    }
+
+    #[test]
+    fn imports_request_tokens_alongside_credits_locally_and_over_ssh_without_double_counting() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("workbuddy");
+        let project = home.join("projects/example");
+        std::fs::create_dir_all(&project).unwrap();
+        let _db = database(&home);
+        let transcript = project.join("user-chat.jsonl");
+        let requests = REQUESTS.replace("170000000", &(now() / 10 - 1).to_string());
+        std::fs::write(&transcript, &requests).unwrap();
+        let store = Store::open(&temp.path().join("data")).unwrap();
+        let source = Source {
+            id: "wb".into(),
+            provider: "workbuddy".into(),
+            path: home.to_string_lossy().into(),
+            ..Default::default()
+        };
+        let settings = Settings {
+            sources: vec![source.clone()],
+            ..Default::default()
+        };
+        store.save_settings(&settings).unwrap();
+        let scan = crate::import::scan(&store, &settings, &source).unwrap();
+        assert_eq!(scan["newEvents"], 8);
+        assert_eq!(scan["files"], 2);
+        let check = || {
+            let d = store.dashboard(&Filter::default()).unwrap();
+            assert_eq!(
+                d.summary.tokens,
+                Tokens {
+                    input: 700,
+                    output: 150,
+                    cache_read: 800,
+                    cache_write: 40,
+                    reasoning: 50
+                }
+            );
+            assert_eq!(d.summary.total, 1690);
+            assert_eq!(d.summary.native_credits["workbuddy"].requests, 5);
+            assert!((d.summary.native_credits["workbuddy"].credits - 4.375).abs() < 1e-9);
+            assert_eq!(
+                d.models
+                    .iter()
+                    .find(|m| m.key == "fixture-model")
+                    .unwrap()
+                    .total,
+                1690
+            );
+            let payloads: String = store
+                .db
+                .query_row("SELECT group_concat(payload) FROM events", [], |r| r.get(0))
+                .unwrap();
+            assert!(!payloads.contains("PRIVATE"));
+        };
+        check();
+        let again = crate::import::scan(&store, &settings, &source).unwrap();
+        assert_eq!(again["newEvents"], 0);
+        assert_eq!(again["readBytes"], 0);
+        assert_eq!(again["scannedRecords"], 0);
+        crate::import::rescan(&store, &settings, &source).unwrap();
+        check();
+
+        // Large records take the streaming projector. A mirrored response must
+        // still use its native message ID and never store its text.
+        let mut large: Value = serde_json::from_str(requests.lines().nth(1).unwrap()).unwrap();
+        large["arguments"] = json!("PRIVATE".repeat(400_000));
+        std::fs::write(project.join("large.jsonl"), format!("{large}\n")).unwrap();
+        crate::import::scan(&store, &settings, &source).unwrap();
+        check();
+
+        let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
+        let request = json!({"protocol":2,"path":home,"provider":"workbuddy","cursors":{}});
+        let output = std::process::Command::new("python3")
+            .args(["-c", "import json,pathlib,sys;p=pathlib.Path(sys.argv[1]);exec(compile((p/'remote_history.py').read_text(),'<history>','exec'),{'__name__':'__main__','REQUEST':json.loads(sys.argv[2]),'NATIVE_DATABASE_SCRIPT':(p/'native_database_remote.py').read_text()})"])
+            .arg(scripts).arg(request.to_string()).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let body = String::from_utf8(output.stdout).unwrap();
+        assert!(!body.contains("PRIVATE"));
+        let mut state = ParseState::default();
+        let mut token_rows = 0;
+        for line in body.lines() {
+            let frame: Value = serde_json::from_str(line).unwrap();
+            if let Some(events) = frame["events"].as_array() {
+                for row in events {
+                    if let Some(event) = usage::parse(&source, &mut state, row) {
+                        token_rows += usize::from(event.tokens.total() > 0);
+                        store.put_event(&event, &[], &settings).unwrap();
+                    }
+                }
+            }
+        }
+        assert_eq!(token_rows, 4, "including two native response mirrors");
+        check();
+
+        // Selecting the database itself must still discover its adjacent projects.
+        let mut from_db = source;
+        from_db.path = home.join("workbuddy.db").to_string_lossy().into();
+        assert_eq!(crate::import::paths(&from_db).unwrap().len(), 2);
     }
 
     #[test]

@@ -226,12 +226,25 @@
     for (const type of state.settings.hiddenQuotaTypes ?? []) if (type.provider === provider && !types.has(type.id)) types.set(type.id, type);
     return [...types.values()];
   }
+  function syncQuotaTypes(quotas) {
+    if (!Array.isArray(quotas) || !quotas.length) return;
+    const before = configKey(quotaDisplayChoices(state.settingsAgent));
+    const merged = new Map(cachedQuotaTypes.map((type) => [type.provider + ':' + type.id, type]));
+    for (const q of quotas) {
+      const provider = AieyesUI.agentProvider(q.provider);
+      for (const type of AieyesQuotaRings.quotaTypes(q)) merged.set(provider + ':' + type.id, { ...type, provider });
+    }
+    cachedQuotaTypes = [...merged.values()];
+    if (state.page === 'settings' && state.settingsTab === 'integrations' && !showCodex && !showAgy && !directorySelection && !detailKey && !document.querySelector('dialog[open]') && before !== configKey(quotaDisplayChoices(state.settingsAgent))) {
+      renderSettings(false);
+    }
+  }
   async function refreshQuotaTypes() {
     const snapshot = await api('dashboard.status').catch(() => null);
     if (!Array.isArray(snapshot?.quotas)) return;
     const before = configKey(quotaDisplayChoices(state.settingsAgent));
     cachedQuotaTypes = snapshot.quotas.flatMap(q => AieyesQuotaRings.quotaTypes(q).map(type => ({ ...type, provider: AieyesUI.agentProvider(q.provider) })));
-    if (state.page === 'settings' && state.settingsTab === 'integrations' && before !== configKey(quotaDisplayChoices(state.settingsAgent))) renderSettings();
+    if (state.page === 'settings' && state.settingsTab === 'integrations' && !showCodex && !showAgy && !directorySelection && !detailKey && !document.querySelector('dialog[open]') && before !== configKey(quotaDisplayChoices(state.settingsAgent))) renderSettings(false);
   }
   async function setQuotaTypeVisible(type, visible) {
     const next = structuredClone(state.settings);
@@ -400,7 +413,7 @@
       const hosts = [{ id: 'local', name: AieyesI18n.t("本机"), enabled: state.settings.localDeviceEnabled !== false }, ...state.settings.hosts, ...unbound];
       return `<section class="card agent-setup" id="agent-machines">${embedded ? '' : `<h2>${AieyesI18n.t("机器与目录")}</h2>`}<fieldset class="agent-machines"><legend>${AieyesI18n.t("所在机器 · 可多选")}</legend><div class="agent-machines-box">${hosts.map((h) => {
         const sources = directorySources(a.provider, h.id),current = machineState(a.provider, h.id);
-        const managementSource = current.sources.find(s => current.rows.some(r => r.sourceId === s.id && (r.current === true || r.credential === true))) ?? current.sources[0];
+        const managementSource = current.sources.find(s => a.provider === 'antigravity' && s.agyHomeId) ?? current.sources.find(s => current.rows.some(r => r.sourceId === s.id && (r.current === true || r.credential === true))) ?? current.sources[0];
         const actions = (managementSource ? [managementSource] : []).map((source) => (a.provider === 'antigravity' ? `<button data-device-manage="${e(source.id)}" data-provider="antigravity" data-intent="login" title="${e(source.path)}">${AieyesI18n.t("登录")}</button><button data-device-manage="${e(source.id)}" data-provider="antigravity" data-intent="switch" title="${e(source.path)}">${AieyesI18n.t("切换账户")}</button><button data-agy-login="${e(source.id)}" title="${e(source.path)}">${AieyesI18n.t("检查现有登录")}</button>` : '') + (a.provider === 'codex' ? `<button data-device-manage="${e(source.id)}" data-provider="codex" data-intent="login" title="${e(source.path)}">${AieyesI18n.t("登录")}</button><button data-device-manage="${e(source.id)}" data-provider="codex" data-intent="switch" title="${e(source.path)}">${AieyesI18n.t("切换账户")}</button>` : '')).join('');
         return `<div class="agent-machine list-row"><label><input type="checkbox" data-agent-machine="${e(a.provider)}" ${state.settingsSaving || !a.enabled || h.unbound ? 'disabled' : ''} value="${e(h.id)}" ${!h.unbound && a.machineIds.includes(h.id) ? 'checked' : ''}>${e(h.name || h.target)}${h.unbound ? AieyesI18n.t(" · 机器未绑定") : h.enabled ? '' : AieyesI18n.t(" · 采集已暂停")}</label><span class="row-body tiny muted machine-current" data-machine-current="${e(h.id)}" data-provider="${e(a.provider)}" title="${e(current.text)}">${h.unbound ? '' : e(current.text)}</span><button data-machine-directories="${e(a.provider)}" data-machine="${e(h.id)}">${AieyesI18n.t("目录 {0}", sources.length)}</button>${h.unbound ? '' : hooksHTML(a.provider, h.id)}${automaticMachineHTML(a.provider, h.id)}${h.unbound ? '' : `<details class="machine-menu"><summary aria-label="${AieyesI18n.t("{0}操作", e(h.name || h.target))}">⋯</summary><div class="machine-menu-body">${actions || `<p class="tiny muted">${AieyesI18n.t("请启用此机器的采集并配置日志目录。")}</p>`}<button data-device-enabled="${e(h.id)}" data-enabled="${!h.enabled}">${h.enabled ? AieyesI18n.t("暂停 Agent 采集") : AieyesI18n.t("恢复 Agent 采集")}</button></div></details>`}</div>`;
       }).join('')}<div class="account-list-foot">${['qoder', 'qoder-cn'].includes(a.provider) ? `<button data-machine-account-refresh="${e(a.provider)}" ${statusLoading || !a.enabled ? 'disabled' : ''}>${statusLoading ? AieyesI18n.t("检查中…") : AieyesI18n.t("刷新账户状态")}</button>` : ''}<button data-agent-host>${AieyesI18n.t("添加 SSH 主机")}</button></div></div></fieldset>${!hosts.some((h) => !h.unbound && h.enabled) ? `<p class="muted tiny agent-machines-note">${AieyesI18n.t("暂无可采集机器，请在服务器设置开启 Agent 采集。")}</p>` : a.machineIds.some((id) => hosts.some((h) => !h.unbound && h.id === id)) ? '' : `<p class="muted tiny agent-machines-note">${AieyesI18n.t("未选择机器，暂不采集。")}</p>`}</section>`;
@@ -676,7 +689,7 @@
       const source = state.settings.sources.find((s) => s.id === button.dataset.sourceRebind);
       showEditor(AieyesI18n.t("重新绑定机器"), `<p>${AieyesI18n.t("保留原目录、账户关联和历史；重新绑定后从目标机器采集。")}</p><code>${e(source.path)}</code>` + select('machineId', AieyesI18n.t("目标机器"), [['', AieyesI18n.t("请选择机器")], ['local', AieyesI18n.t("本机")], ...state.settings.hosts.map((h) => [h.id, h.name || h.target])], ''), async (form) => {const machineId = form.get('machineId');if (!machineId) throw new Error(AieyesI18n.t("请选择目标机器"));accept(await api('sources.rebind', { sourceId: source.id, machineId, baseSource: source }));directorySelection = { provider: source.provider, machine: machineId };markSaved();backgroundRefresh();renderSettings(false);});
     });
-    bindSettingsSidebar('data-settings-agent', (provider) => {navigate({ provider });renderSettings();});
+    bindSettingsSidebar('data-settings-agent', (provider) => {navigate({ provider });renderSettings();void refreshQuotaTypes();});
     document.querySelectorAll('[data-quota-display]').forEach(input => input.onchange = async () => {
       const type = quotaDisplayChoices(state.settingsAgent).find(type => type.id === input.dataset.quotaDisplay);
       if (!type) return;
@@ -773,7 +786,7 @@
     if (event.key === 'Escape' && document.querySelector('.machine-menu[open]')) {event.preventDefault();event.stopImmediatePropagation();closeMachineMenus(null, true);} else
     if (event.key === 'Tab') closeMachineMenus();
   }, true);
-  window.AieyesAgentSettings = { completeAuth() {if (showCodex || showAgy) {showCodex = false;showAgy = false;renderSettings(false);}}, deleteAccount, flush, navigate, refreshQuotaTypes, setQuotaTypeVisible, integrationsHTML, agentsHTML, accountsHTML, bind, commit, accept, advanced, editAccount, addAccount, profiles, linked, deviceCounts, countsHTML, ensureStatuses, refreshStatuses, refreshCodexSource, refreshAgySource, refreshAntigravitySource, syncIdentitySettings, syncDeployments, updateSession, get statusLoaded() {return statusLoaded;}, get statusBusy() {return statusLoading;}, get antigravityRefreshing() {return antigravityRefreshTasks.size > 0;}, openDetails(a) {return openSettings({ provider: a.provider, accountKey: accountKey(a) });} };
+  window.AieyesAgentSettings = { completeAuth() {if (showCodex || showAgy) {showCodex = false;showAgy = false;renderSettings(false);}}, deleteAccount, flush, navigate, refreshQuotaTypes, syncQuotaTypes, setQuotaTypeVisible, integrationsHTML, agentsHTML, accountsHTML, bind, commit, accept, advanced, editAccount, addAccount, profiles, linked, deviceCounts, countsHTML, ensureStatuses, refreshStatuses, refreshCodexSource, refreshAgySource, refreshAntigravitySource, syncIdentitySettings, syncDeployments, updateSession, get statusLoaded() {return statusLoaded;}, get statusBusy() {return statusLoading;}, get antigravityRefreshing() {return antigravityRefreshTasks.size > 0;}, openDetails(a) {return openSettings({ provider: a.provider, accountKey: accountKey(a) });} };
   void window.AieyesApp.ready.then(() => ensureStatuses('codex'));
 })();
 

@@ -4,9 +4,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 pub(crate) fn script() -> Vec<u8> {
-    include_str!("../../../../scripts/remote_agy_auth.py")
-        .as_bytes()
-        .to_vec()
+    super::oauth::script(include_str!("../../../../scripts/remote_agy_auth.py"))
 }
 
 pub fn call(

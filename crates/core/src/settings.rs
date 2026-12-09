@@ -548,23 +548,48 @@ impl Engine {
                 if !next.sources.iter().any(|s| {
                     s.provider == provider && s.host_id.as_deref().unwrap_or("local") == machine
                 }) {
-                    next.sources.push(Source {
-                        id: format!("agent-{}", crate::codex_auth::files::new_id()),
-                        name: format!(
-                            "{} · {}",
-                            crate::providers::display_name(provider),
-                            if machine == "local" {
-                                "本机"
-                            } else {
-                                &next.hosts.iter().find(|h| &h.id == machine).unwrap().name
+                    let machine_label = if machine == "local" {
+                        "本机"
+                    } else {
+                        &next.hosts.iter().find(|h| &h.id == machine).unwrap().name
+                    };
+                    let mut source_paths: Vec<String> = Vec::new();
+                    if machine == "local"
+                        && provider == "antigravity"
+                        && let Ok(discovered) = crate::provider_paths::discovery_paths(provider)
+                    {
+                        for candidate in discovered {
+                            let expanded = crate::store::expand(&candidate);
+                            if expanded.is_dir()
+                                && !source_paths
+                                    .iter()
+                                    .any(|existing| crate::store::expand(existing) == expanded)
+                            {
+                                source_paths.push(expanded.to_string_lossy().into_owned());
                             }
-                        ),
-                        provider: provider.into(),
-                        auto_valuation: crate::automatic::default_for_provider(provider),
-                        path: crate::provider_paths::default_path(provider, machine != "local")?,
-                        host_id: (machine != "local").then(|| machine.clone()),
-                        ..Default::default()
-                    });
+                        }
+                    }
+                    if source_paths.is_empty() {
+                        source_paths.push(crate::provider_paths::default_path(
+                            provider,
+                            machine != "local",
+                        )?);
+                    }
+                    for path in source_paths {
+                        next.sources.push(Source {
+                            id: format!("agent-{}", crate::codex_auth::files::new_id()),
+                            name: format!(
+                                "{} · {}",
+                                crate::providers::display_name(provider),
+                                machine_label
+                            ),
+                            provider: provider.into(),
+                            auto_valuation: crate::automatic::default_for_provider(provider),
+                            path,
+                            host_id: (machine != "local").then(|| machine.clone()),
+                            ..Default::default()
+                        });
+                    }
                 }
             }
             for source in next.sources.iter_mut().filter(|s| s.provider == provider) {

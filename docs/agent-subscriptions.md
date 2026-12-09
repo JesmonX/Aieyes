@@ -190,7 +190,7 @@ CodeBuddy Code 2.168.2 只有 `/cost`、`/stats`、`/status`，没有账户积�
 
 五种 Agent 均可使用 [标准 JSONL](adapters.md) 导入 Token；在机器/采集设置指定导出目录。订阅来源本身不扫描历史，也不把 Cookie/Key 文件当日志。
 
-Qoder 原生 assistant 的 `usage.credits` 作为独立请求计量读取，保留折扣前值和 `billable` 标记；即使 Token 为 0 也保留该请求。总览、按模型和每日明细分别显示原生 Credits，区分可计费、不计费及状态未提供，并标明折扣前数值的覆盖请求数。Credits 不折算成 Token 或 API 等价成本，也不用于推算账户余额；只有 Credits 的记录不会显示虚假的零成本。Result 的累计 Credits 不重复相加。字段口径见 [Qoder 官方说明](https://docs.qoder.com/cli/sdk/cost-usage)。
+Qoder 原生 assistant 的 `usage.credits` 作为独立请求计量读取，后台保留折扣前值和 `billable` 标记；即使 Token 为 0 也保留该请求。所有 Agent 的总览、按模型和每日明细均只展示 Token 与 API 等价成本，不再插入原生 Credits 行；账户额度卡仍展示积分。Credits 不折算成 Token 或 API 等价成本，也不用于推算账户余额；只有 Credits 的记录不会显示虚假的零成本。Result 的累计 Credits 不重复相加。字段口径见 [Qoder 官方说明](https://docs.qoder.com/cli/sdk/cost-usage)。
 
 OpenCode 额外支持本机 `opencode.db`：v1 `message` 和 v2 `session_message`。只取已完成 assistant 的模型、时间、Token 和稳定 ID，排除正文、未完成消息；v2 有真实数据时优先读取 v2，预建空表不会遮住仍在使用的 v1 记录。OpenCode reasoning 独立于 output，转为 Aieyes 的 output 包含 reasoning 口径；输入、缓存读取和缓存写入互斥。重复扫描幂等。本机与 SSH 使用 rowid 增量游标，每轮额外检查最多 256 条未完成请求，无变化时不读取旧行；已结算记录的人工修改通过显式 rescan 重放。新增来源遵循 `XDG_DATA_HOME/opencode`，已有来源保留明确路径。
 
@@ -261,3 +261,5 @@ credits 映射提取，并按 `sessions.user_id` 隔离身份。该表只有整�
 用量包含自动化调用，但自动化会话不出现在会话监控中。`sessions.model` 仅表示
 会话当前选择，不能证明旧请求的模型，因此历史 Credits 的模型显示为“未知”。
 SSH 导入支持同时间戳更新、分页和数据库替换；本月额度项仍明确标为本机数据库估算。
+
+WorkBuddy 5.5.6 另在 `projects/**/*.jsonl` 记录请求级 `providerData.rawUsage`，包括输入、输出、缓存命中和推理 Token。本机及 SSH 复用 CodeBuddy 的请求解析器，以原生响应 ID 去重；`message.usage` 镜像和工具拆分不会再次计数。`prompt_tokens` 含缓存命中，采集时拆成普通输入与缓存读写；推理 Token 已包含在输出中。`session_usage.used/size` 只是上下文占用，不能相加当成用量。请求 Token 来自 transcript，积分继续来自数据库，避免两份 Credits 重复累计；解析版本升级会补读已有历史。CodeBuddy CLI / IDE 和 Qoder / Qoder CN 已分别有请求或累计 Token 采集器，积分缺失不能用估算补成 Token。

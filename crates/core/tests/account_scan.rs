@@ -84,11 +84,13 @@ subprocess.run = fixture_run
     let curl = fixture.join("curl");
     std::fs::write(&curl, r#"#!/usr/bin/env python3
 import json, os, pathlib, sys
-sys.stdin.read()
+config = sys.stdin.read()
 url = sys.argv[-1]
-assert url in ('https://www.googleapis.com/oauth2/v2/userinfo', 'https://aicode.googleapis.com/v1:fetchLicenses', 'https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist', 'https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary')
+assert url in ('https://www.googleapis.com/oauth2/v2/userinfo', 'https://aicode.googleapis.com/v1:fetchLicenses', 'https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist', 'https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary')
+if url.endswith(':retrieveUserQuotaSummary'):
+    assert 'user-agent = "antigravity/cli/1.5.27 ' in config
 with (pathlib.Path(os.environ['AIEYES_AGY_FIXTURE']) / 'requests').open('a') as out: out.write(url + '\n')
-print(json.dumps({'id':'ide-subject','email':'ide@example.test','verified_email':True,'licenses':[{'userTier':'g1-pro-tier'}],'paidTier':{'id':'g1-pro-tier','name':'Google AI Pro'},'groups':[{'displayName':'Gemini','buckets':[{'remainingFraction':0.6,'window':'5h'}]}]}))
+print(json.dumps({'id':'ide-subject','email':'ide@example.test','verified_email':True,'licenses':[{'userTier':'g1-pro-tier'}],'paidTier':{'id':'g1-pro-tier','name':'Google AI Pro'},'groups':[{'displayName':'Gemini','buckets':[{'remainingFraction':0.6,'window':'5h'},{'remainingFraction':0.2,'window':'weekly'}]}]}))
 "#).unwrap();
     std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o700)).unwrap();
     let call = |method: &str, params: Value| {
@@ -183,6 +185,9 @@ print(json.dumps({'id':'ide-subject','email':'ide@example.test','verified_email'
     assert!(quota[0]["error"].is_null(), "{quota}");
     assert_eq!(quota[0]["identity"]["email"], "ide@example.test");
     assert_eq!(quota[0]["windows"][0]["usedPercent"], 40.0);
+    assert_eq!(quota[0]["windows"][0]["windowMinutes"], 300);
+    assert_eq!(quota[0]["windows"][1]["windowMinutes"], 10080);
+    assert_eq!(quota[0]["windows"][1]["usedPercent"], 80.0);
     let again = call("accounts.autoScan", json!({}));
     assert_eq!(again["addedAccounts"], 0);
     for value in [discovered, quota, again] {
@@ -769,5 +774,124 @@ fn archived_hidden_deleted_and_expired_accounts_do_not_return_on_discovery() {
             .as_array()
             .unwrap()
             .is_empty()
+    );
+}
+
+#[test]
+fn antigravity_desktop_client_auto_discovery_works_natively_and_reacts_to_credential_changes() {
+    let root = setup();
+    let p = root.path();
+    let desktop_dir = p.join("home").join(".gemini").join("antigravity");
+    std::fs::create_dir_all(&desktop_dir).unwrap();
+
+    // Use a fast-failing loopback proxy so LICENSE_URL returns immediately without external network,
+    // while `id_token` JWT resolves the identity natively in pure Rust (zero Python / curl needed!).
+    let call = |method: &str, params: Value| {
+        let output = command(p, method, &params)
+            .env("AIEYES_AUTO_SCAN", "off")
+            .env("AIEYES_AGY_FORCE_FILE_STORE", "true")
+            .env_remove("PYTHONPATH")
+            .env_remove("GEMINI_API_KEY")
+            .env_remove("AGY_ADC_AUTH")
+            .env_remove("AGY_LLM_GATEWAY_API_KEY")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+
+    let mut settings = call("settings.get", json!({}));
+    for agent in settings["agents"].as_array_mut().unwrap() {
+        let is_agy = agent["provider"] == "antigravity";
+        agent["enabled"] = json!(is_agy);
+        agent["machineIds"] = if is_agy { json!(["local"]) } else { json!([]) };
+    }
+    settings["proxy"] = json!({"mode": "custom", "url": "http://127.0.0.1:1"});
+    call("settings.save", settings);
+
+    let make_agy_cred = |sub: &str, email: &str, access: &str| {
+        json!({
+            "auth_method": "consumer",
+            "id_token": jwt(json!({
+                "iss": "https://accounts.google.com",
+                "sub": sub,
+                "email": email,
+                "email_verified": true
+            })),
+            "id_token_email": email,
+            "token": {
+                "access_token": access,
+                "refresh_token": format!("1//refresh-{sub}"),
+                "token_type": "Bearer",
+                "expiry": "2099-01-01T00:00:00Z"
+            }
+        })
+    };
+
+    // Seed Desktop App token (NO antigravity-cli dir, NO Python fixture).
+    let token_path = p
+        .join("home")
+        .join(".gemini")
+        .join("jetski-standalone-oauth-token");
+    std::fs::write(
+        &token_path,
+        make_agy_cred("desk-sub-a", "desk-a@example.test", "ya29.private-a").to_string(),
+    )
+    .unwrap();
+
+    let scan = call("accounts.autoScan", json!({}));
+    assert_eq!(scan["addedAccounts"], 1, "{scan}");
+    assert_eq!(scan["settings"]["accounts"][0]["provider"], "antigravity");
+    assert_eq!(
+        scan["settings"]["accounts"][0]["name"],
+        "desk-a@example.test"
+    );
+    assert!(
+        scan["settings"]["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["provider"] == "antigravity"
+                && s["path"].as_str().unwrap_or("").ends_with("antigravity")),
+        "Desktop App directory should be auto-added as an antigravity source: {scan}"
+    );
+    assert!(!scan.to_string().contains("ya29.private-a"));
+    assert!(!scan.to_string().contains("1//refresh-desk-sub-a"));
+
+    // Switching the active Desktop App credential must be detected on next status refresh!
+    std::fs::write(
+        &token_path,
+        make_agy_cred("desk-sub-b", "desk-b@example.test", "ya29.private-b").to_string(),
+    )
+    .unwrap();
+    let refreshed_settings = {
+        let output = command(p, "accounts.status.refreshBatch", &json!({}))
+            .env("AIEYES_AGY_FORCE_FILE_STORE", "true")
+            .env_remove("PYTHONPATH")
+            .env_remove("GEMINI_API_KEY")
+            .env_remove("AGY_ADC_AUTH")
+            .env_remove("AGY_LLM_GATEWAY_API_KEY")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        call("settings.get", json!({}))
+    };
+    let names: Vec<_> = refreshed_settings["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["name"].as_str())
+        .collect();
+    assert!(
+        names.contains(&"desk-a@example.test") && names.contains(&"desk-b@example.test"),
+        "Expected both original and switched Desktop App accounts: {names:?}"
     );
 }

@@ -1,6 +1,8 @@
 //! Local Antigravity multi-account vault operations, isolated quota queries, and 2-phase switching.
 use super::{
     files::{self, Identity, Profile},
+    model_quota,
+    oauth::{self, AUTH_EXPIRED_ERROR},
     processes, store,
 };
 use crate::{
@@ -22,9 +24,124 @@ use std::{
 pub const USERINFO_URL: &str = "https://www.googleapis.com/oauth2/v2/userinfo";
 pub const LICENSE_URL: &str = "https://aicode.googleapis.com/v1:fetchLicenses";
 pub const ASSIST_URL: &str = "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist";
+pub const DAILY_QUOTA_URL: &str =
+    "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary";
 pub const QUOTA_URL: &str =
     "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary";
-const USER_AGENT: &str = "antigravity (aieyes read-only quota)";
+// Quota-summary capabilities are negotiated by the client family/version.
+// A generic `antigravity (...)` agent silently omits Gemini's 5h/weekly buckets.
+// Pin the verified CLI protocol profile, also on machines with only the Desktop app.
+const USER_AGENT: &str = "antigravity/cli/1.5.27 (aieyes read-only quota)";
+
+pub fn resolve_binary(configured: &str) -> String {
+    let configured = configured.trim();
+    let binary = if configured.is_empty() {
+        "agy"
+    } else {
+        configured
+    };
+    if binary == "agy" {
+        #[cfg(windows)]
+        {
+            let mut candidates = Vec::new();
+            if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+            {
+                candidates.push(local_app_data.join("agy").join("bin").join("agy.exe"));
+            }
+            candidates.push(crate::store::home().join(".local/bin/agy.exe"));
+            for candidate in candidates {
+                if candidate.is_file() {
+                    return candidate.to_string_lossy().into_owned();
+                }
+            }
+            return "agy".into();
+        }
+        #[cfg(not(windows))]
+        {
+            let installed = crate::store::home().join(".local/bin/agy");
+            if installed.is_file() {
+                return installed.to_string_lossy().into_owned();
+            }
+            return "agy".into();
+        }
+    }
+    expand(binary).to_string_lossy().into_owned()
+}
+
+pub fn detect_desktop_client(root: &Path) -> Option<String> {
+    if !store::is_default_home(root) {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let home = crate::store::home();
+        for candidate in [
+            PathBuf::from("/Applications/Antigravity.app"),
+            home.join("Applications/Antigravity.app"),
+            PathBuf::from("/Applications/Antigravity IDE.app"),
+            home.join("Applications/Antigravity IDE.app"),
+        ] {
+            if candidate.is_dir() {
+                return Some(candidate.to_string_lossy().into_owned());
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        let mut candidates = Vec::new();
+        if let Some(local) = std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+        {
+            candidates.push(
+                local
+                    .join("Programs")
+                    .join("Antigravity")
+                    .join("Antigravity.exe"),
+            );
+            candidates.push(
+                local
+                    .join("Programs")
+                    .join("Antigravity IDE")
+                    .join("Antigravity IDE.exe"),
+            );
+        }
+        if let Some(pf) = std::env::var_os("ProgramFiles")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+        {
+            candidates.push(pf.join("Antigravity").join("Antigravity.exe"));
+            candidates.push(pf.join("Antigravity IDE").join("Antigravity IDE.exe"));
+        }
+        for candidate in candidates {
+            if candidate.is_file() {
+                return Some(candidate.to_string_lossy().into_owned());
+            }
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        for candidate in [
+            PathBuf::from("/opt/Antigravity/antigravity"),
+            PathBuf::from("/usr/bin/antigravity"),
+            PathBuf::from("/usr/local/bin/antigravity"),
+            crate::store::home().join(".local/bin/antigravity"),
+        ] {
+            if candidate.is_file() {
+                return Some(candidate.to_string_lossy().into_owned());
+            }
+        }
+    }
+    let gemini = crate::store::home().join(".gemini");
+    for dir in [gemini.join("antigravity"), gemini.join("antigravity-ide")] {
+        if dir.is_dir() {
+            return Some(dir.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,20 +168,7 @@ impl Location {
     }
 
     pub fn resolved_binary(&self) -> String {
-        let configured = self.binary.trim();
-        let binary = if configured.is_empty() {
-            "agy"
-        } else {
-            configured
-        };
-        if binary == "agy" {
-            let installed = crate::store::home().join(".local/bin/agy");
-            if installed.is_file() {
-                return installed.to_string_lossy().into_owned();
-            }
-            return "agy".into();
-        }
-        expand(binary).to_string_lossy().into_owned()
+        resolve_binary(&self.binary)
     }
 }
 
@@ -139,10 +243,37 @@ pub fn request_json(
     body: Option<&Value>,
 ) -> Result<Value> {
     ensure!(
-        matches!(url, USERINFO_URL | LICENSE_URL | ASSIST_URL | QUOTA_URL),
+        matches!(
+            url,
+            USERINFO_URL
+                | LICENSE_URL
+                | ASSIST_URL
+                | DAILY_QUOTA_URL
+                | QUOTA_URL
+                | model_quota::ASSIST_URL
+                | model_quota::MODELS_URL
+        ),
         "Antigravity 查询地址不支持"
     );
-    let token = files::access_token(credential)?;
+    let token = oauth::access_token(loc, credential)?;
+    let result = request_json_with_token(loc, &token, url, body);
+    if result
+        .as_ref()
+        .is_err_and(|err| err.to_string() == AUTH_EXPIRED_ERROR)
+        && oauth::has_refresh_token(credential)
+    {
+        let token = oauth::renew_access_token(loc, credential)?;
+        return request_json_with_token(loc, &token, url, body);
+    }
+    result
+}
+
+fn request_json_with_token(
+    loc: &Location,
+    token: &str,
+    url: &str,
+    body: Option<&Value>,
+) -> Result<Value> {
     if !loc.pre_command.trim().is_empty() {
         return request_json_via_curl(loc, token, url, body);
     }
@@ -166,7 +297,7 @@ pub fn request_json(
         })?;
     let status = response.status().as_u16();
     match status {
-        401 => anyhow::bail!("Antigravity 登录已失效，请重新登录"),
+        401 => anyhow::bail!(AUTH_EXPIRED_ERROR),
         403 => anyhow::bail!("Antigravity 拒绝访问，请检查当前账户的服务权限"),
         429 => anyhow::bail!("Antigravity 查询过于频繁，请稍后重试"),
         s if !(200..300).contains(&s) => anyhow::bail!("Antigravity 服务暂不可用，请稍后重试"),
@@ -199,7 +330,6 @@ fn request_json_via_curl(
     let args = [
         "-q",
         "--silent",
-        "--fail",
         "--proto",
         "=https",
         "--connect-timeout",
@@ -208,6 +338,8 @@ fn request_json_via_curl(
         "10",
         "--max-filesize",
         &limit,
+        "--write-out",
+        "\n%{http_code}",
         "--config",
         "-",
         url,
@@ -226,9 +358,25 @@ fn request_json_via_curl(
     cmd.current_dir(std::env::temp_dir());
     let bytes = process::run(cmd, config.into_bytes(), Duration::from_secs(12))
         .map_err(|_| anyhow::anyhow!("Antigravity 服务查询失败，请检查登录与网络"))?;
+    let bytes = if let Some(index) = bytes.iter().rposition(|b| *b == b'\n')
+        && let Ok(tail) = std::str::from_utf8(&bytes[index + 1..])
+        && let Ok(status) = tail.trim().parse::<u16>()
+    {
+        match status {
+            401 => anyhow::bail!(AUTH_EXPIRED_ERROR),
+            403 => anyhow::bail!("Antigravity 拒绝访问，请检查当前账户的服务权限"),
+            429 => anyhow::bail!("Antigravity 查询过于频繁，请稍后重试"),
+            s if !(200..300).contains(&s) => anyhow::bail!("Antigravity 服务暂不可用，请稍后重试"),
+            _ => {}
+        }
+        &bytes[..index]
+    } else {
+        // Legacy fake-curl fixtures emit only the JSON object.
+        bytes.as_slice()
+    };
     ensure!(bytes.len() <= files::LIMIT, "Antigravity 响应格式不支持");
-    let value: Value = serde_json::from_slice(&bytes)
-        .map_err(|_| anyhow::anyhow!("Antigravity 响应格式不支持"))?;
+    let value: Value =
+        serde_json::from_slice(bytes).map_err(|_| anyhow::anyhow!("Antigravity 响应格式不支持"))?;
     ensure!(value.is_object(), "Antigravity 响应格式不支持");
     Ok(value)
 }
@@ -254,6 +402,7 @@ pub fn parse_subscription(value: &Value) -> Option<String> {
 
 pub fn resolve_identity(loc: &Location, credential: &Value, fetch_plan: bool) -> Result<Identity> {
     files::ensure_consumer_auth(credential)?;
+    oauth::access_token(loc, credential)?;
     let mut ident = if let Some(jwt) = files::jwt_identity(credential) {
         jwt
     } else {
@@ -433,6 +582,8 @@ fn run_isolated_cli_usage(
         .env("AIEYES_INTERNAL", "1")
         .current_dir(workdir.path())
         .stdin(Stdio::null());
+    #[cfg(windows)]
+    cmd.env("USERPROFILE", query_home);
     match process::run(cmd, vec![], Duration::from_secs(20)) {
         Ok(bytes) if bytes.len() <= files::LIMIT => {
             if let Ok(value) = serde_json::from_slice::<Value>(&bytes)
@@ -442,6 +593,16 @@ fn run_isolated_cli_usage(
             {
                 return Ok(Some(value["command"]["data"].clone()));
             }
+        }
+        Err(ref error)
+            if error.chain().any(|cause| {
+                cause
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+            }) =>
+        {
+            // Desktop-only installs do not have `agy` CLI; skip fallback spawn and use REST directly.
+            return Ok(None);
         }
         Err(_) | Ok(_) => {
             // Legacy CLI / fixture compatibility: only invoke `--print /usage` after
@@ -469,6 +630,8 @@ fn run_isolated_cli_usage(
                     .env("AIEYES_INTERNAL", "1")
                     .current_dir(workdir.path())
                     .stdin(Stdio::null());
+                #[cfg(windows)]
+                fallback.env("USERPROFILE", query_home);
                 if let Ok(bytes) = process::run(fallback, vec![], Duration::from_secs(20))
                     && bytes.len() <= files::LIMIT
                     && let Ok(value) = serde_json::from_slice::<Value>(&bytes)
@@ -482,6 +645,106 @@ fn run_isolated_cli_usage(
         }
     }
     Ok(None)
+}
+
+/// Query quota directly for the currently active OS-store/file Antigravity credential
+/// (used by local auto-discovered native connections without requiring Python or curl).
+pub fn query_active_quota(loc: &Location, root: &Path, cred: &Value) -> Result<Value> {
+    files::ensure_consumer_auth(cred)?;
+    let access = oauth::access_token(loc, cred).map_err(|err| {
+        if err.to_string().contains("过期") {
+            anyhow::anyhow!("Antigravity 登录已失效，请点击“登录 / 检查”手动重新登录")
+        } else {
+            err
+        }
+    })?;
+
+    // If `agy` CLI is installed, try isolated `/usage` in a scratch HOME so we never
+    // mutate host keyring state; desktop-only installs immediately fall through to REST.
+    let cli_result = if files::access_token(cred).is_ok_and(|token| token == access) {
+        let scratch = tempfile::tempdir().context("无法创建临时目录")?;
+        if store::seed_isolated_home(scratch.path(), cred).is_ok() {
+            run_isolated_cli_usage(loc, scratch.path(), cred)
+                .ok()
+                .flatten()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if cli_result.is_some() {
+        let after_cli = store::read_active(root)?.context("登录账户已变化，请重新检查")?;
+        ensure!(
+            files::same_owner(cred, &after_cli),
+            "登录账户已变化，请重新检查"
+        );
+    }
+
+    let mut metadata_error: Option<String> = None;
+    let assist = match request_json(
+        loc,
+        cred,
+        ASSIST_URL,
+        Some(&json!({"metadata": {"ideType": "ANTIGRAVITY"}})),
+    ) {
+        Ok(v) => v,
+        Err(_) => {
+            metadata_error = Some("AI Credits 暂不可用；模型组额度仍可查询".into());
+            json!({})
+        }
+    };
+    let project = assist["cloudaicompanionProject"]
+        .as_str()
+        .or_else(|| assist["cloudaicompanion_project"].as_str())
+        .filter(|s| !s.is_empty());
+
+    let needs_model_quota = cli_result.is_none();
+    let raw_groups = if let Some(data) = cli_result {
+        data
+    } else {
+        let body = project.map_or_else(|| json!({}), |p| json!({"project": p}));
+        match request_json(loc, cred, DAILY_QUOTA_URL, Some(&body)) {
+            Ok(data) if data["groups"].as_array().is_some_and(|g| !g.is_empty()) => data,
+            Err(err) if err.to_string().contains(AUTH_EXPIRED_ERROR) => {
+                anyhow::bail!("Antigravity 登录已失效，请点击“登录 / 检查”手动重新登录");
+            }
+            _ => model_quota::without_gemini_groups(
+                request_json(loc, cred, QUOTA_URL, Some(&body)).map_err(|err| {
+                    if err.to_string().contains(AUTH_EXPIRED_ERROR) {
+                        anyhow::anyhow!("Antigravity 登录已失效，请点击“登录 / 检查”手动重新登录")
+                    } else {
+                        err
+                    }
+                })?,
+            ),
+        }
+    };
+    let raw_groups = if needs_model_quota {
+        model_quota::supplement_or_preserve(loc, cred, raw_groups, &mut metadata_error)
+    } else {
+        raw_groups
+    };
+    let groups = project_quota_groups(&raw_groups)?;
+    let tiers = project_assist_tiers(&assist);
+
+    let after = store::read_active(root)?.context("登录账户已变化，请重新检查")?;
+    ensure!(
+        files::same_owner(cred, &after),
+        "登录账户已变化，请重新检查"
+    );
+
+    Ok(json!({
+        "status": "SUCCESS",
+        "command": {
+            "name": "usage",
+            "data": {
+                "groups": groups,
+                "loadCodeAssist": tiers,
+            }
+        },
+        "metadataError": metadata_error,
+    }))
 }
 
 fn project_quota_groups(raw: &Value) -> Result<Vec<Value>> {
@@ -592,11 +855,17 @@ fn query_profile_quota_impl(
 
     let _q_lock = files::query_lock(&query_home)?;
     files::check_query_epoch(root, &epoch)?;
-    store::seed_isolated_home(&query_home, &cred)?;
-
-    let cli_result = run_isolated_cli_usage(loc, &query_home, &cred)?;
+    let access = oauth::access_token(loc, &cred)?;
+    let cli_ready = files::access_token(&cred).is_ok_and(|token| token == access);
+    let cli_result = if cli_ready {
+        store::seed_isolated_home(&query_home, &cred)?;
+        run_isolated_cli_usage(loc, &query_home, &cred)?
+    } else {
+        None
+    };
     let mut refreshed = cred.clone();
-    if let Ok(Some(after_seed)) = store::read_isolated_home(&query_home)
+    if cli_ready
+        && let Ok(Some(after_seed)) = store::read_isolated_home(&query_home)
         && files::same_owner(&cred, &after_seed)
         && files::credential_revision(&after_seed) != files::credential_revision(&cred)
     {
@@ -632,11 +901,27 @@ fn query_profile_quota_impl(
         .or_else(|| assist["cloudaicompanion_project"].as_str())
         .filter(|s| !s.is_empty());
 
+    let needs_model_quota = cli_result.is_none();
     let raw_groups = if let Some(data) = cli_result {
         data
     } else {
         let body = project.map_or_else(|| json!({}), |p| json!({"project": p}));
-        request_json(loc, &refreshed, QUOTA_URL, Some(&body))?
+        // Hub quota summary can omit Gemini; its model catalogue is queried separately below.
+        match request_json(loc, &refreshed, DAILY_QUOTA_URL, Some(&body)) {
+            Ok(data) if data["groups"].as_array().is_some_and(|g| !g.is_empty()) => data,
+            Err(err) if err.to_string().contains(AUTH_EXPIRED_ERROR) => return Err(err),
+            _ => model_quota::without_gemini_groups(request_json(
+                loc,
+                &refreshed,
+                QUOTA_URL,
+                Some(&body),
+            )?),
+        }
+    };
+    let raw_groups = if needs_model_quota {
+        model_quota::supplement_or_preserve(loc, &refreshed, raw_groups, &mut metadata_error)
+    } else {
+        raw_groups
     };
     let groups = project_quota_groups(&raw_groups)?;
     let tiers = project_assist_tiers(&assist);
@@ -772,9 +1057,14 @@ pub fn call(
                 let (mut running, preserved) = processes::review_for_switch(&root)?;
                 processes::enrich_with_sessions(&mut running, live_sessions);
                 let cli = inspect_cli(loc);
+                let desktop_path = detect_desktop_client(&root);
                 let map = result.as_object_mut().unwrap();
                 if let Some(cli_obj) = cli.as_object() {
                     map.extend(cli_obj.clone());
+                }
+                map.insert("desktopAvailable".into(), json!(desktop_path.is_some()));
+                if let Some(desktop) = desktop_path {
+                    map.insert("desktopPath".into(), json!(desktop));
                 }
                 map.insert("processes".into(), json!(running));
                 map.insert("preservedProcesses".into(), json!(preserved));

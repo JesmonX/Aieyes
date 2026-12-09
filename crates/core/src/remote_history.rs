@@ -108,8 +108,15 @@ fn scan_mode(root: &Path, settings: &Settings, source: &Source, full: bool) -> R
     } else {
         Value::Null
     };
-    let request = json!({"protocol":2,"path":source.path,"provider":source.provider,"cursors":cursors,"routeCursor":route_cursor,"preciseCounting":settings.precise_counting,"countingGeneration":settings.counting_generation,"qoderStateCursors":qoder_state_cursors,"qoderStateReset":full});
+    let mut model_context = crate::qoder_models::Context::default();
+    model_context.set_overrides(settings);
     let prices = store.prices()?;
+    let model_ids: Vec<_> = if crate::qoder_family::is_qoder(&source.provider) {
+        prices.iter().map(|p| &p.id).collect()
+    } else {
+        vec![]
+    };
+    let request = json!({"protocol":2,"path":source.path,"provider":source.provider,"cursors":cursors,"routeCursor":route_cursor,"preciseCounting":settings.precise_counting,"countingGeneration":settings.counting_generation,"qoderStateCursors":qoder_state_cursors,"qoderStateReset":full,"qoderModelOverrides":model_context.overrides,"qoderModelIds":model_ids});
     if source.provider == "codex" {
         store.prepare_history_corrections()?;
     }
@@ -256,6 +263,17 @@ fn apply_batch(
             counting_generation: settings.counting_generation,
             ..Default::default()
         });
+    if crate::qoder_family::is_qoder(&source.provider) {
+        let mut context: crate::qoder_models::Context = frame["cursor"]
+            .get("qoderModelContext")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or_default();
+        context.set_overrides(settings);
+        context.set_catalog(prices);
+        state.qoder_model_context = Some(context);
+    }
     let mut count = 0;
     if let Some(rows) = frame["nativeRows"].as_array() {
         ensure!(
@@ -392,6 +410,196 @@ fn apply_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn qoder_models_follow_session_evidence_locally_and_over_ssh() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(&root.path().join("data")).unwrap();
+        let home = root.path().join("qoder-cn");
+        let project = home.join("projects/example");
+        std::fs::create_dir_all(&project).unwrap();
+        let source = Source {
+            id: "qoder-fixture".into(),
+            provider: "qoder-cn".into(),
+            path: home.to_string_lossy().into(),
+            ..Default::default()
+        };
+        store
+            .save_settings(&Settings {
+                sources: vec![source.clone()],
+                ..Default::default()
+            })
+            .unwrap();
+        let mut settings = store.settings().unwrap();
+        let prices =
+            ["minimax/minimax-m4", "minimax/minimax-m3", "qwen/qwen4-max"].map(|id| ModelPrice {
+                id: id.into(),
+                input: Some(1.0),
+                output: Some(2.0),
+                ..Default::default()
+            });
+        store.save_prices(&prices).unwrap();
+        let stamp = 1_796_355_159_005u64;
+        let response_time = chrono::DateTime::from_timestamp_millis((stamp + 200) as i64)
+            .unwrap()
+            .to_rfc3339();
+        for (session, key) in [
+            ("one", "mmodel_latest"),
+            ("two", "mmodel_latest"),
+            ("preview", "qmodel_latest_preview"),
+        ] {
+            let config =
+                json!({"type":"runtime-config","timestamp":stamp,"sessionId":session,"model":key});
+            let user = json!({"type":"user","timestamp":stamp+100,"sessionId":session,"businessModelKey":key,"message":{"content":"PRIVATE_PROMPT"}});
+            let response = json!({"type":"assistant","timestamp":response_time,"sessionId":session,"message":{"id":session,"model":"auto","content":"PRIVATE_RESPONSE","usage":{"input_tokens":100,"output_tokens":5}}});
+            std::fs::write(
+                project.join(format!("{session}.jsonl")),
+                format!("{config}\n{user}\n{response}\n"),
+            )
+            .unwrap();
+        }
+        let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
+        let collect = |cursors: Value,
+                       overrides: Vec<String>,
+                       catalog: &[ModelPrice]|
+         -> Vec<Value> {
+            let request = json!({"protocol":2,"path":home,"provider":"qoder-cn","cursors":cursors,"qoderModelOverrides":overrides,"qoderModelIds":catalog.iter().map(|p| &p.id).collect::<Vec<_>>()});
+            let output = std::process::Command::new("python3")
+                .args(["-c", "import json,pathlib,sys;p=pathlib.Path(sys.argv[1]);exec(compile((p/'remote_history.py').read_text(),'<history>','exec'),{'__name__':'__main__','REQUEST':json.loads(sys.argv[2])})"])
+                .arg(&scripts).arg(request.to_string()).output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let body = String::from_utf8(output.stdout).unwrap();
+            assert!(!body.contains("PRIVATE"));
+            let frames: Vec<Value> = body
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(frames.last().unwrap()["partial"], false);
+            frames
+        };
+        let mut cursors = serde_json::Map::new();
+        for frame in collect(json!({}), vec![], &prices) {
+            if frame["kind"] == "batch" {
+                apply_batch(&store, &settings, &source, "config", &prices, &frame).unwrap();
+                cursors.insert(
+                    frame["path"].as_str().unwrap().into(),
+                    frame["cursor"].clone(),
+                );
+            }
+        }
+        crate::import::scan(&store, &settings, &source).unwrap();
+        assert_eq!(
+            store
+                .db
+                .query_row::<u64, _, _>("SELECT sum(priced_tokens) FROM events", [], |r| r.get(0))
+                .unwrap(),
+            0
+        );
+        // A late native hook, with a >2 MiB body, must repair unchanged history
+        // through either collector. Only the whitelisted model fields survive.
+        for (session, label) in [
+            ("one", "MiniMax-M4"),
+            ("two", "MiniMax-M3"),
+            ("preview", "Qwen4-Max-Preview"),
+        ] {
+            let logs = home
+                .join("logs/sessions/example")
+                .join(session)
+                .join("segments");
+            std::fs::create_dir_all(&logs).unwrap();
+            let hook = json!({"ts":stamp+3,"type":"hook.started","data":{"hook_event_name":"SessionStart","hook_input":{"hook_event_name":"SessionStart","session_id":session,"model":label,"prompt":"PRIVATE".repeat(310_000)}}});
+            std::fs::write(logs.join("run.jsonl"), format!("{hook}\n")).unwrap();
+        }
+        let frames = collect(Value::Object(cursors.clone()), vec![], &prices);
+        for frame in frames {
+            if frame["kind"] == "batch" {
+                assert_eq!(frame["reset"], true);
+                apply_batch(&store, &settings, &source, "config", &prices, &frame).unwrap();
+                cursors.insert(
+                    frame["path"].as_str().unwrap().into(),
+                    frame["cursor"].clone(),
+                );
+            }
+        }
+        crate::import::scan(&store, &settings, &source).unwrap();
+        let filter = Filter {
+            date_range: Some(DateRange::All),
+            ..Default::default()
+        };
+        let d = store.dashboard(&filter).unwrap();
+        assert_eq!(d.summary.total, 315);
+        assert_eq!(d.summary.priced_tokens, 210);
+        assert_eq!(d.summary.events, 3);
+        assert_eq!(d.models.len(), 3);
+        assert!(d.models.iter().any(|m| m.key == "minimax/minimax-m4"));
+        assert!(d.models.iter().any(|m| m.key == "minimax/minimax-m3"));
+        assert!(
+            d.models
+                .iter()
+                .any(|m| m.key == "qmodel_latest_preview" && m.priced_tokens == 0)
+        );
+        let again = crate::import::scan(&store, &settings, &source).unwrap();
+        assert_eq!(again["readBytes"], 0);
+        assert_eq!(again["newEvents"], 0);
+        let frames = collect(Value::Object(cursors.clone()), vec![], &prices);
+        assert_eq!(frames.last().unwrap()["readBytes"], 0);
+        assert!(
+            !frames
+                .iter()
+                .any(|f| f["events"].as_array().is_some_and(|e| !e.is_empty()))
+        );
+        // An exact catalogue entry appearing later repairs only the affected
+        // file, without changing Tokens or guessing that preview == stable.
+        let mut extended = prices.to_vec();
+        extended.push(ModelPrice {
+            id: "qwen/qwen4-max-preview".into(),
+            input: Some(1.0),
+            output: Some(2.0),
+            ..Default::default()
+        });
+        store.save_prices(&extended).unwrap();
+        let changed = collect(Value::Object(cursors), vec![], &extended);
+        let batches: Vec<_> = changed.iter().filter(|f| f["kind"] == "batch").collect();
+        assert_eq!(batches.len(), 1);
+        assert!(
+            batches[0]["path"]
+                .as_str()
+                .unwrap()
+                .ends_with("preview.jsonl")
+        );
+        apply_batch(&store, &settings, &source, "config", &extended, batches[0]).unwrap();
+        crate::import::scan(&store, &settings, &source).unwrap();
+        assert_eq!(store.dashboard(&filter).unwrap().summary.priced_tokens, 315);
+        // A transcript copy missing its startup logs cannot downgrade a verified model.
+        std::fs::remove_dir_all(home.join("logs")).unwrap();
+        crate::import::rescan(&store, &settings, &source).unwrap();
+        assert_eq!(store.dashboard(&filter).unwrap().summary.priced_tokens, 315);
+        // The explicit user mapping wins, even over previously verified labels.
+        settings
+            .model_mappings
+            .insert("mmodel_latest".into(), "minimax/minimax-m3".into());
+        store.save_settings(&settings).unwrap();
+        crate::import::scan(&store, &settings, &source).unwrap();
+        let d = store.dashboard(&filter).unwrap();
+        assert_eq!(d.summary.total, 315);
+        assert_eq!(
+            d.models
+                .iter()
+                .find(|m| m.key == "mmodel_latest")
+                .unwrap()
+                .total,
+            210
+        );
+        let payloads: String = store
+            .db
+            .query_row("SELECT group_concat(payload) FROM events", [], |r| r.get(0))
+            .unwrap();
+        assert!(!payloads.contains("PRIVATE"));
+    }
+
     #[test]
     fn native_batches_retry_invalid_and_pending_rows_without_changing_frozen_attribution() {
         for provider in ["opencode", "zcode"] {

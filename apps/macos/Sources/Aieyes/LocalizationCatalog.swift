@@ -4999,7 +4999,28 @@ enum LocalizationCatalog {
   "后爆发": "Afterburst",
   "从启用时起累计 Token 驱动进化（0 → 15B），达到阈值后闪烁白光提示进化，工作中与执行工具时释放数码兽招牌技能。": "Tokens consumed since enabling drive evolution (0 → 15B). When ready, the pet glows white to prompt evolution and unleashes signature skills while working and running tools.",
   "将桌宠替换为可随 Token 消耗进化的数码兽（亚古兽进化系，从启用时起累计 Token 逐步解锁各进化阶段，累计 15B Token 达成究极体·X 战斗暴龙兽X）。达到阈值后点击进化即可播放进化动画，关闭后可随时恢复其他桌宠。": "Replace the pet with a token-evolving Digimon (Agumon line, unlocking stages up to Mega X WarGreymon X at 15B tokens). Click Evolve when ready to play the evolution animation, or disable anytime to restore other pets.",
-  "伴随你的 AI 编程 Token 消耗一路成长，从幼年期Ⅰ黑球兽逐步进化至究极体·X 战斗暴龙兽X。": "Grow alongside your AI coding tokens—evolving from Baby I Botamon all the way to Mega X WarGreymon X."
+  "伴随你的 AI 编程 Token 消耗一路成长，从幼年期Ⅰ黑球兽逐步进化至究极体·X 战斗暴龙兽X。": "Grow alongside your AI coding tokens—evolving from Baby I Botamon all the way to Mega X WarGreymon X.",
+  "发现多个不同的 Antigravity 登录身份，请在客户端中确认当前账户": "Multiple different Antigravity sign-ins were found. Confirm the active account in Antigravity.",
+  "系统凭据存在多个不同的 Antigravity 登录身份，请在客户端中确认当前账户": "Multiple different Antigravity sign-ins were found in the system credential store. Confirm the active account in Antigravity.",
+  "系统凭据与本地文件身份不同，请在 Antigravity 中确认当前账户": "The system credential store and local token file belong to different accounts. Confirm the active account in Antigravity.",
+  "「读取当前登录账户」会直接导入所选机器当前已登录的账号（支持桌面客户端与 CLI）；「登录新账户」会在独立目录授权，不影响当前登录。": "\"Import current sign-in\" imports the active Antigravity account on the selected machine (supports Desktop App and CLI); \"Sign in to new account\" authorizes in an isolated directory without affecting the current sign-in.",
+  "「读取当前登录账户」会导入本机当前已登录的 Antigravity 账号（支持桌面客户端与 CLI）；「登录新账户」在独立环境授权新账号，不会覆盖当前账号。": "\"Import current sign-in\" imports the active local Antigravity account (supports Desktop App and CLI); \"Sign in to new account\" authorizes in an isolated environment without overwriting the current account.",
+  "已检测到 Antigravity 桌面客户端。可直接读取当前登录账户、查询额度并切换已保存账户；如需独立授权新账户，可安装 agy CLI，或在桌面客户端切换登录后点击「读取当前登录账户」。": "Antigravity Desktop App detected. You can directly import the current sign-in, query quotas, and switch saved accounts; to authorize a new account in isolation, install agy CLI or sign in via the Desktop App and click \"Import current sign-in\".",
+  "Antigravity 凭据续期响应格式不支持": "Unsupported Antigravity token renewal response.",
+  "Antigravity 凭据续期暂不可用": "Antigravity token renewal is temporarily unavailable.",
+  "Antigravity 续期凭据格式不支持": "Unsupported Antigravity refresh credential format.",
+  "Antigravity 模型额度格式不支持": "Unsupported Antigravity model quota format.",
+  "Antigravity 未返回 Gemini 模型额度": "Antigravity did not return Gemini model quotas.",
+  "模型额度（最低剩余）": "Model quota (lowest remaining)",
+  "Gemini 模型额度暂不可用；已保留其他模型组额度": "Gemini model quotas are temporarily unavailable; other model-group quotas have been retained.",
+  "无法创建临时目录": "Unable to create a temporary directory.",
+  "有效期无法确认": "Unable to confirm expiry.",
+  "已失效": "Expired",
+  "WorkBuddy 数据目录无效": "Invalid WorkBuddy data directory.",
+  "恐龙克星（原地）": "Dramon Killer (stationary)",
+  "恐龙克星（突刺）": "Dramon Killer (lunge)",
+  "Gemini Models · 模型额度（最低剩余）": "Gemini Models · Model quota (lowest remaining)",
+  "Gemini 4 Argon · 模型额度（最低剩余）": "Gemini 4 Argon · Model quota (lowest remaining)"
 }
 """#.utf8))) ?? [:]
 }

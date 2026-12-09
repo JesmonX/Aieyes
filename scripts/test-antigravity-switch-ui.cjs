@@ -60,6 +60,7 @@ function fixture() {
 
         if (method === 'hello') return { version: 'test' };
         if (method === 'settings.get') return f.settings;
+        if (method === 'settings.patch') { f.settings = structuredClone(params.settings); return f.settings; }
         if (method === 'dashboard' || method === 'dashboard.status') {
           return {
             generatedAt: at,
@@ -110,8 +111,12 @@ function fixture() {
           return {
             protocolVersion: 1,
             storageMode: 'keychain',
-            version: 'antigravity-cli 1.5.24',
-            cliAvailable: true,
+            version: f.cliAvailable === false ? null : 'antigravity-cli 1.5.24',
+            cliAvailable: f.cliAvailable !== false,
+            desktopAvailable: Boolean(f.desktopAvailable),
+            desktopPath: f.desktopAvailable ? '/Applications/Antigravity.app' : null,
+            cliError: f.cliAvailable === false ? '未找到 agy CLI，请检查安装路径' : null,
+            resolvedBinary: 'agy',
             processes: f.runningProcesses,
             preservedProcesses: f.preservedProcesses,
             profiles: [
@@ -273,7 +278,83 @@ function fixture() {
     await page.waitForFunction(() => window.agySwitchFixture.calls.some((c) => c.method === 'agyAuth.login.submitCode'));
 
     assert.deepEqual(errors, [], `unexpected page errors: ${errors.join('; ')}`);
-    console.log('Antigravity multi-account switch UI test passed (fast-switch, active-turn guard, preserved processes, resume command, isolated login)');
+
+    // 6. Test Desktop-Client-only mode (no agy CLI, desktopAvailable: true) shows calm desktop notice instead of CLI error.
+    // Wait for step 5's isolated login poll to auto-complete and return to the accounts list.
+    await page.locator('[data-account-add="antigravity"]').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      window.agySwitchFixture.cliAvailable = false;
+      window.agySwitchFixture.desktopAvailable = true;
+    });
+    await page.locator('[data-account-add="antigravity"]').click();
+    await page.locator('[data-desktop-ready]').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('.error.cli-diagnostic').count(), 0, 'desktop-ready install must not show scary CLI error');
+    assert.match(await page.locator('#settings-panel').innerText(), /桌面客户端/);
+
+    // 7. Test live quota-display reactivity on Windows when Antigravity quotas arrive with 2 model groups.
+    await page.locator('#accounts-back').click();
+    assert.equal(await page.locator('#agent-section-quota-display').count(), 0, 'single-group quota hides quota-display section');
+    await page.evaluate(() => {
+      document.documentElement.dataset.platform = 'windows';
+      const at = Math.floor(Date.now() / 1000);
+      const multi = {
+        provider: 'antigravity',
+        accountId: 'acc-a',
+        sourceId: 'src-agy',
+        name: 'Alice',
+        plan: 'Google AI Pro',
+        updatedAt: at + 10,
+        origin: 'live',
+        windows: [
+          { id: 'Gemini Models:model', name: 'Gemini Models · 模型额度（最低剩余）', groupId: 'Gemini Models', groupName: 'Gemini Models', windowMinutes: null, usedPercent: 97.0985234, resetsAt: at + 345600 },
+          { id: 'Claude and GPT Models:5h', name: 'Claude and GPT Models · 5h', groupId: 'Claude and GPT Models', groupName: 'Claude and GPT Models', windowMinutes: 300, usedPercent: 25, resetsAt: at + 18000 },
+        ],
+      };
+      window.agySwitchFixture.multiQuota = multi;
+      window.AieyesAgentSettings.syncQuotaTypes([multi]);
+    });
+    await page.locator('#agent-section-quota-display').waitFor({ state: 'visible' });
+    const toggles = await page.locator('#agent-section-quota-display [data-quota-display]').evaluateAll((els) => els.map((el) => el.dataset.quotaDisplay));
+    assert.deepEqual(toggles, ['window:gemini', 'window:claude-gpt']);
+
+    const modelQuota = await page.evaluate(() => {
+      const quota = window.agySwitchFixture.multiQuota;
+      const holder = document.createElement('div');
+      holder.innerHTML = quotaCard(quota);
+      document.querySelector('#content').append(holder);
+      const group = holder.querySelector('[data-quota-type="window:gemini"]');
+      const ring = AieyesQuotaRings.ring(quota, quota.windows.filter(w => w.groupId === 'Gemini Models'));
+      const result = {
+        label: group.textContent,
+        reset: group.querySelector('[data-reset-at]').dataset.resetAt,
+        minutes: group.querySelector('[data-window-minutes]').dataset.windowMinutes,
+        ringKind: ring.kind,
+        remaining: ring.top.remaining,
+        ringMinutes: ring.top.windowMinutes,
+      };
+      holder.remove();
+      return result;
+    });
+    assert.match(modelQuota.label, /模型额度（最低剩余）/);
+    assert.match(modelQuota.label, /剩余 2\.9%/);
+    assert.doesNotMatch(modelQuota.label, /5h|7d/);
+    assert(Number(modelQuota.reset) > Date.now() / 1000);
+    assert.equal(modelQuota.minutes, '');
+    assert.equal(modelQuota.ringKind, 'single');
+    assert.equal(modelQuota.ringMinutes, null);
+    assert(Math.abs(modelQuota.remaining - 2.9014766) < 0.000001);
+
+    await page.evaluate(() => setLanguage('en'));
+    const englishModelQuota = await page.evaluate(() => {
+      const holder = document.createElement('div');
+      holder.innerHTML = quotaCard(window.agySwitchFixture.multiQuota);
+      return holder.querySelector('[data-quota-type="window:gemini"]').textContent;
+    });
+    assert.match(englishModelQuota, /Model quota \(lowest remaining\)/);
+    assert.doesNotMatch(englishModelQuota, /[\u3400-\u9fff]/);
+
+    assert.deepEqual(errors, [], `unexpected page errors: ${errors.join('; ')}`);
+    console.log('Antigravity multi-account switch UI test passed (fast-switch, active-turn guard, preserved processes, resume command, isolated login, desktop-only mode, Windows quota-display reactivity, bilingual Gemini model quota)');
   } finally {
     await browser.close();
     await new Promise((resolve) => server.close(resolve));

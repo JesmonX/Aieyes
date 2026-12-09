@@ -20,14 +20,26 @@ import tempfile
 import time
 import uuid
 
+_AGY_OAUTH_CODE = r'''__AIEYES_AGY_OAUTH_HELPER__'''
+if _AGY_OAUTH_CODE.startswith('__AIEYES_'):
+    _AGY_OAUTH_CODE = pathlib.Path(__file__).with_name('agy_oauth.py').read_text(encoding='utf-8')
+exec(_AGY_OAUTH_CODE, globals())
+
+_AGY_MODEL_QUOTA_CODE = r'''__AIEYES_AGY_MODEL_QUOTA_HELPER__'''
+if _AGY_MODEL_QUOTA_CODE.startswith('__AIEYES_'):
+    _AGY_MODEL_QUOTA_CODE = pathlib.Path(__file__).with_name('agy_model_quota.py').read_text(encoding='utf-8')
+exec(_AGY_MODEL_QUOTA_CODE, globals())
+
 VERSION = 1
 LIMIT = 1024 * 1024
 USERINFO_URL = 'https://www.googleapis.com/oauth2/v2/userinfo'
 LICENSE_URL = 'https://aicode.googleapis.com/v1:fetchLicenses'
 ASSIST_URL = 'https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist'
+DAILY_QUOTA_URL = 'https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary'
 QUOTA_URL = 'https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary'
-USER_AGENT = 'antigravity (aieyes read-only quota)'
+USER_AGENT = AGY_QUOTA_USER_AGENT
 GO_KEYRING_B64_PREFIX = 'go-keyring-base64:'
+DEFAULT_ROOT_NAMES = ('antigravity-cli', 'antigravity', 'antigravity-ide')
 
 
 def identifier(value):
@@ -273,29 +285,82 @@ def freshest(creds):
 
 def token_paths(root):
     root = pathlib.Path(root)
-    if root.name == 'antigravity-cli' and root.parent.name == '.gemini':
-        primary = root / 'antigravity-oauth-token'
-        legacy = root.parent / 'antigravity-oauth-token'
-        return primary, [primary, legacy]
+    if root.name in DEFAULT_ROOT_NAMES and root.parent.name == '.gemini':
+        gemini = root.parent
+        primary = (gemini / 'jetski-standalone-oauth-token'
+                   if root.name in ('antigravity', 'antigravity-ide')
+                   else root / 'antigravity-oauth-token')
+        candidates = [
+            primary,
+            gemini / 'antigravity-cli' / 'antigravity-oauth-token',
+            gemini / 'antigravity-cli' / 'antigravity-oauth-token-unified',
+            gemini / 'antigravity-oauth-token',
+            gemini / 'antigravity-oauth-token-unified',
+            gemini / 'jetski-standalone-oauth-token',
+            gemini / 'jetski-standalone-oauth-token-unified',
+            gemini / 'antigravity' / 'antigravity-oauth-token',
+            gemini / 'antigravity-ide' / 'antigravity-oauth-token',
+        ]
+        dedup = []
+        for p in candidates:
+            if p not in dedup:
+                dedup.append(p)
+        return primary, dedup
     if (root / '.gemini').is_dir():
-        primary = root / '.gemini' / 'antigravity-cli' / 'antigravity-oauth-token'
-        legacy = root / '.gemini' / 'antigravity-oauth-token'
-        return primary, [primary, legacy]
+        gemini = root / '.gemini'
+        primary = gemini / 'antigravity-cli' / 'antigravity-oauth-token'
+        candidates = [
+            primary,
+            gemini / 'antigravity-cli' / 'antigravity-oauth-token-unified',
+            gemini / 'antigravity-oauth-token',
+            gemini / 'antigravity-oauth-token-unified',
+            gemini / 'jetski-standalone-oauth-token',
+            gemini / 'jetski-standalone-oauth-token-unified',
+        ]
+        return primary, candidates
     primary = root / 'antigravity-oauth-token'
     return primary, [primary]
 
 
 def is_default_root(root):
-    default_root = pathlib.Path.home() / '.gemini' / 'antigravity-cli'
-    return pathlib.Path(root).resolve() == default_root.resolve()
+    resolved = pathlib.Path(root).resolve()
+    gemini = pathlib.Path.home() / '.gemini'
+    return any(resolved == (gemini / name).resolve() for name in DEFAULT_ROOT_NAMES)
+
+
+def is_desktop_or_ide_root(root):
+    p = pathlib.Path(root)
+    return p.name in ('antigravity', 'antigravity-ide') and p.parent.name == '.gemini'
 
 
 def storage_mode(root):
-    if os.environ.get('SSH_CONNECTION') or os.environ.get('SSH_TTY') or os.environ.get('AIEYES_AGY_FORCE_FILE_STORE') in ('1', 'true') or not is_default_root(root):
+    if (os.environ.get('SSH_CONNECTION') or os.environ.get('SSH_TTY')
+            or os.environ.get('AIEYES_AGY_FORCE_FILE_STORE') in ('1', 'true')
+            or os.environ.get('AGY_CLI_FORCE_FILE_TOKEN_STORAGE', '').lower() in ('1', 'true', 'yes')
+            or not is_default_root(root)):
         return 'file'
     if os.environ.get('DBUS_SESSION_BUS_ADDRESS') and shutil.which('secret-tool'):
         return 'secret-service'
     return 'file'
+
+
+def read_secret_service(account):
+    try:
+        r = subprocess.run(['secret-tool', 'lookup', 'service', 'gemini', 'username', account],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=4, check=False)
+        if r.returncode == 0 and r.stdout.strip():
+            return decode_blob(r.stdout)
+    except Exception:
+        return None
+    return None
+
+
+def write_secret_service(account, cred):
+    encoded = encode_blob(cred)
+    r = subprocess.run(['secret-tool', 'store', f'--label={account}', 'service', 'gemini', 'username', account],
+                       input=encoded.encode('utf-8'), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8, check=False)
+    if r.returncode != 0:
+        raise ValueError('无法写入系统凭据库（secret-tool）')
 
 
 def read_active(root):
@@ -305,21 +370,24 @@ def read_active(root):
         if p.is_file():
             file_vals.append(decode_blob(safe(p).read_bytes()))
     if len(file_vals) > 1 and any(not same_owner(file_vals[0], v) for v in file_vals[1:]):
-        raise ValueError('发现多个不同的 CLI 登录身份，请在 agy 中确认当前账户')
+        raise ValueError('发现多个不同的 Antigravity 登录身份，请在客户端中确认当前账户')
     mode = storage_mode(root)
-    kr = None
+    kr_vals = []
     if mode == 'secret-service':
-        try:
-            r = subprocess.run(['secret-tool', 'lookup', 'service', 'gemini', 'username', 'antigravity'],
-                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=4, check=False)
-            if r.returncode == 0 and r.stdout.strip():
-                kr = decode_blob(r.stdout)
-        except Exception:
-            kr = None
-    if kr is not None:
-        if file_vals and not same_owner(kr, file_vals[0]):
-            raise ValueError('系统凭据与 CLI 文件身份不同，请在 agy 中确认当前账户')
-        return freshest([kr, *file_vals])
+        unified_flag = (pathlib.Path.home() / '.gemini' / 'antigravity-unified-session').is_file()
+        for account in ('antigravity-unified', 'antigravity'):
+            v = read_secret_service(account)
+            if v is not None:
+                if unified_flag and account == 'antigravity-unified':
+                    kr_vals = [v]
+                    break
+                kr_vals.append(v)
+        if len(kr_vals) > 1 and any(not same_owner(kr_vals[0], v) for v in kr_vals[1:]):
+            raise ValueError('系统凭据存在多个不同的 Antigravity 登录身份，请在客户端中确认当前账户')
+    if kr_vals:
+        if file_vals and not same_owner(kr_vals[0], file_vals[0]):
+            raise ValueError('系统凭据与本地文件身份不同，请在 Antigravity 中确认当前账户')
+        return freshest([*kr_vals, *file_vals])
     return freshest(file_vals)
 
 
@@ -328,11 +396,10 @@ def write_active(root, cred):
     primary, paths = token_paths(root)
     mode = storage_mode(root)
     if mode == 'secret-service':
-        encoded = encode_blob(cred)
-        r = subprocess.run(['secret-tool', 'store', '--label=antigravity', 'service', 'gemini', 'username', 'antigravity'],
-                           input=encoded.encode('utf-8'), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8, check=False)
-        if r.returncode != 0:
-            raise ValueError('无法写入系统凭据库（secret-tool）')
+        update_unified = is_desktop_or_ide_root(root) or read_secret_service('antigravity-unified') is not None
+        write_secret_service('antigravity', cred)
+        if update_unified:
+            write_secret_service('antigravity-unified', cred)
         for p in paths:
             if p.is_file():
                 with contextlib.suppress(OSError):
@@ -345,10 +412,10 @@ def write_active(root, cred):
                 safe(p).unlink()
 
 
-def request_json(cred, url, body=None):
-    if url not in (USERINFO_URL, LICENSE_URL, ASSIST_URL, QUOTA_URL):
+def request_json(cred, url, body=None, retry_auth=True):
+    if url not in (USERINFO_URL, LICENSE_URL, ASSIST_URL, DAILY_QUOTA_URL, QUOTA_URL, AGY_MODEL_ASSIST_URL, AGY_MODELS_URL):
         raise ValueError('Antigravity 查询地址不支持')
-    token = valid_access_token(cred)
+    token = temporary_access_token(cred, valid_access_token)
     config = f'header = "Authorization: Bearer {token}"\nuser-agent = "{USER_AGENT}"\n'
     if body is not None:
         config += 'header = "Content-Type: application/json"\n'
@@ -367,6 +434,9 @@ def request_json(cred, url, body=None):
     if r.returncode:
         status = (r.stderr or b'').strip()
         if r.returncode == 22 and status == b'401':
+            if retry_auth and (cred.get('token') or {}).get('refresh_token'):
+                temporary_access_token(cred, valid_access_token, force=True)
+                return request_json(cred, url, body, retry_auth=False)
             raise ValueError('Antigravity 登录已失效，请重新登录')
         if r.returncode == 22 and status == b'403':
             raise ValueError('Antigravity 拒绝访问，请检查当前账户的服务权限')
@@ -393,6 +463,7 @@ def parse_subscription(value):
 
 
 def resolve_identity(cred, fetch_plan=True):
+    temporary_access_token(cred, valid_access_token)
     ident = jwt_identity(cred)
     if ident is None:
         user = request_json(cred, USERINFO_URL)
@@ -495,6 +566,42 @@ def inspect_cli(loc):
         return {'cliAvailable': False, 'resolvedBinary': binary, 'cliErrorCode': 'timeout', 'cliError': '检查 agy CLI 超时'}
 
 
+def detect_desktop_client(root):
+    if not is_default_root(root):
+        return None
+    for candidate in (
+        shutil.which('antigravity'),
+        '/opt/Antigravity/antigravity',
+        '/usr/bin/antigravity',
+        '/usr/local/bin/antigravity',
+        str(pathlib.Path.home() / '.local' / 'bin' / 'antigravity'),
+    ):
+        if candidate and pathlib.Path(candidate).is_file():
+            return str(candidate)
+    gemini = pathlib.Path.home() / '.gemini'
+    for name in ('antigravity', 'antigravity-ide'):
+        if (gemini / name).is_dir():
+            return str(gemini / name)
+    return None
+
+
+def _is_antigravity_ls(exe, args):
+    low = exe.lower()
+    if '/antigravity/' in low or '/antigravity ide/' in low or '/antigravity.app/' in low:
+        return True
+    for i, arg in enumerate(args):
+        al = arg.lower()
+        if al in ('--override_ide_name=antigravity', '--override_user_agent_name=antigravity'):
+            return True
+        if al in ('--app_data_dir=antigravity', '--app_data_dir=antigravity-ide', '--app_data_dir=antigravity-cli'):
+            return True
+        if al in ('--override_ide_name', '--override_user_agent_name') and i + 1 < len(args) and args[i + 1].lower() == 'antigravity':
+            return True
+        if al == '--app_data_dir' and i + 1 < len(args) and args[i + 1].lower() in DEFAULT_ROOT_NAMES:
+            return True
+    return False
+
+
 def list_processes(root):
     if os.environ.get('AIEYES_AGY_IGNORE_PROCESSES') in ('1', 'true') or not is_default_root(root):
         return [], []
@@ -523,7 +630,8 @@ def list_processes(root):
             args = [part.decode('utf-8', 'replace') for part in raw_cmd.rstrip(b'\0').split(b'\0')]
             exe = args[0]
             base = os.path.basename(exe).lower()
-            if base not in ('agy', 'antigravity', 'antigravity-ide'):
+            is_ls = base == 'language_server' and _is_antigravity_ls(exe, args)
+            if base not in ('agy', 'antigravity', 'antigravity-ide', 'agy-desktop-helper', 'agy-desktop-rtc', 'agy-desktop-script') and not is_ls:
                 continue
             raw_env = b''
             with contextlib.suppress(OSError):
@@ -540,7 +648,14 @@ def list_processes(root):
             ppid = int(after[1]) if len(after) > 1 else 0
             starttime = after[19] if len(after) > 19 else ''
             fp = hashlib.sha256(f'{pid}:{starttime}:{exe}'.encode()).hexdigest()
-            kind = 'daemon' if (base == 'agy' and any(a in ('remote-control', 'mic-serve') for a in args[1:])) else ('cli' if base == 'agy' else 'app')
+            if base == 'agy':
+                kind = 'daemon' if any(a in ('remote-control', 'mic-serve') for a in args[1:]) else 'cli'
+            elif is_ls or base.startswith('agy-desktop-') or any(a.startswith('--type=') or a == '--type' for a in args[1:]):
+                kind = 'helper'
+            elif base == 'antigravity-ide':
+                kind = 'ide'
+            else:
+                kind = 'app'
             independent = kind == 'cli' and (
                 env_map.get('AGY_ADC_AUTH', '').lower() in ('1', 'true')
                 or bool(env_map.get('AGY_LLM_GATEWAY_API_KEY'))
@@ -556,9 +671,15 @@ def list_processes(root):
                     break
             if cascade_id:
                 resume_cmd = f"cd {json.dumps(cwd)} && agy --resume {cascade_id}" if cwd else f"agy --resume {cascade_id}"
+            label = ('agy remote-control' if kind == 'daemon'
+                     else 'Antigravity CLI (agy)' if kind == 'cli'
+                     else 'Antigravity Language Server' if is_ls
+                     else 'Antigravity Helper' if kind == 'helper'
+                     else 'Antigravity IDE' if kind == 'ide'
+                     else 'Antigravity')
             item = {
                 'pid': pid, 'fingerprint': fp,
-                'name': 'agy remote-control' if kind == 'daemon' else ('Antigravity CLI (agy)' if kind == 'cli' else 'Antigravity'),
+                'name': label,
                 'canClose': True, 'kind': kind, 'cwd': cwd,
                 'cascadeId': cascade_id, 'resumeCommand': resume_cmd,
             }
@@ -632,14 +753,23 @@ def query_profile_quota(loc, root, profile_id, holds_lock=False):
             raise ValueError('此账户已有查询，等待下次刷新')
         seed_dir = private(query_home / '.gemini' / 'antigravity-cli')
         seed_path = seed_dir / 'antigravity-oauth-token'
-        atomic(seed_path, cred)
         binary = resolve_binary(loc)
         cli_result = None
         refreshed = cred
-        with tempfile.TemporaryDirectory(prefix='aieyes-agy-q-') as workdir:
+        access = temporary_access_token(cred, valid_access_token)
+        try:
+            cli_ready = valid_access_token(cred) == access
+        except ValueError:
+            cli_ready = False
+        if cli_ready:
+            atomic(seed_path, cred)
+        work_context = tempfile.TemporaryDirectory(prefix='aieyes-agy-q-') if cli_ready else contextlib.nullcontext(None)
+        with work_context as workdir:
             env = dict(os.environ, HOME=str(query_home), AGY_CLI_FORCE_FILE_TOKEN_STORAGE='true',
                        AGY_CLI_DISABLE_AUTO_UPDATE='true', AIEYES_INTERNAL='1')
             with contextlib.suppress(FileNotFoundError, OSError):
+                if not cli_ready:
+                    raise FileNotFoundError()
                 r = subprocess.run([binary, '--log-file', os.devnull, 'usage', '--json'],
                                    cwd=workdir, env=env, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20, check=False)
@@ -662,7 +792,7 @@ def query_profile_quota(loc, root, profile_id, holds_lock=False):
                                     cli_result = val2['command']['data']
                         except Exception:
                             pass
-        if seed_path.is_file():
+        if cli_ready and seed_path.is_file():
             with contextlib.suppress(Exception):
                 candidate = decode_blob(seed_path.read_bytes())
                 if same_owner(cred, candidate) and revision(candidate) != revision(cred):
@@ -676,11 +806,22 @@ def query_profile_quota(loc, root, profile_id, holds_lock=False):
         except Exception:
             metadata_error = 'AI Credits 暂不可用；模型组额度仍可查询'
         project = assist.get('cloudaicompanionProject', assist.get('cloudaicompanion_project'))
+        needs_model_quota = cli_result is None
         if cli_result is None:
             body = {'project': project} if isinstance(project, str) and project else {}
-            cli_result = request_json(refreshed, QUOTA_URL, body)
+            try:
+                cli_result = request_json(refreshed, DAILY_QUOTA_URL, body)
+                if not isinstance(cli_result.get('groups'), list) or not cli_result['groups']:
+                    cli_result = agy_without_gemini_groups(request_json(refreshed, QUOTA_URL, body))
+            except ValueError as err:
+                if '登录已失效' in str(err):
+                    raise
+                cli_result = agy_without_gemini_groups(request_json(refreshed, QUOTA_URL, body))
         if not isinstance(cli_result.get('groups'), list):
             raise ValueError('Antigravity 未返回模型组额度')
+        if needs_model_quota:
+            cli_result, metadata_error = agy_supplement_model_quota_or_preserve(
+                cli_result, lambda url, body: request_json(refreshed, url, body), metadata_error)
         groups = []
         for g in cli_result['groups']:
             name = g.get('displayName', g.get('display_name', g.get('name', '')))
@@ -806,6 +947,10 @@ def handle(req):
             return base
         running, preserved = list_processes(root)
         base.update(inspect_cli(loc))
+        desktop_path = detect_desktop_client(root)
+        base['desktopAvailable'] = desktop_path is not None
+        if desktop_path:
+            base['desktopPath'] = desktop_path
         base['processes'] = running
         base['preservedProcesses'] = preserved
         return base
@@ -942,6 +1087,6 @@ def handle(req):
 if __name__ == '__main__':
     try:
         payload = json.loads(sys.argv[1]) if len(sys.argv) > 1 else json.loads(sys.stdin.read())
-        print(json.dumps({'version': VERSION, 'result': handle(payload)}, ensure_ascii=False, separators=(',', ':')))
+        print(json.dumps({'version': VERSION, 'result': handle(payload)}, ensure_ascii=True, separators=(',', ':')))
     except Exception as exc:
-        print(json.dumps({'version': VERSION, 'error': str(exc)}, ensure_ascii=False, separators=(',', ':')))
+        print(json.dumps({'version': VERSION, 'error': str(exc)}, ensure_ascii=True, separators=(',', ':')))

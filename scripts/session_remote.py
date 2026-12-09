@@ -543,7 +543,7 @@ def target(source):
         home=path if path.name=='cli' else path.parent.parent if path.suffix=='.sqlite' and path.parent.name=='db' else path/'cli'
         return home,home/'config.json',True
     if source['provider']=='cursor':return path,path/'hooks.json',True
-    if source['provider'] == 'antigravity' and path.name in ('antigravity-cli', 'antigravity'):
+    if source['provider'] == 'antigravity' and path.name in ('antigravity-cli', 'antigravity', 'antigravity-ide'):
         home = path.parent / 'config'
         return home, home / 'hooks.json', False
     return path, path / 'settings.json', True
@@ -747,7 +747,11 @@ def ancestor(provider):
         helper = any(MARKER in a for a in argv)
         if verdict is None and not helper: verdict = headless_argv(provider, argv)
         if not bind and not helper and cli_args(provider, argv) is not None: return pid, p[2], verdict
-        if bind and ((provider == 'claude' and p[0].startswith('claude')) or (provider == 'antigravity' and p[0] == 'agy')): return pid, p[2], verdict
+        if bind and provider == 'antigravity' and not helper:
+            if p[0] == 'agy': return pid, p[2], verdict
+            if p[0] in ('antigravity', 'antigravity-ide') or (p[0] == 'language_server' and any('antigravity' in a.lower() for a in argv)):
+                return 0, 0, I
+        if bind and (provider == 'claude' and p[0].startswith('claude')): return pid, p[2], verdict
         pid = p[1]
     return 0, 0, verdict
 

@@ -261,20 +261,8 @@ struct Tokens: Codable, Equatable {
 struct Aggregate: Codable, Identifiable, Equatable {
     var key = "", tokens = Tokens(), total: Double = 0, cost: Double = 0, pricedTokens: Double = 0
     var nativeCredits: [String: NativeCreditsTotal]?
-    var displayCredits: Aggregate {
-        var value = self
-        value.nativeCredits = nativeCredits?.filter { !["qoder", "qoder-cn"].contains($0.key) }
-        return value
-    }
     var hasNativeCredits: Bool { nativeCredits?.values.contains { $0.requests > 0 } == true }
-    var hasDisplayCredits: Bool { displayCredits.hasNativeCredits }
     var costAvailable: Bool { pricedTokens > 0 || (total == 0 && !hasNativeCredits) }
-    var nativeCreditText: String {
-        (nativeCredits ?? [:]).keys.sorted().compactMap { provider in
-            guard !["qoder", "qoder-cn"].contains(provider), let row = nativeCredits?[provider], row.requests > 0 else { return nil }
-            return Format.provider(provider) + L(" 原生记录 ") + row.amount(row.credits) + " Credits · " + String(row.requests) + (provider == "codebuddy" ? L(" 条计量") : L(" 次请求"))
-        }.joined(separator: "；")
-    }
     var id: String { key }
 }
 struct NativeCreditsTotal: Codable, Equatable {
@@ -282,15 +270,6 @@ struct NativeCreditsTotal: Codable, Equatable {
     var requests: Int
     var originalCredits: Double?, originalCreditsRequests: Int?
     var billableRequests: Int?, nonBillableRequests: Int?, unknownBillabilityRequests: Int?
-    func amount(_ value: Double) -> String { value.formatted(.number.precision(.fractionLength(0...6))) }
-    var detail: String {
-        var parts: [String] = []
-        if (billableRequests ?? 0) > 0 { parts.append(L("标记可计费 ") + amount(billable) + L("（{0} 次）" , billableRequests!)) }
-        if (nonBillableRequests ?? 0) > 0 { parts.append(L("标记不计费 ") + amount(nonBillable) + L("（{0} 次）" , nonBillableRequests!)) }
-        if (unknownBillabilityRequests ?? 0) > 0 { parts.append(L("计费状态未提供 ") + amount(unknownBillability) + L("（{0} 次）" , unknownBillabilityRequests!)) }
-        if let originalCredits, let count = originalCreditsRequests, count > 0 { parts.append(L("折扣前已记录 ") + amount(originalCredits) + L("（{0}/{1} 次请求）" , count, requests)) }
-        return parts.joined(separator: " · ")
-    }
 }
 struct QuotaWindow: Codable, Equatable, Identifiable {
     var name: String, usedPercent: Double, windowMinutes: Int?, resetsAt: Double?

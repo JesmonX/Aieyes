@@ -20,14 +20,15 @@ function bridge(){window.setInterval=()=>0;window.__TAURI__={event:{async listen
   let browser,server;
   try {
     // Per provider: imported events, today's Credits and requests, overview text, and a model filter.
-    const expected={qoder:{events:3,credits:.4375,requests:3,other:'qfmodel-other',otherCredits:.0625},codebuddy:{events:4,credits:.4375,requests:3,text:/0.4375 Credits · 3 条计量/,other:'qfmodel-other',otherCredits:.0625},workbuddy:{events:6,credits:4.375,requests:5,text:/4.375 Credits · 5 次请求/,other:'unknown',otherCredits:4.375}}[isQoder?'qoder':provider];
+    const expected={qoder:{events:3,credits:.4375,requests:3,other:'qfmodel-other',otherCredits:.0625},codebuddy:{events:4,credits:.4375,requests:3,text:/0.4375 Credits · 3 条计量/,other:'qfmodel-other',otherCredits:.0625},workbuddy:{events:8,total:1690,credits:4.375,requests:5,text:/4.375 Credits · 5 次请求/,other:'unknown',otherCredits:4.375}}[isQoder?'qoder':provider];
     let sourcePath=path.join(root,provider);
     if(provider==='workbuddy'){
       // WP10: WorkBuddy keeps each request's Credits in workbuddy.db session_usage
-      // ({requestId: credits}); its transcripts carry no usage. Shared synthetic fixture:
+      // ({requestId: credits}); request Tokens live in separate project transcripts.
       // five requests today (one by an earlier login) and one last month.
       const {DatabaseSync}=require('node:sqlite');sourcePath=path.join(root,'.workbuddy');fs.mkdirSync(sourcePath,{recursive:true});
       const db=new DatabaseSync(path.join(sourcePath,'workbuddy.db'));db.exec(fs.readFileSync(path.join(project,'crates/core/tests/fixtures/workbuddy/workbuddy.sql'),'utf8'));db.close();
+      const transcripts=path.join(sourcePath,'projects/example');fs.mkdirSync(transcripts,{recursive:true});fs.writeFileSync(path.join(transcripts,'user-chat.jsonl'),fs.readFileSync(path.join(project,'crates/core/tests/fixtures/workbuddy/request-usage.jsonl'),'utf8').replaceAll('170000000',String(Math.floor(Date.now()/10000)-1)));
     }
     const folder=path.join(root,provider,'projects/project');if(provider!=='workbuddy')fs.mkdirSync(folder,{recursive:true});
     const template=JSON.parse(fs.readFileSync(path.join(project,'crates/core/tests/fixtures/native-agents/qoder.jsonl'),'utf8').trim().split('\n').at(-1));
@@ -50,38 +51,37 @@ function bridge(){window.setInterval=()=>0;window.__TAURI__={event:{async listen
       const quotas=await rpc('quotas.refresh',{accountKey:provider+':fixture'});const card=(Array.isArray(quotas)?quotas:quotas.quotas||[]).find(q=>q.provider===provider);
       assert(card,JSON.stringify(quotas).slice(0,400));const meter=card.meters.find(m=>m.id==='month-credits');assert.equal(meter.label,'本月已用');assert.equal(meter.unit,'credits');assert.equal(meter.estimated,true);assert(Math.abs(meter.used-expected.credits)<1e-9,String(meter.used));assert(!/fixture-user|PRIVATE/.test(JSON.stringify(quotas)));
     }
-    const d=await rpc('dashboard');assert.equal(d.summary.total,0);assert(Math.abs(d.summary.nativeCredits[provider].credits-expected.credits)<1e-9);assert.equal(d.summary.nativeCredits[provider].requests,expected.requests);assert(!/fixture-user|PRIVATE/.test(JSON.stringify(d)));
+    const d=await rpc('dashboard');assert.equal(d.summary.total,expected.total??0);assert(Math.abs(d.summary.nativeCredits[provider].credits-expected.credits)<1e-9);assert.equal(d.summary.nativeCredits[provider].requests,expected.requests);assert(!/fixture-user|PRIVATE/.test(JSON.stringify(d)));
     if(provider==='workbuddy'){
       // session_usage has no per-request model; sessions.model is only the current selection.
-      assert.deepEqual(d.modelOptions,['unknown']);assert.deepEqual(d.models.map(row=>row.key),['unknown']);
+      assert.deepEqual(d.modelOptions,['fixture-model','unknown']);assert.equal(d.models.find(row=>row.key==='fixture-model').total,1690);
     }
     const web=path.join(project,'apps/desktop/web'),out=path.join(project,'.local/native-credits',provider);fs.mkdirSync(out,{recursive:true});
     server=http.createServer(require('./ui-test-helpers.cjs').serveWebRoot(web,'index.html','application/octet-stream'));await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
     browser=await chromium.launch({headless:true});const page=await browser.newPage({viewport:{width:1180,height:900}}),errors=[];page.on('pageerror',e=>errors.push(String(e)));await page.exposeFunction('testRPC',invoke);await page.addInitScript(bridge);await page.goto(`http://127.0.0.1:${server.address().port}/`);await page.waitForFunction(()=>typeof state!=='undefined'&&state.dashboard&&!state.busy);
-    if(isQoder)assert.equal(await page.locator('[data-native-credits]').count(),0);
-    else await page.locator('[data-native-credits]').getByText(expected.text).waitFor();
+    assert.equal(await page.locator('[data-native-credits]').count(),0);
     assert.match(await page.locator('.usage-inline').textContent(),/API 等价成本\s*—/);
     await page.screenshot({path:path.join(out,'overview.png')});
     await page.setViewportSize({width:450,height:900});
-    if(isQoder)assert.equal(await page.locator('[data-native-credits]').count(),0);
-    else assert(await page.locator('[data-native-credits]').isVisible());
+    assert.equal(await page.locator('[data-native-credits]').count(),0);
     await page.screenshot({path:path.join(out,'overview-narrow.png')});
     await page.setViewportSize({width:1180,height:900});
     await page.locator('#open-detail').click();await page.waitForFunction(()=>state.page==='analysis'&&!state.dashboardPending);
-    const credits=page.locator('[data-native-credits]');if(isQoder){assert.equal(await credits.count(),0);assert(!/Qoder 原生记录/.test(await page.locator('#content').innerText()));}
-    if(!isQoder){await credits.getByText(`计费状态未提供 ${expected.credits}（${expected.requests} 次）`).waitFor();assert(!/标记可计费|标记不计费|折扣前已记录/.test(await credits.textContent()));}
+    assert.equal(await page.locator('[data-native-credits]').count(),0);
+    assert.doesNotMatch(await page.locator('#content').innerText(),/原生记录|原生 Credits|按模型查看 Credits/);
     assert.equal(await page.locator('.empty-usage').count(),0);
-    if(!isQoder){await credits.locator('summary').click();assert(String(await credits.textContent()).includes(expected.other));}
     if(provider==='workbuddy'){
-      assert.deepEqual(await page.locator('#model option').evaluateAll(options=>options.map(option=>option.value)),['','unknown']);
-      assert.doesNotMatch(await credits.textContent(),/fixture-model|other-model/);
+      assert.deepEqual(await page.locator('#model option').evaluateAll(options=>options.map(option=>option.value)),['','fixture-model','unknown']);
+      assert.equal(await page.evaluate(()=>state.dashboard.summary.total),1690);
+      assert.doesNotMatch(await page.locator('.chart-row').innerText(),/unknown/);
     }
     if(isQoder){assert.match(await page.locator('#content').innerText(),/Qwen3.8-Flash/);assert.equal(await page.locator('#model option[value="qfmodel"]').textContent(),'Qwen3.8-Flash');assert(!/qfmodel(?!-other)/.test(await page.locator('#content').innerText()));}
-    await page.locator('details.daily > summary').click();await page.locator('[data-day-toggle]').first().click();if(!isQoder)assert.match(await page.locator('.daily-table').textContent(),/原生记录/);else assert(!/原生记录/.test(await page.locator('.daily-table').textContent()));
+    await page.locator('details.daily > summary').click();await page.locator('[data-day-toggle]').first().click();assert.doesNotMatch(await page.locator('.daily-table').textContent(),/原生记录|Credits/);
+    if(provider==='workbuddy') assert.doesNotMatch(await page.locator('.daily-table').textContent(),/unknown/);
     await page.evaluate(()=>(window.pageScroller?.()??document.scrollingElement).scrollTo(0,0));await page.screenshot({path:path.join(out,'analysis.png'),fullPage:true});
     await page.locator('#model').selectOption(expected.other);await page.waitForFunction(model=>state.appliedFilters.model===model&&!state.dashboardPending,expected.other);assert.equal(await page.evaluate(provider=>state.dashboard.summary.nativeCredits[provider].credits,provider),expected.otherCredits);
     await page.locator('#provider').selectOption('claude');await page.waitForFunction(()=>state.appliedFilters.provider==='claude'&&!state.dashboardPending);assert.equal(await page.locator('[data-native-credits]').count(),0);
-    assert.deepEqual(errors,[]);console.log(provider+' native Credits: deduplication, cumulative-result exclusion, zero Token display, daily/model details and filters passed');
+    assert.deepEqual(errors,[]);console.log(provider+' native usage: Token/credit separation, deduplication, hidden credit rows and daily/model filters passed');
   } finally {
     if(browser)await browser.close();if(server)await new Promise(resolve=>server.close(resolve));core.kill();await new Promise(resolve=>core.exitCode!==null?resolve():core.once('exit',resolve));fs.rmSync(root,{recursive:true,force:true});
   }

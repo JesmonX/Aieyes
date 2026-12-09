@@ -94,6 +94,9 @@ pub(super) fn exact_session(snapshot: &Snapshot, provider: &str, id: &str) -> Op
         }
     }
     target.phase = state.phase;
+    target.turn_id.clone_from(&state.turn_id);
+    target.event_at = state.event_at;
+    target.turn_started_at = state.turn_started_at;
     target.input_kind.clone_from(&state.input_kind);
     target.background = if provider == "antigravity"
         && state.evidence == "database"
@@ -314,6 +317,30 @@ enum Mode {
     Failure,
 }
 
+pub(super) fn codex_terminal_available(
+    settings: &Settings,
+    source: &Source,
+    session: &LiveSession,
+) -> bool {
+    if source.provider != "codex" {
+        return true;
+    }
+    let Some(root) = super::source_root(settings, source) else {
+        return false;
+    };
+    if !root
+        .join("app-server-control/app-server-control.sock")
+        .exists()
+    {
+        return true;
+    }
+    // A loaded thread belongs to the socket adapter, including its queued input
+    // and approval checks. An unavailable socket is not evidence that it is idle.
+    super::Client::open(&root)
+        .and_then(|mut client| super::loaded(&mut client))
+        .is_ok_and(|threads| !threads.contains(&session.native_session))
+}
+
 fn check_target(
     store: &Store,
     target: &Session,
@@ -330,7 +357,10 @@ fn check_target(
     session.log_paths.clone_from(&target.log_paths);
     match mode {
         Mode::Failure => Ok(failure_enabled(&settings)
-            && source.provider == "antigravity"
+            && matches!(source.provider.as_str(), "codex" | "antigravity")
+            && (source.provider != "codex"
+                || !super::attempted(store, &session.native_session, &failure.id)?)
+            && codex_terminal_available(&settings, source, &session)
             && is_foreground(&session)
             && native::dev_failure(source, &session).as_ref() == Some(failure)
             && is_foreground(&session)),
@@ -370,6 +400,9 @@ fn valid_session_failure(source: &Source, session: &LiveSession, failure: &Failu
 }
 
 fn job_key(source: &Source, session: &LiveSession, failure: &Failure) -> String {
+    if source.provider == "codex" {
+        return super::failure_job_id(&session.native_session, &failure.id);
+    }
     format!(
         "quota-{}",
         hash(
@@ -411,7 +444,7 @@ fn dispatch(
     let mut claim = || {
         // Revalidate the current turn and login/settings after preparing the buffer.
         check_target(store, &target, &failure, mode, is_foreground).unwrap_or(false)
-            && claim_tmux(store, key).unwrap_or(false)
+            && claim_tmux(store, key, &target, &failure.id).unwrap_or(false)
     };
     let outcome = deliver_tmux(&target, MESSAGE, &mut claim);
     if cfg!(target_os = "macos") && outcome.is_none() {
@@ -469,20 +502,24 @@ fn reconcile_with(
     // At most one pass over each session regardless of duplicate observer rows.
     let mut seen = std::collections::HashSet::new();
     for row in &snapshot.sessions {
-        let eligible = if quota_on {
-            matches!(
+        let eligible = (quota_on
+            && matches!(
                 row.provider.as_str(),
                 "claude" | "antigravity" | "kimi" | "zcode"
-            )
-        } else {
-            row.provider == "antigravity"
-        };
+            ))
+            || (failure_on && matches!(row.provider.as_str(), "codex" | "antigravity"));
         if !eligible
             || !seen.insert((&row.provider, &row.native_session))
             || !snapshot
                 .sources
                 .iter()
-                .any(|s| s.source_id == row.source_id && s.state == "healthy")
+                // A bounded listing (e.g. AGY's 256-session cap) degrades the
+                // source, not every observed session. Each target is re-read
+                // and its exact live foreground process revalidated below.
+                .any(|s| {
+                    s.source_id == row.source_id
+                        && matches!(s.state.as_str(), "healthy" | "degraded")
+                })
         {
             continue;
         }
@@ -493,7 +530,7 @@ fn reconcile_with(
             continue;
         };
         if failure_on
-            && source.provider == "antigravity"
+            && matches!(source.provider.as_str(), "codex" | "antigravity")
             && let Some(failure) = native::dev_failure(source, &session)
             && valid_session_failure(source, &session, &failure)
         {
@@ -545,12 +582,23 @@ fn reconcile_with(
     Ok(())
 }
 
-fn claim_tmux(store: &Store, id: &str) -> Result<bool> {
-    Ok(store.db.execute(
+fn unclaimed(store: &Store, target: &Session, turn: &str) -> Result<bool> {
+    Ok(target.session.provider != "codex"
+        || !super::attempted(store, &target.session.native_session, turn)?)
+}
+
+fn claim_tmux(store: &Store, id: &str, target: &Session, turn: &str) -> Result<bool> {
+    let tx = store.write_transaction()?;
+    if !unclaimed(store, target, turn)? {
+        return Ok(false);
+    }
+    let claimed = store.db.execute(
         "INSERT INTO quota_resume_jobs(id,attempted) VALUES(?1,1)
          ON CONFLICT(id) DO UPDATE SET attempted=1,ready_at=0,payload='' WHERE quota_resume_jobs.attempted=0",
         [id],
-    )? == 1)
+    )? == 1;
+    tx.commit()?;
+    Ok(claimed)
 }
 
 pub(crate) fn take_automation(store: &Store) -> Result<Option<Value>> {
@@ -626,10 +674,15 @@ fn take_automation_with(
         Mode::Quota => "quota auto resume",
         Mode::Failure => "session auto resume",
     })?;
+    let tx = store.write_transaction()?;
+    if !unclaimed(store, &ready.target, &ready.turn)? {
+        return Ok(None);
+    }
     let count = store.db.execute(
         "UPDATE quota_resume_jobs SET attempted=1,lease=?1 WHERE id=?2 AND attempted=0 AND payload=?3",
         params![lease, id, payload],
     )?;
+    tx.commit()?;
     Ok((count == 1)
         .then(|| json!({"id":id,"lease":lease,"text":MESSAGE,"session":ready.target.session})))
 }
@@ -760,8 +813,17 @@ mod tests {
     fn automatic_terminal_claim_survives_restart_and_never_releases_uncertain_delivery() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        assert!(claim_tmux(&store, "quota-test").unwrap());
-        assert!(!claim_tmux(&Store::open(dir.path()).unwrap(), "quota-test").unwrap());
+        let target = message_target(LiveSession::default());
+        assert!(claim_tmux(&store, "quota-test", &target, "turn").unwrap());
+        assert!(
+            !claim_tmux(
+                &Store::open(dir.path()).unwrap(),
+                "quota-test",
+                &target,
+                "turn"
+            )
+            .unwrap()
+        );
         assert_eq!(
             finish_automation(
                 &store,
@@ -770,7 +832,7 @@ mod tests {
             .unwrap()["saved"],
             false
         );
-        assert!(!claim_tmux(&store, "quota-test").unwrap());
+        assert!(!claim_tmux(&store, "quota-test", &target, "turn").unwrap());
     }
 
     #[test]
@@ -796,6 +858,44 @@ mod tests {
         session.exact_process = false;
         snapshot.sessions.push(session);
         assert!(exact_session(&snapshot, "codex", "original").is_none());
+    }
+
+    #[test]
+    fn codex_terminal_target_uses_the_newest_observed_turn() {
+        let hook = LiveSession {
+            native_session: "session".into(),
+            provider: "codex".into(),
+            machine_id: "local".into(),
+            evidence: "hook".into(),
+            phase: Phase::Complete,
+            turn_id: "previous".into(),
+            event_at: 1000,
+            exact_process: true,
+            control_process: Some(crate::sessions::ControlProcess { pid: 7, start: 1 }),
+            ..Default::default()
+        };
+        let log = LiveSession {
+            evidence: "log".into(),
+            phase: Phase::Failed,
+            turn_id: "latest".into(),
+            event_at: 2000,
+            turn_started_at: 1500,
+            ..hook.clone()
+        };
+        for sessions in [vec![hook.clone(), log.clone()], vec![log, hook]] {
+            let target = exact_session(
+                &Snapshot {
+                    sessions,
+                    ..Default::default()
+                },
+                "codex",
+                "session",
+            )
+            .unwrap();
+            assert_eq!(target.turn_id, "latest");
+            assert_eq!(target.event_at, 2000);
+            assert_eq!(target.turn_started_at, 1500);
+        }
     }
 
     #[test]
@@ -969,6 +1069,121 @@ mod tests {
 
     #[cfg(all(target_os = "macos", debug_assertions))]
     #[test]
+    fn dev_codex_without_an_app_server_uses_the_terminal_and_shares_turn_claims() {
+        use std::cell::Cell;
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("codex");
+        std::fs::create_dir_all(&home).unwrap();
+        let path = home.join("rollout.jsonl");
+        let id = "00000000-0000-7000-8000-000000000021";
+        let turn = "00000000-0000-7000-8000-000000000022";
+        let at = now() - 10;
+        let write = |turn: &str| {
+            std::fs::write(&path, format!("{}\n{}\n",
+            json!({"type":"session_meta","payload":{"id":id,"source":"cli","originator":"codex_cli_rs"}}),
+            json!({"type":"event_msg","timestamp":at,"payload":{"type":"task_complete","turn_id":turn,
+                "error":{"message":"exceeded retry limit, last status: 429 Too Many Requests",
+                    "codex_error_info":{"response_too_many_failed_attempts":{"http_status_code":429}}}}})
+        )).unwrap()
+        };
+        write(turn);
+        let settings = Settings {
+            codex_failure_auto_resume: true,
+            sources: vec![Source {
+                id: "codex-local".into(),
+                provider: "codex".into(),
+                path: home.to_string_lossy().into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let data = temp.path().join("data");
+        let store = Store::open(&data).unwrap();
+        store.save_settings(&settings).unwrap();
+        let process = crate::sessions::ControlProcess {
+            pid: 42,
+            start: (at - 30) as u64,
+        };
+        let mut snapshot = Snapshot {
+            sources: vec![crate::sessions::SourceHealth {
+                source_id: "codex-local".into(),
+                state: "healthy".into(),
+                ..Default::default()
+            }],
+            sessions: vec![LiveSession {
+                provider: "codex".into(),
+                source_id: "codex-local".into(),
+                native_session: id.into(),
+                turn_id: turn.into(),
+                path: path.to_string_lossy().into(),
+                machine_id: "local".into(),
+                phase: Phase::Failed,
+                evidence: "log".into(),
+                pid: Some(process.pid),
+                process_start: Some(process.start),
+                control_process: Some(process),
+                exact_process: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let sent = Cell::new(0);
+        let foreground = |_: &LiveSession| true;
+        let tmux = |_: &Session, _: &str, claim: &mut dyn FnMut() -> bool| {
+            if claim() {
+                sent.set(sent.get() + 1);
+            }
+            Some(control::Outcome::submitted("ok", json!({})))
+        };
+        reconcile_with(&store, &settings, &snapshot, &foreground, &tmux).unwrap();
+        assert_eq!(sent.get(), 1);
+        assert!(
+            super::super::attempted(&store, id, turn).unwrap(),
+            "socket adapter must see the terminal claim"
+        );
+        drop(store);
+        let store = Store::open(&data).unwrap();
+        reconcile_with(&store, &settings, &snapshot, &foreground, &tmux).unwrap();
+        assert_eq!(sent.get(), 1);
+
+        let next = "00000000-0000-7000-8000-000000000023";
+        write(next);
+        snapshot.sessions[0].turn_id = next.into();
+        let no_tmux = |_: &Session, _: &str, _: &mut dyn FnMut() -> bool| None;
+        reconcile_with(&store, &settings, &snapshot, &foreground, &no_tmux).unwrap();
+        let job = take_automation_with(&store, &foreground).unwrap().unwrap();
+        assert_eq!(job["text"], "继续");
+        assert!(super::super::attempted(&store, id, next).unwrap());
+        finish_automation(
+            &store,
+            &json!({"id":job["id"],"lease":job["lease"],"status":"blocked"}),
+        )
+        .unwrap();
+        assert!(!super::super::attempted(&store, id, next).unwrap());
+        assert!(take_automation_with(&store, &foreground).unwrap().is_none());
+        store
+            .db
+            .execute(
+                "UPDATE quota_resume_jobs SET retry_at=0 WHERE id=?1",
+                [job["id"].as_str().unwrap()],
+            )
+            .unwrap();
+        reconcile_with(&store, &settings, &snapshot, &foreground, &no_tmux).unwrap();
+        // A socket submission while the automation job waits wins the same turn.
+        store
+            .db
+            .execute(
+                "INSERT INTO quota_resume_turns VALUES(?1,?2,'socket','',1)",
+                params![id, next],
+            )
+            .unwrap();
+        assert!(take_automation_with(&store, &foreground).unwrap().is_none());
+        reconcile_with(&store, &settings, &snapshot, &foreground, &tmux).unwrap();
+        assert_eq!(sent.get(), 1);
+    }
+
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    #[test]
     fn dev_antigravity_failure_and_cancel_auto_resume_tmux_and_automation() {
         use std::cell::RefCell;
 
@@ -1003,7 +1218,7 @@ mod tests {
         let fatal_payload = bytes_field(
             24,
             &[
-                bytes_field(3, &bytes_field(1, b"Error 524")),
+                bytes_field(3, &bytes_field(1, br#"agent executor error: generating and executing: Error 429, Message: {"error":{"message":"Too many concurrent sessions, please retry later","type":"new_api_error","code":"user_session_limit"}}, Status: 429 Too Many Requests"#)),
                 num_field(5, 1),
             ]
             .concat(),
@@ -1107,7 +1322,9 @@ mod tests {
         let always_fg = |_: &LiveSession| true;
 
         // Disabled by default.
-        let snap = make_snapshot(Phase::Failed, Phase::Failed, base_ts + 2, process.start);
+        let mut snap = make_snapshot(Phase::Failed, Phase::Failed, base_ts + 2, process.start);
+        snap.sources[0].state = "degraded".into();
+        snap.sources[0].error = Some("近期会话过多，显示最近 256 个".into());
         reconcile_with(&store, &settings, &snap, &always_fg, &tmux_send).unwrap();
         assert_eq!(sent.borrow().len(), 0);
 

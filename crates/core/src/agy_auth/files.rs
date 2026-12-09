@@ -74,9 +74,26 @@ pub fn home_path(path: &str) -> String {
 
 pub fn decode_keyring_blob(raw: &[u8]) -> Result<Value> {
     ensure!(raw.len() <= LIMIT, "凭据格式无法识别");
-    let text = std::str::from_utf8(raw)
-        .map_err(|_| anyhow::anyhow!("凭据格式无法识别"))?
-        .trim();
+    let utf16_owned;
+    let text = if raw.len() >= 2
+        && raw.len().is_multiple_of(2)
+        && raw[1] == 0
+        && matches!(raw[0], b'{' | b'g' | b' ' | b'\t' | b'\r' | b'\n')
+    {
+        let units: Vec<u16> = raw
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
+            .collect();
+        utf16_owned =
+            String::from_utf16(&units).map_err(|_| anyhow::anyhow!("凭据格式无法识别"))?;
+        utf16_owned.trim_matches(|c: char| c.is_whitespace() || c == '\0')
+    } else {
+        std::str::from_utf8(raw)
+            .map_err(|_| anyhow::anyhow!("凭据格式无法识别"))?
+            .trim_matches(|c: char| c.is_whitespace() || c == '\0')
+    };
     ensure!(!text.is_empty(), "凭据为空");
     let decoded = if let Some(b64) = text.strip_prefix(GO_KEYRING_B64_PREFIX) {
         STANDARD
@@ -353,6 +370,17 @@ mod tests {
         assert!(!encoded.contains('\n') && !encoded.contains(' '));
         let decoded = decode_keyring_blob(encoded.as_bytes()).unwrap();
         assert_eq!(decoded, original);
+
+        // Windows Credential Manager raw UTF-8 JSON (with optional trailing NUL) and UTF-16LE.
+        let mut raw_nul = serde_json::to_vec(&original).unwrap();
+        raw_nul.push(0);
+        assert_eq!(decode_keyring_blob(&raw_nul).unwrap(), original);
+        let utf16: Vec<u8> = serde_json::to_string(&original)
+            .unwrap()
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert_eq!(decode_keyring_blob(&utf16).unwrap(), original);
     }
 
     #[test]

@@ -94,8 +94,6 @@ canvas { display:block; width:100%; height:var(--chart-height); }
 /* --- Disclosure lists ---------------------------------------------------- */
 .daily > summary { display: flex; align-items: center; gap: 10px; }
 .daily h2 { margin: 0; }
-.native-credits { margin-top:10px; overflow-wrap:anywhere; }
-.native-credits p { margin:6px 0; }
 /* --- Rows ---------------------------------------------------------------- */
 /* Separators are inset so they stay straight beside the rounded hover background, and the last row of
    a list has none, so it never doubles the card's own border. */

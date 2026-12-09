@@ -36,7 +36,7 @@ pub(crate) fn file_identity(file: &std::fs::File) -> std::io::Result<String> {
 /// Distinguish a present but invalid measurement from a record which has not
 /// settled yet. Zero counters are valid; they are not an unreadable request.
 pub(crate) fn invalid_usage(provider: &str, row: &Value) -> bool {
-    if provider == "codebuddy" {
+    if matches!(provider, "codebuddy" | "workbuddy") {
         let p = &row["providerData"];
         let settled = row["status"].as_str().is_none_or(|s| s == "completed");
         return settled
@@ -643,7 +643,7 @@ pub fn parse(source: &Source, state: &mut ParseState, row: &Value) -> Option<Usa
     if source.provider == "copilot" {
         return copilot(source, state, row);
     }
-    if source.provider == "codebuddy" {
+    if matches!(source.provider.as_str(), "codebuddy" | "workbuddy") {
         return codebuddy(source, state, row);
     }
     // Kimi 2.x: each durable usage.record is one request delta, not a total.
@@ -817,7 +817,7 @@ fn grok_tokens(u: &Value) -> Option<Tokens> {
     Some(tokens)
 }
 
-/// Native CodeBuddy emits OpenAI, Anthropic and normalized SDK usage. Their
+/// Native CodeBuddy and WorkBuddy emit OpenAI, Anthropic and normalized SDK usage. Their
 /// input fields have different cache semantics; never infer one from another.
 pub(crate) fn codebuddy_tokens(raw: &Value) -> Option<Tokens> {
     let count = |key: &str| optional_counter(raw, key);
@@ -906,7 +906,7 @@ fn codebuddy(source: &Source, state: &mut ParseState, row: &Value) -> Option<Usa
     if state.session_id.is_empty() {
         return None;
     }
-    if kind == "credit-usage" {
+    if kind == "credit-usage" && source.provider == "codebuddy" {
         let amount = p["credit"].as_f64().filter(|n| n.is_finite() && *n > 0.0)?;
         let stage = p["stageId"].as_str().filter(|id| !id.is_empty())?;
         let mirror = match p["source"].as_str()? {
@@ -938,7 +938,11 @@ fn codebuddy(source: &Source, state: &mut ParseState, row: &Value) -> Option<Usa
         return None;
     }
     let raw = &p["rawUsage"];
-    let credits = raw["credit"].as_f64().filter(|n| n.is_finite() && *n > 0.0);
+    // WorkBuddy persists turn-level Credits separately in session_usage. Its
+    // stage counters supply Tokens only, otherwise Credits would be doubled.
+    let credits = (source.provider == "codebuddy")
+        .then(|| raw["credit"].as_f64().filter(|n| n.is_finite() && *n > 0.0))
+        .flatten();
     let tokens = codebuddy_tokens(raw)
         .or_else(|| codebuddy_tokens(&p["usage"]))
         .or_else(|| credits.map(|_| Tokens::default()))?;
@@ -956,7 +960,7 @@ fn codebuddy(source: &Source, state: &mut ParseState, row: &Value) -> Option<Usa
         event.usage_version = usage::parser_version(&source.provider);
     }
     event.turn_id = state.turn_id.clone();
-    event.attribution = "codebuddy-local".into();
+    event.attribution = format!("{}-local", source.provider);
     if p["messageId"].as_str().is_some_and(|id| !id.is_empty()) {
         event.inheritance = Some(UsageInheritance {
             origin: format!("response:{id}:{}", row["timestamp"]),

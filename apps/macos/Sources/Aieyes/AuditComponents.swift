@@ -1,34 +1,5 @@
 import SwiftUI
 
-struct NativeCreditsView: View {
-    let usage: Aggregate
-    var models: [Aggregate] = []
-    var compact = false
-    var modelNames: [String: String] = [:]
-    private var displayed: Aggregate { usage.displayCredits }
-    @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
-    var body: some View {
-        let _ = interfaceLanguage;
-        if displayed.hasNativeCredits { content }
-    }
-    private var content: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(displayed.nativeCreditText).font(AppFont.secondary).fontWeight(.medium).textSelection(.enabled)
-            if !compact {
-                ForEach((displayed.nativeCredits ?? [:]).keys.sorted(), id: \.self) { provider in
-                    if let row = displayed.nativeCredits?[provider] { Text(Format.provider(provider) + "：" + row.detail).font(AppFont.caption).foregroundStyle(.secondary).textSelection(.enabled) }
-                }
-            }
-            HelpNote(title: L("原生 Credits"), text: L("来自原生计量记录。"))
-            if !compact && models.contains(where: \.hasDisplayCredits) {
-                DisclosureGroup(L("按模型查看 Credits")) {
-                    ForEach(models.map(\.displayCredits).filter(\.hasNativeCredits)) { row in Text((modelNames[row.key] ?? row.key) + " · " + row.nativeCreditText).font(AppFont.secondary).textSelection(.enabled) }
-                }.font(AppFont.secondary)
-            }
-        }
-    }
-}
-
 struct PricingWarning: View {
     var action: () -> Void
     @FocusState private var focused: Bool

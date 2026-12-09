@@ -18,6 +18,7 @@ struct AgyInspection: Decodable {
     var profiles: [AgyProfile], processes: [AgyProcess], preservedProcesses: [AgyProcess]?
     var version: String?, storageMode: String, currentIdentity: String?, activeError: String?
     var cliAvailable: Bool?, resolvedBinary: String?, cliError: String?, cliErrorCode: String?
+    var desktopAvailable: Bool?, desktopPath: String?
     var storageLabel: String {
         switch storageMode {
         case "keychain": L("系统钥匙串")
@@ -82,7 +83,11 @@ struct AntigravityAccountsView: View {
     private var flowBusy: Bool { busy || operation != nil }
     private var trimmedLoginCode: String { loginCode.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    private var sources: [AgentSource] { model.settings.sources.filter { $0.provider == "antigravity" && model.settings.sourceEnabled($0) } }
+    private var sources: [AgentSource] {
+        model.settings.sources
+            .filter { $0.provider == "antigravity" && model.settings.sourceEnabled($0) }
+            .sorted { ($0.agyHomeId != nil) && ($1.agyHomeId == nil) }
+    }
     private var source: AgentSource? { sources.first { $0.id == sourceID } }
     private var accountID: String { targetAccountID ?? "" }
     private var account: AgentAccount? { model.settings.accounts.first { $0.id == accountID && $0.provider == "antigravity" } }
@@ -199,17 +204,22 @@ struct AntigravityAccountsView: View {
                     }.disabled(busy || source == nil || operation != nil)
                     Text(source?.hostId != nil
                          ? L("SSH 远端机器需先通过「远端浏览器授权」登录，完成后点击「读取当前登录账户」加入切换列表。")
-                         : L("「读取当前登录账户」会导入本机当前已登录的 agy 账号；「登录新账户」在独立环境授权新账号，不会覆盖当前账号。"))
+                         : L("「读取当前登录账户」会导入本机当前已登录的 Antigravity 账号（支持桌面客户端与 CLI）；「登录新账户」在独立环境授权新账号，不会覆盖当前账号。"))
                         .font(AppFont.secondary).foregroundStyle(.secondary)
                 }
                 if let info {
-                    Text(L("{0} · 认证存储 {1} · {2} 个相关进程", info.version ?? L("CLI 版本未知"), info.storageLabel, info.processes.count))
+                    Text(L("{0} · 认证存储 {1} · {2} 个相关进程", info.version ?? (info.desktopAvailable == true ? L("桌面客户端") : L("CLI 版本未知")), info.storageLabel, info.processes.count))
                         .font(AppFont.secondary).foregroundStyle(.secondary)
                 }
                 if let info, info.cliAvailable == false {
-                    Text(L(info.cliError ?? "agy CLI 暂不可用")).foregroundStyle(Palette.warn).textSelection(.enabled)
-                    if let binary = info.resolvedBinary { Text(L("检查的程序：") + binary).font(AppFont.secondary).textSelection(.enabled) }
-                    Button(L("机器与 CLI 设置")) { model.openSettings(.init(provider: "antigravity", section: "machines")) }
+                    if info.desktopAvailable == true {
+                        Text(L("已检测到 Antigravity 桌面客户端。可直接读取当前登录账户、查询额度并切换已保存账户；如需独立授权新账户，可安装 agy CLI，或在桌面客户端切换登录后点击「读取当前登录账户」。"))
+                            .font(AppFont.secondary).foregroundStyle(.secondary)
+                    } else {
+                        Text(L(info.cliError ?? "agy CLI 暂不可用")).foregroundStyle(Palette.warn).textSelection(.enabled)
+                        if let binary = info.resolvedBinary { Text(L("检查的程序：") + binary).font(AppFont.secondary).textSelection(.enabled) }
+                        Button(L("机器与 CLI 设置")) { model.openSettings(.init(provider: "antigravity", section: "machines")) }
+                    }
                 }
             }
             if !resumeSessions.isEmpty {

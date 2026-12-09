@@ -189,7 +189,6 @@ body:not(:has(#panel)) .quota-group[data-single-account=true] > .quotas { grid-t
 .overview-usage .usage-heading:has(> .usage-actions:not(:empty)) .analysis-link { margin-right:28px; }
 .overview-usage .usage-heading > span:last-child { grid-column:3; grid-row:1; justify-self:end; }
 .overview-usage .usage-heading > span:last-child:empty { display:none; }
-.overview-usage > .native-credits { grid-column:1 / -1; }
 .usage-inline { grid-column:2; grid-row:1; display:flex; align-items:center; flex-wrap:wrap; gap:8px 24px; font-size:var(--font-secondary); font-variant-numeric:tabular-nums; }
 .usage-inline strong { display:inline-block; margin-left:6px; font-size:var(--font-number); line-height:max(var(--line-number),1.2em); font-weight:var(--weight-strong); color:var(--ink); }
 @container (max-width:720px) {

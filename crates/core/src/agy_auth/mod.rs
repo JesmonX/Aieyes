@@ -2,6 +2,8 @@
 //! and seamless account switching. Credentials always stay on their owning machine.
 pub mod files;
 pub mod local;
+mod model_quota;
+pub(crate) mod oauth;
 pub(crate) mod processes;
 pub(crate) mod remote;
 pub mod store;
@@ -452,12 +454,7 @@ fn command(
             ),
         )?
     } else {
-        let installed = app_store::home().join(".local/bin/agy");
-        let path = if binary == "agy" && installed.is_file() {
-            installed
-        } else {
-            app_store::expand(binary)
-        };
+        let path = local::resolve_binary(binary);
         let pre = crate::accounts::pre_command(
             settings,
             settings
@@ -467,7 +464,7 @@ fn command(
             source,
         );
         let mut cmd = process::cli_command_with_pre_command(
-            &path.to_string_lossy(),
+            &path,
             &[
                 "--log-file",
                 if cfg!(windows) { "NUL" } else { "/dev/null" },
@@ -480,6 +477,8 @@ fn command(
         network::apply_env(&mut cmd, source.proxy.as_ref().unwrap_or(&settings.proxy));
         if let Some(home) = isolated_home {
             cmd.env("HOME", home);
+            #[cfg(windows)]
+            cmd.env("USERPROFILE", home);
             cmd.env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "true");
         }
         cmd

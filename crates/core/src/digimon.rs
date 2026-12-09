@@ -368,6 +368,12 @@ const AGUMON_STAGES: &[StageSpec] = &[
         accent_hex: "#EAB308",
         working: "盖亚能量炮",
         working_en: "Gaia Force",
+        #[cfg(debug_assertions)]
+        working_extras: &[
+            ("恐龙克星（原地）", "Dramon Killer (Slash)"),
+            ("恐龙克星（突刺）", "Dramon Killer (Dash Thrust)"),
+        ],
+        #[cfg(not(debug_assertions))]
         working_extras: &[("恐龙克星", "Dramon Killer")],
         tool: "战斗龙卷风",
         tool_en: "Brave Tornado",

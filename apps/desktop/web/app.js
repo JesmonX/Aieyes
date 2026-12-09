@@ -730,6 +730,7 @@ async function loadDashboardOnce(request) {
       if (interactionOpen()) pendingRender = true;else render();
     }
     if (state.page === 'settings' && state.settingsTab === 'prices') refreshPricingGaps();
+    if (state.page === 'settings' && state.settingsTab === 'integrations') window.AieyesAgentSettings?.syncQuotaTypes?.(dashboard.quotas);
     updateQuotaGroupAttention();refreshQuotaDialog();
   } catch (error) {if (request === state.dashboardRequest) {state.dashboardPending = false;state.dashboardError = error.message ?? String(error);if (['agent', 'analysis'].includes(state.page)) renderQueryStatus();}throw error;}
 }
@@ -826,6 +827,8 @@ function applyQuotaSamples(rows) {
       const key = CSS.escape(row.provider + ':' + row.accountId),node = document.querySelector('[data-quota="' + key + '"],[data-quota-placeholder="' + key + '"]');if (node) {node.outerHTML = quotaCard(row, state.dashboard.quotas.length);replaced = true;}
     }
     if (replaced) {updateQuotaGroupAttention();bindQuotaTools();restoreView(view);}
+  } else if (changed.length && state.page === 'settings' && state.settingsTab === 'integrations') {
+    window.AieyesAgentSettings?.syncQuotaTypes?.(state.dashboard.quotas);
   }
 }
 let lastHostError = '';
@@ -1134,24 +1137,9 @@ document.addEventListener('keydown', (event) => {if (event.key !== 'Escape' || $
 
 function cacheCard(t) {return `<div class="stat cache-card"><div class="token-breakdown">${[[AieyesI18n.t("普通输入"), t.input], [AieyesI18n.t("输出"), t.output], [AieyesI18n.t("缓存读取"), t.cacheRead], [AieyesI18n.t("缓存写入"), t.cacheWrite]].map(([label, value]) => `<div><span>${label}</span><strong title="${value.toLocaleString(AieyesI18n.locale)} Token">${compact(value)}</strong></div>`).join('')}<div class="cache-hit"><span title="${AieyesI18n.t("缓存读取 ÷（普通输入＋缓存读取＋缓存写入）")}">${AieyesI18n.t("读取命中率")}</span><strong>${pct(cacheRate(t))}</strong></div></div></div>`;}
 
-const nativeCreditRows = (usage) => Object.entries(usage?.nativeCredits ?? {}).filter(([, row]) => row.requests > 0);
-const hasNativeCredits = (usage) => nativeCreditRows(usage).length > 0;
-const hasDisplayCredits = (usage) => nativeCreditRows(usage).some(([provider]) => !['qoder', 'qoder-cn'].includes(provider));
-const creditCounter = (value) => Number(value).toLocaleString(AieyesI18n.locale, { maximumFractionDigits: 6 });
+// Credit-only records keep cost unknown; subscription Credits stay in account cards.
+const hasNativeCredits = (usage) => Object.values(usage?.nativeCredits ?? {}).some(row => row.requests > 0);
 const equivalentCostAvailable = (usage) => usage.pricedTokens > 0 || !usage.total && !hasNativeCredits(usage);
-function nativeCreditText(usage) {
-  return nativeCreditRows(usage).filter(([provider]) => !['qoder', 'qoder-cn'].includes(provider)).map(([provider, row]) => AieyesI18n.t("{0} 原生记录 {1} Credits · {2} {3}", providers[provider] ?? provider, creditCounter(row.credits), row.requests, provider === 'codebuddy' ? AieyesI18n.t("条计量") : AieyesI18n.t("次请求"))).join('；');
-}
-function nativeCreditDetail(row) {
-  const parts = [['billable', 'billableRequests', AieyesI18n.t("标记可计费")], ['nonBillable', 'nonBillableRequests', AieyesI18n.t("标记不计费")], ['unknownBillability', 'unknownBillabilityRequests', AieyesI18n.t("计费状态未提供")]].filter(([, key]) => row[key] > 0).map(([key, count, label]) => AieyesI18n.t("{0} {1}（{2} 次）", label, creditCounter(row[key]), row[count]));
-  if (row.originalCreditsRequests > 0) parts.push(AieyesI18n.t("折扣前已记录 {0}（{1}/{2} 次请求）", creditCounter(row.originalCredits), row.originalCreditsRequests, row.requests));
-  return parts.join(' · ');
-}
-function nativeCreditsHTML(usage, models = [], inline = false) {
-  usage = { ...usage, nativeCredits: Object.fromEntries(nativeCreditRows(usage).filter(([provider]) => !['qoder', 'qoder-cn'].includes(provider))) };
-  if (!hasNativeCredits(usage)) return '';
-  return `<div class="${inline ? 'native-credits' : 'card native-credits'}" data-native-credits><strong>${escapeHTML(nativeCreditText(usage))}</strong>${inline ? '' : nativeCreditRows(usage).map(([provider, row]) => `<p class="tiny muted">${escapeHTML(providers[provider] ?? provider)}：${escapeHTML(nativeCreditDetail(row))}</p>`).join('')}${helpHTML(AieyesI18n.t("原生 Credits"), AieyesI18n.t("来自原生计量记录。"))}${!inline && models.some(hasDisplayCredits) ? `<details><summary>${AieyesI18n.t("按模型查看 Credits")}</summary>${models.filter(hasDisplayCredits).map((row) => `<p><span>${escapeHTML(modelName(row.key))}</span> · ${escapeHTML(nativeCreditText(row))}</p>`).join('')}</details>` : ''}</div>`;
-}
 
 const cacheRate = (t) => {const input = t.input + t.cacheRead + t.cacheWrite;return input ? t.cacheRead / input * 100 : null;};
 const missingLabels = (gap) => [['input', AieyesI18n.t("输入")], ['output', AieyesI18n.t("输出")], ['cacheRead', AieyesI18n.t("缓存读取")], ['cacheWrite', AieyesI18n.t("缓存写入")]].filter(([k]) => gap.tokens[k] > 0).map(([, label]) => label).join('、');
@@ -1208,15 +1196,15 @@ function renderAnalysis() {
   window.AieyesMotion?.captureNavigation();
   if (PANEL) {renderAgentPanel(d);return;}
   const view = rememberView();
-  const s = d.summary,t = s.tokens,models = d.models;
+  const s = d.summary,t = s.tokens,models = d.models.filter(row => row.total > 0);
   const account = historicalAccounts().find((a) => a.provider + ':' + a.id === state.accountKey);
   const sources = state.settings.sources.filter((src) => {const ids = d.sources.find((s) => s.id === src.id)?.accountIds ?? [src.accountId];return (!state.provider || AieyesUI.sameAgent(src.provider, state.provider)) && (!state.accountKey || (state.accountKey === 'none' ? ids.includes('') : src.provider === account?.provider && ids.includes(account?.id)));});
-  const trendModels = [...new Set(d.dayModels.map((r) => r.model))].sort();
+  const trendModels = [...new Set(d.dayModels.filter(r => r.usage.total > 0).map((r) => r.model))].sort();
   $('#title').textContent = AieyesI18n.t("用量分析");
   $('#content').innerHTML = `${state.settings.sources.length ? '' : onboarding()}<div class="filters"><select id="provider" aria-label="Agent">${option('', AieyesI18n.t("全部 Agent"), state.provider)}${AieyesUI.usageProviders().map((k) => option(k, providers[k], state.provider)).join('')}</select><select id="source" aria-label="${AieyesI18n.t("数据源")}">${option('', AieyesI18n.t("全部数据源"), state.sourceId)}${sources.map((s) => option(s.id, AieyesUI.sourceLabel(s, state.settings.hosts), state.sourceId)).join('')}</select><select id="model" aria-label="${AieyesI18n.t("模型")}">${option('', AieyesI18n.t("全部模型"), state.model)}${[...new Set([...(d.modelOptions ?? trendModels), ...(state.model ? [state.model] : [])])].map((m) => option(m, modelName(m), state.model)).join('')}</select>${rangeSelectHTML()}</div>
   ${s.total > 0 && s.pricedTokens < s.total ? attention(AieyesI18n.t("计价未完成：部分 Token 缺少价格"), AieyesI18n.t("补充价格"), 'pricing-attention') : ''}
   <div class="section-head overview-heading"><h2>${!state.dateRange && state.days === 1 ? AieyesI18n.t("今日概览") : AieyesI18n.t("使用概览")} ${refreshIndicator('scan')}</h2></div>
-  <div class="stats">${stat(AieyesI18n.t("总 Token"), compact(s.total), periodDetail(d, 'tokens'), '✧')}${stat(AieyesI18n.t("API 等价成本") + (s.total > 0 && s.pricedTokens < s.total ? ` <button id="repair-pricing" class="pricing-alert" aria-label="${AieyesI18n.t("计价未完成，设置模型价格")}" title="${AieyesI18n.t("部分 Token 尚未计价")}">!</button>` : ''), equivalentCostAvailable(s) ? money(s.cost) : '—', periodDetail(d, 'cost'), '$')}</div>${cacheCard(t)}${nativeCreditsHTML(s, models)}
+  <div class="stats">${stat(AieyesI18n.t("总 Token"), compact(s.total), periodDetail(d, 'tokens'), '✧')}${stat(AieyesI18n.t("API 等价成本") + (s.total > 0 && s.pricedTokens < s.total ? ` <button id="repair-pricing" class="pricing-alert" aria-label="${AieyesI18n.t("计价未完成，设置模型价格")}" title="${AieyesI18n.t("部分 Token 尚未计价")}">!</button>` : ''), equivalentCostAvailable(s) ? money(s.cost) : '—', periodDetail(d, 'cost'), '$')}</div>${cacheCard(t)}
   <div class="section-head"><h2>${!state.dateRange && state.days === 1 ? AieyesI18n.t("近 7 天趋势") : AieyesI18n.t("使用趋势")}</h2><div id="cost-mode" class="metric-picker" role="group" aria-label="${AieyesI18n.t("统计指标")}"><button type="button" data-cost-mode="false" aria-pressed="${!state.cost}">Token</button><button type="button" data-cost-mode="true" aria-pressed="${state.cost}">${AieyesI18n.t("API 等价成本")}</button></div></div>
   <div class="chart-row"><div class="card"><h2>${AieyesI18n.t("每日用量")}</h2><div class="trend-plot"><canvas id="trend" role="img" aria-details="daily-usage" aria-label="${AieyesI18n.t("按模型堆叠的每日用量，下方有逐日数据")}${AieyesI18n.t("；左右键选择日期，回车查看精确值")}"></canvas><span class="trend-cursor" hidden></span></div>${analysisLegend(d.dayModels, trendModels, state.cost)}</div><div class="card"><h2>${AieyesI18n.t("模型分布")}</h2>${modelDistribution(models)}</div></div>
   ${samplingBanner(d)}<div class="card"><details class="daily" data-agent-detail="daily"><summary><h2>${AieyesI18n.t("每日明细")}</h2></summary>${dailyTable(d.trendDays, d.dayModels)}</details></div>
@@ -1244,7 +1232,7 @@ function renderOverview() {
   const visibleProviders = enabledProviders.map((key) => [key, providers[key]]);
   const stop = visibleProviders.some(([key]) => key === state.provider) ? state.provider : '';
   const agentTabs = `<div class="agent-selector" role="group" aria-label="${AieyesI18n.t("选择 Agent")}" data-tab-overflow><div class="tab-scroller"><button data-overview-agent="" aria-pressed="${!state.provider}" tabindex="${stop ? -1 : 0}">${AieyesI18n.t("全部")}</button>${visibleProviders.map(([key, label]) => `<button data-overview-agent="${key}" data-provider="${key}" aria-pressed="${key === state.provider}" tabindex="${key === stop ? 0 : -1}">${escapeHTML(label)}</button>`).join('')}</div><button type="button" data-scroll-tabs="-1" aria-label="${AieyesI18n.t("向左查看更多")}" title="${AieyesI18n.t("向左查看更多")}">${uiIcon('left')}</button><button type="button" data-scroll-tabs="1" aria-label="${AieyesI18n.t("向右查看更多")}" title="${AieyesI18n.t("向右查看更多")}">${uiIcon('right')}</button></div>`;
-  $('#content').innerHTML = `${state.settings.sources.length || state.settings.accounts.length ? '' : onboarding()}${agentTabs}<div class="overview-usage card"><div class="between usage-heading"><span class="muted usage-title">${AieyesI18n.t("今日用量 {0}", refreshIndicator('scan'))}</span><button id="open-detail" class="analysis-link">${AieyesI18n.t("查看分析 {0}", uiIcon('right'))}</button><span class="usage-actions">${s.total > 0 && s.pricedTokens < s.total ? `<button type="button" id="repair-pricing" class="pricing-alert" aria-label="${AieyesI18n.t("计价未完成，设置模型价格")}" title="${AieyesI18n.t("计价未完成：部分模型缺少价格，点击设置模型价格")}">!</button>` : ''}</span></div><div class="usage-inline">${tokenSummary(s, true)}<span>${AieyesI18n.t("API 等价成本 ")}<strong>${equivalentCostAvailable(s) ? money(s.cost) : '—'}</strong></span></div>${nativeCreditsHTML(s, [], true)}</div>${quotaSection(d)}${samplingBanner(d)}`;
+  $('#content').innerHTML = `${state.settings.sources.length || state.settings.accounts.length ? '' : onboarding()}${agentTabs}<div class="overview-usage card"><div class="between usage-heading"><span class="muted usage-title">${AieyesI18n.t("今日用量 {0}", refreshIndicator('scan'))}</span><button id="open-detail" class="analysis-link">${AieyesI18n.t("查看分析 {0}", uiIcon('right'))}</button><span class="usage-actions">${s.total > 0 && s.pricedTokens < s.total ? `<button type="button" id="repair-pricing" class="pricing-alert" aria-label="${AieyesI18n.t("计价未完成，设置模型价格")}" title="${AieyesI18n.t("计价未完成：部分模型缺少价格，点击设置模型价格")}">!</button>` : ''}</span></div><div class="usage-inline">${tokenSummary(s, true)}<span>${AieyesI18n.t("API 等价成本 ")}<strong>${equivalentCostAvailable(s) ? money(s.cost) : '—'}</strong></span></div></div>${quotaSection(d)}${samplingBanner(d)}`;
   document.querySelectorAll('[data-overview-agent]').forEach((button) => button.onclick = () => changeFilters({ provider: button.dataset.overviewAgent, accountKey: '', sourceId: '', model: '' }));
   $('#open-detail').onclick = () => openAnalysis();
   if ($('#read-quotas')) $('#read-quotas').onclick = () => userRefresh('quotas');
@@ -1273,10 +1261,10 @@ function shortenEmptyUsage(d) {
 }
 let dailyState = null;
 function dailyRowsHTML(days, byDay) {
-  return days.map((day) => `<tbody data-agent-detail="day:${escapeHTML(day.key)}"><tr class="day"><th scope="row"><button data-day-toggle="${day.key}" aria-expanded="false" aria-label="${AieyesI18n.t("展开 {0} 的模型明细", day.key)}">${uiIcon('chevron')}${day.key}</button>${hasDisplayCredits(day) ? `<small class="muted">${escapeHTML(nativeCreditText(day))}</small>` : ''}</th><td title="${day.total} Token">${compact(day.total)}</td><td>${pct(cacheRate(day.tokens))}</td><td>${equivalentCostAvailable(day) ? day.cost.toFixed(6) : '—'}</td></tr>${(byDay.get(day.key) ?? []).map((r) => `<tr class="day-model" hidden><th scope="row"><span>${escapeHTML(modelName(r.model))}</span>${hasDisplayCredits(r.usage) ? `<small class="muted">${escapeHTML(nativeCreditText(r.usage))}</small>` : ''}</th><td title="${r.usage.total} Token">${compact(r.usage.total)}</td><td>${pct(cacheRate(r.usage.tokens))}</td><td>${equivalentCostAvailable(r.usage) ? r.usage.cost.toFixed(6) : '—'}</td></tr>`).join('')}</tbody>`).join('');
+  return days.map((day) => `<tbody data-agent-detail="day:${escapeHTML(day.key)}"><tr class="day"><th scope="row"><button data-day-toggle="${day.key}" aria-expanded="false" aria-label="${AieyesI18n.t("展开 {0} 的模型明细", day.key)}">${uiIcon('chevron')}${day.key}</button></th><td title="${day.total} Token">${compact(day.total)}</td><td>${pct(cacheRate(day.tokens))}</td><td>${equivalentCostAvailable(day) ? day.cost.toFixed(6) : '—'}</td></tr>${(byDay.get(day.key) ?? []).map((r) => `<tr class="day-model" hidden><th scope="row"><span>${escapeHTML(modelName(r.model))}</span></th><td title="${r.usage.total} Token">${compact(r.usage.total)}</td><td>${pct(cacheRate(r.usage.tokens))}</td><td>${equivalentCostAvailable(r.usage) ? r.usage.cost.toFixed(6) : '—'}</td></tr>`).join('')}</tbody>`).join('');
 }
 function dailyTable(days, rows) {
-  const sorted = [...days].reverse(),byDay = new Map();for (const row of rows) {if (!byDay.has(row.day)) byDay.set(row.day, []);byDay.get(row.day).push(row);}
+  const sorted = [...days].reverse(),byDay = new Map();for (const row of rows) {if (!(row.usage.total > 0)) continue;if (!byDay.has(row.day)) byDay.set(row.day, []);byDay.get(row.day).push(row);}
   const count = state.dateRange ? Math.min(31, sorted.length) : sorted.length;dailyState = { days: sorted, byDay, count };
   return `<div class="daily-table table-scroll" role="region" aria-label="${AieyesI18n.t("每日明细")}" tabindex="0"><table id="daily-usage"><thead><tr><th scope="col">${AieyesI18n.t("日期 / 模型")}</th><th scope="col">Token</th><th scope="col">${AieyesI18n.t("读取命中率")}</th><th scope="col">${AieyesI18n.t("已计价成本 USD")}</th></tr></thead>${dailyRowsHTML(sorted.slice(0, count), byDay)}</table>${count < sorted.length ? `<button data-more-days>${AieyesI18n.t("加载更多日期")}</button>` : ''}</div>`;
 }
@@ -1402,7 +1390,7 @@ function quotaCard(q, visibleAccounts = 1, ring = false) {
 
   let windows = '<div class="quota-windows">' + q.windows.map(windowHTML).join('') + '</div>';
   if (quotaGroupsWindows(q)) {
-    const groups = new Map();for (const w of q.windows) {const group = w.groupName || w.name.split(' · ').slice(0, -1).join(' · ');if (!groups.has(group)) groups.set(group, []);groups.get(group).push(w);}
+    const groups = AieyesQuotaRings.windowSets(q).map(({label, windows}) => [label, windows]);
     windows = `<div class="agy-groups">${[...groups].map(([group, rows]) => `<div class="agy-group" data-quota-type="${escapeHTML(AieyesQuotaRings.windowType(q, rows[0]).id)}"><div class="agy-group-head">${AieyesQuotaRings.groupIconHTML(group)}<strong title="${escapeHTML(group)}">${escapeHTML(group)}</strong></div><div class="agy-windows">${rows.sort((a, b) => (a.windowMinutes ?? 0) - (b.windowMinutes ?? 0)).map((w) => windowHTML({ ...w, name: w.windowMinutes === window.AieyesContract.windows.week ? '7d' : w.windowMinutes === window.AieyesContract.windows.fiveHour ? '5h' : w.name })).join('')}</div>${estimateEntry(q, records.filter((e) => e.groupId === (rows[0]?.groupId || group)), rows[0]?.groupId || group)}</div>`).join('')}</div>`;
   }
   return `<div class="card quota-card" tabindex="0" data-provider="${escapeHTML(q.provider)}" data-quota="${escapeHTML(key)}"${ring ? ' data-ring-detail' : ''}><details class="quota-disclosure" data-collapsible="${collapsible}" data-agent-detail="quota:${escapeHTML(key)}" ${expanded ? 'open' : ''}><summary class="quota-title"><h3>${providerMark(q.provider)}<span class="quota-heading-label"><span class="quota-name" title="${escapeHTML(q.name)}">${escapeHTML(q.name)}</span>${cardIdentity && cardIdentity !== q.name ? `<small class="quota-email" title="${escapeHTML(cardIdentity)}">${escapeHTML(cardIdentity)}</small>` : ''}</span>${q.plan ? `<span class="quota-subscription">${subscriptionBadge(q.plan)}${subscriptionRemaining(q.subscriptionExpiresAt)}</span>` : ''}</h3>${q.provider === 'codex' ? `<span class="quota-collapsed-summary">${q.hiddenQuotaTypes?.has('credits') ? '' : creditBalance(q, credit, true)}${q.bankReset ? `<span>${AieyesI18n.t("Bank Reset · {0} 次可用", `<strong>${escapeHTML(String(q.bankReset.availableCount))}</strong>`)}</span>` : ''}</span>` : ''}</summary></details><div class="quota-content">${window.AieyesAccountTargets?.eligible(key) ? `<div class="account-switch-row"><button class="account-switch-entry" data-switch-account="${escapeHTML(key)}">${AieyesI18n.t("{0}切换账户", uiIcon('switch'))}</button><span class="account-device-counts" data-device-counts="${escapeHTML(key)}">${window.AieyesAgentSettings?.countsHTML(key) ?? ''}</span></div>` : ['codex', 'antigravity'].includes(q.provider) ? `<div class="account-switch-row"><span class="muted tiny">${AieyesI18n.t("暂无可用机器")}</span><button data-account-machine-settings>${AieyesI18n.t("机器设置")}</button></div>` : ''}${q.metadataError ? `<p class="tiny muted quota-identity-note">${escapeHTML(AieyesI18n.message(q.metadataError))}${q.identity?.stale && q.plan ? AieyesI18n.t(" · 显示上次订阅") : ''}</p>` : ''}${(q.balances ?? []).map((b) => `<div class="quota-window" data-quota-type="balance"><div class="between"><span>${AieyesI18n.t("可用余额")}</span><strong>${escapeHTML(b.currency)} ${escapeHTML(b.total)}</strong></div><div class="between tiny muted balance-detail"><span>${AieyesI18n.t("赠送 {0}", escapeHTML(b.granted))}</span><span>${AieyesI18n.t("充值 {0}", escapeHTML(b.toppedUp))}</span></div></div>`).join('')}${extraUsageHTML(q.extraUsage)}${q.isAvailable === false ? `<div class="error">${AieyesI18n.t("当前余额不足以调用 API")}</div>` : ''}${quotaMetersHTML(q)}${windows}${quotaNoticeHTML(q)}${q.error ? `<div class="error quota-error"><div class="error-detail">${AieyesUI.errorHTML(q.error, AieyesI18n.t("额度查询失败"))}</div><span class="short-error">${AieyesI18n.t("额度更新失败")}</span><button type="button" data-retry-quota="${escapeHTML(q.accountId)}">${AieyesI18n.t("重试")}</button></div>` : ''}<div class="quota-value-details">${!quotaGroupsWindows(q) && !q.hiddenQuotaTypes?.has('windows') && (q.windows.some((w) => w.windowMinutes === window.AieyesContract.windows.fiveHour || w.windowMinutes === window.AieyesContract.windows.week) || latest) ? estimateEntry(q, records) : ''}${q.provider === 'codex' && !q.hiddenQuotaTypes?.has('credits') ? creditRow(q, credit, credits) : ''}${q.bankReset ? `<details class="bank" data-agent-detail="bank:${escapeHTML(key)}"><summary>${uiIcon("stack")}<span>Bank Reset</span><span class="bank-count">${AieyesI18n.t("{0} 次可用", q.bankReset.availableCount)}</span></summary>${(q.bankReset.credits ?? []).map((c) => `<div class="between tiny muted"><span>${escapeHTML(c.title ?? 'Reset Credit')}</span><span>${AieyesI18n.t("到期 {0}", date(c.expiresAt))}</span></div>`).join('')}</details>` : ''}</div><div class="quota-footer">${q.updatedAt > 0 ? `<div class="between tiny muted quota-meta"><span>${q.origin === 'log' ? AieyesI18n.t("记录") : AieyesI18n.t("更新")} ${date(q.updatedAt)}</span>${quotaAgeHTML(q)}</div>` : ''}<span class="quota-links">${PANEL ? `<button class="quota-analysis" data-show-account="${escapeHTML(key)}" title="${AieyesI18n.t("在主窗口中查看")}">${uiIcon('expand')}${AieyesI18n.t("主窗口")}</button>` : ''}<button class="quota-analysis" data-view-analysis="${escapeHTML(key)}">${AieyesI18n.t("查看分析 {0}", uiIcon('right'))}</button></span></div></div></div>`;
@@ -1428,6 +1416,7 @@ function prepareTrend(dashboard, cost) {
   const byDay = new Map(), totals = new Map();
   let visible = false, filtered = false;
   for (const row of rows) {
+    if (!(row.usage.total > 0)) continue;
     if (hiddenTrendModels.has(row.model)) { filtered = true; continue; }
     visible = true;
     if (!byDay.has(row.day)) {
@@ -1854,6 +1843,7 @@ function renderSettings(capture = true) {
   document.querySelectorAll('#content [data-settings-tab]').forEach((button) => {
     button.onclick = async () => {
       state.settingsTab = button.dataset.settingsTab;renderSettings();
+      if (state.settingsTab === 'integrations') void window.AieyesAgentSettings?.refreshQuotaTypes?.();
       try {if (state.settingsTab === 'prices') {await loadPriceList();if (state.page === 'settings' && state.settingsTab === 'prices') renderSettings();}await loadDashboard();}
       catch (error) {notify(String(error), 'error');}
     };

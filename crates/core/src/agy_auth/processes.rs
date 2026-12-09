@@ -1,9 +1,7 @@
 //! Detect and gracefully close Antigravity OAuth processes while preserving API-key / ADC instances.
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-#[cfg(unix)]
 use serde_json::Value;
-#[cfg(unix)]
 use std::time::{Duration, Instant};
 use std::{
     collections::{HashMap, HashSet},
@@ -54,7 +52,7 @@ struct Observed {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)]
-enum ProcessKind {
+pub(crate) enum ProcessKind {
     Cli,
     RemoteControlDaemon,
     DesktopApp,
@@ -74,7 +72,6 @@ impl ProcessKind {
     }
 }
 
-#[cfg(unix)]
 fn cli_uses_gemini_api_provider(root: &Path) -> bool {
     let settings_path = root.join("settings.json");
     let Ok(text) = std::fs::read_to_string(settings_path) else {
@@ -214,15 +211,66 @@ fn process_cwd(pid: u32) -> Option<String> {
     }
 }
 
-#[cfg(any(unix, test))]
-fn classify_executable(
+fn is_antigravity_language_server(normalized_path: &str, args: &[String]) -> bool {
+    let lower_path = normalized_path.to_ascii_lowercase();
+    if lower_path.contains("/antigravity.app/")
+        || lower_path.contains("/antigravity ide.app/")
+        || lower_path.contains("/antigravity/")
+        || lower_path.contains("/antigravity ide/")
+    {
+        return true;
+    }
+    for (idx, arg) in args.iter().enumerate() {
+        let lower = arg.to_ascii_lowercase();
+        if let Some(val) = lower
+            .strip_prefix("--override_ide_name=")
+            .or_else(|| lower.strip_prefix("--override_user_agent_name="))
+            && val == "antigravity"
+        {
+            return true;
+        }
+        if let Some(val) = lower.strip_prefix("--app_data_dir=")
+            && matches!(val, "antigravity" | "antigravity-ide" | "antigravity-cli")
+        {
+            return true;
+        }
+        if matches!(
+            lower.as_str(),
+            "--override_ide_name" | "--override_user_agent_name"
+        ) && args
+            .get(idx + 1)
+            .is_some_and(|v| v.eq_ignore_ascii_case("antigravity"))
+        {
+            return true;
+        }
+        if lower == "--app_data_dir"
+            && args.get(idx + 1).is_some_and(|v| {
+                matches!(
+                    v.to_ascii_lowercase().as_str(),
+                    "antigravity" | "antigravity-ide" | "antigravity-cli"
+                )
+            })
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_electron_subproc_flag(args: &[String]) -> bool {
+    args.iter()
+        .skip(1)
+        .any(|a| a.starts_with("--type=") || a == "--type")
+}
+
+pub(crate) fn classify_executable(
     executable: &str,
     args: &[String],
 ) -> Option<(ProcessKind, String, Option<String>)> {
-    let path = Path::new(executable);
-    let base = path
-        .file_name()
-        .and_then(|s| s.to_str())
+    let normalized = executable.replace('\\', "/");
+    let base = normalized
+        .rsplit('/')
+        .next()
         .unwrap_or("")
         .to_ascii_lowercase();
     let base_no_exe = base.strip_suffix(".exe").unwrap_or(&base);
@@ -244,10 +292,10 @@ fn classify_executable(
     }
 
     // macOS Antigravity.app / Antigravity IDE.app bundle processes
-    if let Some(idx) = executable.find("/Antigravity IDE.app/") {
-        let app = format!("{}/Antigravity IDE.app", &executable[..idx]);
-        let is_main = executable.ends_with("/Contents/MacOS/Antigravity IDE")
-            || executable.ends_with("/Contents/MacOS/Electron");
+    if let Some(idx) = normalized.find("/Antigravity IDE.app/") {
+        let app = format!("{}/Antigravity IDE.app", &normalized[..idx]);
+        let is_main = normalized.ends_with("/Contents/MacOS/Antigravity IDE")
+            || normalized.ends_with("/Contents/MacOS/Electron");
         let kind = if is_main {
             ProcessKind::IdeApp
         } else {
@@ -255,15 +303,17 @@ fn classify_executable(
         };
         let label = if is_main {
             "Antigravity IDE"
+        } else if base_no_exe == "language_server" {
+            "Antigravity IDE Language Server"
         } else {
             "Antigravity IDE Helper"
         };
         return Some((kind, label.into(), Some(app)));
     }
-    if let Some(idx) = executable.find("/Antigravity.app/") {
-        let app = format!("{}/Antigravity.app", &executable[..idx]);
-        let is_main = executable.ends_with("/Contents/MacOS/Antigravity")
-            || executable.ends_with("/Contents/MacOS/Electron");
+    if let Some(idx) = normalized.find("/Antigravity.app/") {
+        let app = format!("{}/Antigravity.app", &normalized[..idx]);
+        let is_main = normalized.ends_with("/Contents/MacOS/Antigravity")
+            || normalized.ends_with("/Contents/MacOS/Electron");
         let kind = if is_main {
             ProcessKind::DesktopApp
         } else {
@@ -271,22 +321,54 @@ fn classify_executable(
         };
         let label = if is_main {
             "Antigravity"
+        } else if base_no_exe == "language_server" {
+            "Antigravity Language Server"
         } else {
             "Antigravity Helper"
         };
         return Some((kind, label.into(), Some(app)));
     }
 
+    // Antigravity Desktop / IDE language_server or desktop helper processes
+    if base_no_exe == "language_server" && is_antigravity_language_server(&normalized, args) {
+        return Some((
+            ProcessKind::Helper,
+            "Antigravity Language Server".into(),
+            None,
+        ));
+    }
+    if matches!(
+        base_no_exe,
+        "agy-desktop-helper" | "agy-desktop-rtc" | "agy-desktop-script"
+    ) {
+        return Some((ProcessKind::Helper, "Antigravity Helper".into(), None));
+    }
+
     // Windows / Linux standalone desktop or IDE binaries
-    if matches!(base_no_exe, "antigravity" | "antigravity-ide") {
-        let kind = if base_no_exe == "antigravity-ide" {
+    if matches!(
+        base_no_exe,
+        "antigravity" | "antigravity-ide" | "antigravity ide"
+    ) {
+        let is_ide = matches!(base_no_exe, "antigravity-ide" | "antigravity ide");
+        if has_electron_subproc_flag(args) {
+            return Some((
+                ProcessKind::Helper,
+                if is_ide {
+                    "Antigravity IDE Helper".into()
+                } else {
+                    "Antigravity Helper".into()
+                },
+                Some(executable.into()),
+            ));
+        }
+        let kind = if is_ide {
             ProcessKind::IdeApp
         } else {
             ProcessKind::DesktopApp
         };
         return Some((
             kind,
-            if kind == ProcessKind::IdeApp {
+            if is_ide {
                 "Antigravity IDE".into()
             } else {
                 "Antigravity".into()
@@ -298,19 +380,16 @@ fn classify_executable(
     None
 }
 
-/// Only scan host processes when managing the default `~/.gemini/antigravity-cli` home
-/// (so isolated test temp roots never see or touch developer's live `agy` processes!).
-#[cfg(unix)]
+/// Only scan host processes when managing an official default Antigravity home
+/// (`~/.gemini/antigravity-cli`, `~/.gemini/antigravity`, or `~/.gemini/antigravity-ide`)
+/// so isolated test temp roots never see or touch developer's live Antigravity processes.
 fn should_scan_host_processes(root: &Path) -> bool {
     if std::env::var("AIEYES_AGY_IGNORE_PROCESSES")
         .is_ok_and(|v| matches!(v.as_str(), "1" | "true"))
     {
         return false;
     }
-    let default_root = crate::store::home().join(".gemini/antigravity-cli");
-    let ca = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let cb = dunce::canonicalize(&default_root).unwrap_or(default_root);
-    ca == cb
+    super::store::is_default_home(root)
 }
 
 #[cfg(unix)]
@@ -399,15 +478,110 @@ fn observe_unix(root: &Path) -> Result<Vec<Observed>> {
     Ok(rows)
 }
 
-#[cfg(not(unix))]
-fn observe_unix(_root: &Path) -> Result<Vec<Observed>> {
+#[cfg(windows)]
+fn observe_windows(root: &Path) -> Result<Vec<Observed>> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    if !should_scan_host_processes(root) {
+        return Ok(vec![]);
+    }
+    let self_pid = std::process::id();
+    let api_provider = cli_uses_gemini_api_provider(root);
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing()
+            .with_cmd(UpdateKind::Always)
+            .with_exe(UpdateKind::Always)
+            .with_cwd(UpdateKind::Always)
+            .with_environ(UpdateKind::Always),
+    );
+    let mut rows = Vec::new();
+    for (pid_val, proc_ref) in system.processes() {
+        let pid = pid_val.as_u32();
+        if pid == self_pid {
+            continue;
+        }
+        let args: Vec<String> = proc_ref
+            .cmd()
+            .iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        let executable = proc_ref
+            .exe()
+            .map(|p| p.to_string_lossy().into_owned())
+            .or_else(|| args.first().filter(|s| !s.is_empty()).cloned())
+            .unwrap_or_else(|| proc_ref.name().to_string_lossy().into_owned());
+        let Some((kind, name, app_path)) = classify_executable(&executable, &args) else {
+            continue;
+        };
+        let env_has = |key: &str| {
+            proc_ref.environ().iter().find_map(|entry| {
+                let s = entry.to_str()?;
+                let (k, v) = s.split_once('=')?;
+                (k.eq_ignore_ascii_case(key) && !v.is_empty()).then_some(v)
+            })
+        };
+        let env_truthy = |key: &str| {
+            env_has(key)
+                .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        };
+        if env_truthy("AIEYES_INTERNAL") {
+            continue;
+        }
+        let independent_auth = kind == ProcessKind::Cli
+            && (env_truthy("AGY_ADC_AUTH")
+                || env_has("AGY_LLM_GATEWAY_API_KEY").is_some()
+                || (api_provider && env_has("GEMINI_API_KEY").is_some()));
+        let cwd = (kind == ProcessKind::Cli && !independent_auth)
+            .then(|| proc_ref.cwd().map(|p| p.to_string_lossy().into_owned()))
+            .flatten();
+        let started = proc_ref.start_time();
+        let fingerprint = crate::models::hash(&format!(
+            "{pid}:{started}:{}",
+            executable.replace('/', "\\").to_ascii_lowercase()
+        ));
+        rows.push(Observed {
+            pid,
+            parent_pid: proc_ref.parent().map(|p| p.as_u32()).unwrap_or(0),
+            fingerprint,
+            name,
+            executable,
+            args,
+            kind,
+            independent_auth,
+            internal: false,
+            app_path,
+            cwd,
+        });
+    }
+    Ok(rows)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn observe_other(_root: &Path) -> Result<Vec<Observed>> {
     Ok(vec![])
+}
+
+fn observe_host(root: &Path) -> Result<Vec<Observed>> {
+    #[cfg(unix)]
+    {
+        observe_unix(root)
+    }
+    #[cfg(windows)]
+    {
+        observe_windows(root)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        observe_other(root)
+    }
 }
 
 /// Review running Antigravity processes before switching.
 /// Returns `(blocking_or_closeable_processes, preserved_independent_processes)`.
 pub fn review_for_switch(root: &Path) -> Result<(Vec<Running>, Vec<Running>)> {
-    let observed = observe_unix(root)?;
+    let observed = observe_host(root)?;
     let pids: HashSet<u32> = observed.iter().map(|o| o.pid).collect();
     let by_pid: HashMap<u32, &Observed> = observed.iter().map(|o| (o.pid, o)).collect();
     let mut to_close = Vec::new();
@@ -587,7 +761,93 @@ pub fn close_for_switch(root: &Path, approved: &[Running], binary: &str) -> Resu
             std::thread::sleep(Duration::from_millis(120));
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::{
+            Foundation::{CloseHandle, HWND, LPARAM},
+            System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess},
+            UI::WindowsAndMessaging::{
+                EnumWindows, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
+            },
+        };
+        struct WinList {
+            pid: u32,
+            handles: Vec<HWND>,
+        }
+        unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> i32 {
+            let list = unsafe { &mut *(lparam as *mut WinList) };
+            let mut owner = 0u32;
+            unsafe {
+                GetWindowThreadProcessId(hwnd, &mut owner);
+            }
+            if owner == list.pid {
+                list.handles.push(hwnd);
+            }
+            1
+        }
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut requested_gui = HashSet::new();
+        let mut terminated = HashSet::new();
+        loop {
+            let alive = list_for_switch(root)?;
+            if alive.is_empty() {
+                return Ok(());
+            }
+            // Ask GUI apps (`app`/`ide`) to close gracefully via WM_CLOSE first.
+            for proc_info in alive
+                .iter()
+                .filter(|p| matches!(p.kind.as_deref(), Some("app" | "ide")))
+            {
+                if requested_gui.insert(proc_info.fingerprint.clone()) {
+                    let mut wins = WinList {
+                        pid: proc_info.pid,
+                        handles: vec![],
+                    };
+                    unsafe {
+                        EnumWindows(Some(collect), (&mut wins as *mut WinList) as LPARAM);
+                    }
+                    for hwnd in wins.handles {
+                        unsafe {
+                            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                        }
+                    }
+                }
+            }
+            // Terminate non-GUI CLI / helper processes after re-verifying fingerprint.
+            for proc_info in alive
+                .iter()
+                .filter(|p| !matches!(p.kind.as_deref(), Some("app" | "ide")))
+            {
+                if terminated.insert(proc_info.fingerprint.clone()) {
+                    let recheck = list_for_switch(root)?;
+                    if recheck
+                        .iter()
+                        .any(|r| r.pid == proc_info.pid && r.fingerprint == proc_info.fingerprint)
+                    {
+                        let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, proc_info.pid) };
+                        if !handle.is_null() {
+                            unsafe {
+                                TerminateProcess(handle, 0);
+                                CloseHandle(handle);
+                            }
+                        }
+                    }
+                }
+            }
+            if Instant::now() >= deadline {
+                let remaining: Vec<String> = alive
+                    .iter()
+                    .map(|p| format!("{} (PID {})", p.name, p.pid))
+                    .collect();
+                anyhow::bail!(
+                    "以下 Antigravity 进程未能在 8 秒内退出，请保存工作后手动关闭：{}",
+                    remaining.join("、")
+                );
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let alive = list_for_switch(root)?;
         ensure!(
@@ -672,6 +932,50 @@ mod tests {
             )
             .map(|v| v.0),
             Some(ProcessKind::IdeApp)
+        );
+        assert_eq!(
+            classify_executable(
+                "/Applications/Antigravity.app/Contents/Resources/bin/language_server",
+                &[
+                    "language_server".into(),
+                    "--override_ide_name".into(),
+                    "antigravity".into()
+                ]
+            )
+            .map(|v| (v.0, v.1)),
+            Some((ProcessKind::Helper, "Antigravity Language Server".into()))
+        );
+        assert_eq!(
+            classify_executable(
+                r"C:\Users\dev\AppData\Local\Programs\Antigravity\Antigravity.exe",
+                &["Antigravity.exe".into()]
+            )
+            .map(|v| (v.0, v.1)),
+            Some((ProcessKind::DesktopApp, "Antigravity".into()))
+        );
+        assert_eq!(
+            classify_executable(
+                r"C:\Users\dev\AppData\Local\Programs\Antigravity\Antigravity.exe",
+                &["Antigravity.exe".into(), "--type=renderer".into()]
+            )
+            .map(|v| v.0),
+            Some(ProcessKind::Helper)
+        );
+        assert_eq!(
+            classify_executable(
+                r"C:\Users\dev\AppData\Local\Programs\Antigravity IDE\Antigravity IDE.exe",
+                &["Antigravity IDE.exe".into()]
+            )
+            .map(|v| (v.0, v.1)),
+            Some((ProcessKind::IdeApp, "Antigravity IDE".into()))
+        );
+        assert_eq!(
+            classify_executable(
+                r"C:\Users\dev\AppData\Local\Programs\Antigravity\resources\bin\language_server.exe",
+                &["language_server.exe".into(), "--app_data_dir".into(), "antigravity".into()]
+            )
+            .map(|v| v.0),
+            Some(ProcessKind::Helper)
         );
         assert!(classify_executable("/usr/bin/python3", &["python3".into()]).is_none());
     }

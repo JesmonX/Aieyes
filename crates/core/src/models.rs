@@ -869,6 +869,10 @@ pub struct ParseState {
     /// Latest concrete Qoder model selected via `runtime-config` or `user.businessModelKey`.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub qoder_selected_model: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub qoder_resolved_model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qoder_model_context: Option<crate::qoder_models::Context>,
     pub turn_id: String,
     pub parser_version: u32,
     // Absent in legacy cursors, which must be replayed once with the saved mode.

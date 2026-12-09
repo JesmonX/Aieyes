@@ -96,7 +96,7 @@ private struct MasonryFixture: View {
     @MainActor static func main() async throws {
         _ = NSApplication.shared
         let cn = try JSONDecoder().decode(Aggregate.self, from: Data(#"{"key":"test","tokens":{"input":100,"output":0,"cacheRead":0,"cacheWrite":0},"total":100,"cost":1,"pricedTokens":100,"nativeCredits":{"qoder-cn":{"credits":10,"billable":0,"nonBillable":0,"unknownBillability":10,"requests":1}}}"#.utf8))
-        precondition(!cn.hasDisplayCredits && cn.nativeCreditText.isEmpty && cn.total == 100)
+        precondition(cn.costAvailable && cn.total == 100)
         let identity = try JSONDecoder().decode(AccountIdentity.self, from: Data(#"{"key":"qoder-cn:hash","email":"","providerAccountId":"public-id"}"#.utf8))
         precondition(identity.displayName.contains("public-id") && !identity.displayName.contains("hash"))
         let groupedCodex = try JSONDecoder().decode(Quota.self, from: Data(#"{"provider":"codex","sourceId":"fixture","updatedAt":1,"origin":"live","accountId":"test","name":"test","windows":[{"name":"5h","groupName":"codex","windowMinutes":300,"usedPercent":0},{"name":"7d","groupName":"codex","windowMinutes":10080,"usedPercent":0}]}"#.utf8))
@@ -107,6 +107,11 @@ private struct MasonryFixture: View {
             QuotaWindow(name: "Gemini Models · 5h", usedPercent: 10, windowMinutes: 300, resetsAt: nil, groupId: "Gemini Models", groupName: "Gemini Models"),
             QuotaWindow(name: "Claude and GPT models · 7d", usedPercent: 60, windowMinutes: 10080, resetsAt: nil, groupId: "claude-gpt", groupName: "Claude and GPT models")
         ]
+        agy.windows.reverse()
+        precondition(QuotaRingModel.windowGroups(agy) == ["Gemini Models", "Claude and GPT models"])
+        precondition(QuotaRingModel.items(agy).first?.kind.top?.remaining == 90)
+        precondition(MenuRingSnapshot.make(settings: Settings(), quotas: [agy])?.kind.top?.remaining == 90)
+        agy.windows.reverse()
         var display = Settings()
         display.hiddenQuotaTypes = [agy.quotaType(agy.windows[0])]
         precondition(display.visibleQuota(agy)?.windows == [agy.windows[1]])

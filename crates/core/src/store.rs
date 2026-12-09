@@ -1086,6 +1086,14 @@ impl Store {
             if next.provider == "codebuddy" && next.model == "unknown" && prior.model != "unknown" {
                 next.model = prior.model.clone();
             }
+            // A copied transcript can lack its original startup segments.
+            // It must not erase that request's already verified Qoder model.
+            if crate::qoder_family::is_qoder(&next.provider)
+                && crate::qoder_models::same_alias_family(&next.model, &prior.model)
+                && !settings.model_mappings.contains_key(&next.model)
+            {
+                next.model = prior.model.clone();
+            }
             if crate::providers::antigravity(&next.provider)
                 && crate::antigravity::unknown_model(&next.model)
                 && !crate::antigravity::unknown_model(&prior.model)

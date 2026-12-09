@@ -147,6 +147,9 @@ fn spec(provider: &str) -> (&'static str, Vec<&'static str>) {
             "",
             vec![
                 "antigravity-oauth-token",
+                "antigravity-oauth-token-unified",
+                "jetski-standalone-oauth-token",
+                "jetski-standalone-oauth-token-unified",
                 "settings.json",
                 ".aieyes/accounts/*/credential.json",
                 ".aieyes/accounts/*/metadata.json",
@@ -318,11 +321,29 @@ fn extra_paths(provider: &str) -> Vec<String> {
             .collect()
         }
         "claude" => vec![home.join(".claude.json").to_string_lossy().into()],
-        "antigravity" => vec![
-            home.join(".gemini/antigravity-oauth-token")
-                .to_string_lossy()
-                .into(),
-        ],
+        "antigravity" => {
+            let gemini = home.join(".gemini");
+            vec![
+                gemini.join("antigravity-oauth-token"),
+                gemini.join("antigravity-oauth-token-unified"),
+                gemini.join("jetski-standalone-oauth-token"),
+                gemini.join("jetski-standalone-oauth-token-unified"),
+                gemini.join("antigravity-unified-session"),
+                gemini
+                    .join("antigravity-cli")
+                    .join("antigravity-oauth-token"),
+                gemini
+                    .join("antigravity-cli")
+                    .join("antigravity-oauth-token-unified"),
+                gemini.join("antigravity").join("antigravity-oauth-token"),
+                gemini
+                    .join("antigravity-ide")
+                    .join("antigravity-oauth-token"),
+            ]
+            .into_iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+        }
         "opencode" => {
             let config = std::env::var_os("XDG_CONFIG_HOME")
                 .map(PathBuf::from)
@@ -896,6 +917,12 @@ fn scan_roots(
                 .into_iter()
                 .map(|root| root.to_string_lossy().into_owned()),
         );
+    }
+    if provider == "antigravity"
+        && reference.is_none()
+        && let Ok(paths) = crate::provider_paths::discovery_paths("antigravity")
+    {
+        roots.extend(paths);
     }
     let roots: Vec<String> = roots
         .into_iter()
@@ -2746,7 +2773,7 @@ impl Engine {
             let tx = self.store.write_transaction()?;
             let mut settings = self.store.settings()?;
             let mut changed = false;
-            for provider in ["cline", "kilo", "roo", "qoder", "qoder-cn"] {
+            for provider in ["cline", "kilo", "roo", "qoder", "qoder-cn", "antigravity"] {
                 if !machine_enabled(&settings, "local")
                     || !agent_enabled(&settings, provider)
                     || !selected(&settings, provider, "local")
@@ -2914,20 +2941,49 @@ impl Engine {
                         identity_roots.push(root);
                     }
                 }
+                let mut shared_agy_identity: Option<Option<AccountIdentity>> = None;
                 for root in &identity_roots {
                     if crate::qoder_family::is_qoder(&provider)
                         && Path::new(root).join("main.sqlite").is_file()
                     {
                         continue;
                     }
+                    let existing_source = before.sources.iter().find(|s| {
+                        s.provider == provider
+                            && s.host_id.as_deref().unwrap_or("local") == machine
+                            && source_root_matches(
+                                s,
+                                root,
+                                machine == "local",
+                                &loaded.aliases,
+                                true,
+                            )
+                    });
                     let source = Source {
                         provider: provider.clone(),
                         path: root.clone(),
                         host_id: (machine != "local").then(|| machine.clone()),
+                        agy_binary: existing_source
+                            .map(|s| s.agy_binary.clone())
+                            .unwrap_or_default(),
+                        quota_pre_command: existing_source
+                            .map(|s| s.quota_pre_command.clone())
+                            .unwrap_or_default(),
+                        proxy: existing_source.and_then(|s| s.proxy.clone()),
                         ..Default::default()
                     };
                     let identity = if crate::qoder_family::is_qoder(&provider) {
                         crate::subscriptions::qoder::inspect(&source, &before, "").ok()
+                    } else if machine == "local"
+                        && source.proxy.is_none()
+                        && source.quota_pre_command.is_empty()
+                        && crate::agy_auth::store::is_default_home(Path::new(root))
+                    {
+                        shared_agy_identity
+                            .get_or_insert_with(|| {
+                                crate::agy_identity::read(&source, &before).identity
+                            })
+                            .clone()
                     } else {
                         crate::agy_identity::read(&source, &before).identity
                     };
@@ -4362,6 +4418,46 @@ fn watched_files(provider: &str, settings: &Settings) -> Vec<PathBuf> {
     paths
 }
 
+fn local_proxy_signature(settings: &Settings, provider: &str) -> Value {
+    let source_proxies: Vec<_> = settings
+        .sources
+        .iter()
+        .filter(|s| s.provider == provider && s.host_id.is_none())
+        .map(|s| {
+            json!([
+                s.id,
+                s.proxy.as_ref().map(|p| &p.mode),
+                s.proxy.as_ref().map(|p| &p.url)
+            ])
+        })
+        .collect();
+    json!([settings.proxy.mode, settings.proxy.url, source_proxies])
+}
+
+/// Opaque hash of the active OS-keyring / file-backed Antigravity credential so
+/// `changed_local_targets` re-scans when the user signs in, refreshes, or switches
+/// accounts in Antigravity Desktop App / CLI without modifying watched files.
+fn local_antigravity_store_signature(settings: &Settings) -> String {
+    if std::env::var_os("PYTHONPATH").is_some_and(|v| !v.is_empty()) {
+        return String::new();
+    }
+    let root = scan_roots("antigravity", "local", settings, None)
+        .ok()
+        .and_then(|roots| roots.into_iter().next())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| crate::store::home().join(".gemini").join("antigravity-cli"));
+    match crate::agy_auth::store::read_active(&root) {
+        Ok(Some(cred)) => format!(
+            // Retry pre-upgrade expiry failures even though in-memory refresh leaves
+            // the client's stored credential and its file timestamps unchanged.
+            "cred:memory-refresh-v1:{}",
+            crate::agy_auth::files::credential_revision(&cred)
+        ),
+        Ok(None) => "none".into(),
+        Err(_) => "err".into(),
+    }
+}
+
 impl Engine {
     /// A never-checked target also needs discovery (for example a newly enabled agent).
     fn signature_changed(&self, key: &str, signature: &str) -> Result<bool> {
@@ -4391,12 +4487,19 @@ impl Engine {
             .iter()
             .filter(|p| p.machines && has_files(p.id) && agent_enabled(settings, p.id))
         {
+            let extra_sig = if p.id == "antigravity" {
+                local_antigravity_store_signature(settings)
+            } else {
+                String::new()
+            };
             if self.signature_changed(
                 &format!("{}:local", p.id),
                 &hash(
                     &json!([
                         file_signature(&watched_files(p.id, settings)),
-                        source_signature(settings, p.id, "local")
+                        source_signature(settings, p.id, "local"),
+                        local_proxy_signature(settings, p.id),
+                        extra_sig
                     ])
                     .to_string(),
                 ),
@@ -4557,10 +4660,21 @@ impl Engine {
             let mut next = row.clone();
             let mut identity_changed = false;
             let observation = if row.config_path.starts_with("native-cli:") {
+                let existing_source = row
+                    .source_id
+                    .as_ref()
+                    .and_then(|id| settings.sources.iter().find(|s| s.id == *id));
                 let source = Source {
                     provider: row.provider.clone(),
                     path: row.root.clone(),
                     host_id: (row.machine_id != "local").then(|| row.machine_id.clone()),
+                    agy_binary: existing_source
+                        .map(|s| s.agy_binary.clone())
+                        .unwrap_or_default(),
+                    quota_pre_command: existing_source
+                        .map(|s| s.quota_pre_command.clone())
+                        .unwrap_or_default(),
+                    proxy: existing_source.and_then(|s| s.proxy.clone()),
                     ..Default::default()
                 };
                 let identity = if crate::qoder_family::is_qoder(&row.provider) {

@@ -77,6 +77,17 @@ fn resolve(
             .to_string_lossy()
             .into_owned());
     }
+    if provider == "antigravity" && !remote {
+        let gemini = crate::store::home().join(".gemini");
+        let cli = gemini.join("antigravity-cli");
+        if !cli.is_dir() {
+            for candidate in [gemini.join("antigravity"), gemini.join("antigravity-ide")] {
+                if candidate.is_dir() {
+                    return Ok(candidate.to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
     let variable = match provider {
         "claude" => Some("CLAUDE_CONFIG_DIR"),
         "kimi" => Some("KIMI_CODE_HOME"),
@@ -122,6 +133,25 @@ pub(crate) fn discovery_paths(provider: &str) -> Result<Vec<String>> {
         if desktop.join("main.sqlite").is_file() {
             paths.push(desktop.to_string_lossy().into_owned());
         }
+    }
+    if provider == "antigravity" {
+        let gemini = crate::store::home().join(".gemini");
+        for dir in [
+            gemini.join("antigravity-cli"),
+            gemini.join("antigravity"),
+            gemini.join("antigravity-ide"),
+        ] {
+            if dir.is_dir() {
+                let text = dir.to_string_lossy().into_owned();
+                if !paths
+                    .iter()
+                    .any(|existing| crate::store::expand(existing) == dir)
+                {
+                    paths.push(text);
+                }
+            }
+        }
+        return Ok(paths);
     }
     let extension = match provider {
         "cline" => "saoudrizwan.claude-dev",
