@@ -464,7 +464,7 @@ mod tests {
          -> Vec<Value> {
             let request = json!({"protocol":2,"path":home,"provider":"qoder-cn","cursors":cursors,"qoderModelOverrides":overrides,"qoderModelIds":catalog.iter().map(|p| &p.id).collect::<Vec<_>>()});
             let output = std::process::Command::new("python3")
-                .args(["-c", "import json,pathlib,sys;p=pathlib.Path(sys.argv[1]);exec(compile((p/'remote_history.py').read_text(),'<history>','exec'),{'__name__':'__main__','REQUEST':json.loads(sys.argv[2])})"])
+                .args(["-c", "import json,pathlib,sys;p=pathlib.Path(sys.argv[1]);exec(compile((p/'remote_history.py').read_text(encoding='utf-8'),'<history>','exec'),{'__name__':'__main__','REQUEST':json.loads(sys.argv[2])})"])
                 .arg(&scripts).arg(request.to_string()).output().unwrap();
             assert!(
                 output.status.success(),

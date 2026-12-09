@@ -358,7 +358,7 @@ class NativeDatabaseTests(unittest.TestCase):
             with write_database(path) as db:
                 db.executescript((ROOT / 'crates/core/tests/fixtures/workbuddy/workbuddy.sql').read_text())
             request = json.dumps(dict(protocol=2, path=directory, provider='workbuddy', cursors={}))
-            driver = "import json,pathlib,sys;p=pathlib.Path(sys.argv[1]);exec(compile((p/'remote_history.py').read_text(),'<embedded-history>','exec'),{'__name__':'__main__','REQUEST':json.loads(sys.argv[2]),'NATIVE_DATABASE_SCRIPT':(p/'native_database_remote.py').read_text()})"
+            driver = "import json,pathlib,sys;p=pathlib.Path(sys.argv[1]);exec(compile((p/'remote_history.py').read_text(encoding='utf-8'),'<embedded-history>','exec'),{'__name__':'__main__','REQUEST':json.loads(sys.argv[2]),'NATIVE_DATABASE_SCRIPT':(p/'native_database_remote.py').read_text(encoding='utf-8')})"
             output = subprocess.run([sys.executable, '-c', driver, str(ROOT / 'scripts'), request], capture_output=True, text=True, check=True)
             self.assertNotIn('PRIVATE', output.stdout)
             frames = [json.loads(line) for line in output.stdout.splitlines()]
