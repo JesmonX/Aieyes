@@ -759,6 +759,9 @@ mod tests {
                         }
                         Err(error) => panic!("{error}"),
                     };
+                    // macOS inherits the listener's nonblocking mode on accepted
+                    // sockets. Read each request with the timeout below instead.
+                    stream.set_nonblocking(false).unwrap();
                     stream
                         .set_read_timeout(Some(Duration::from_secs(5)))
                         .unwrap();
