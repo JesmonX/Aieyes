@@ -332,8 +332,8 @@ fn worker(root: &Path) {
         settings
             .accounts
             .iter()
-            .map(|a| quota_sources(&settings, a).len())
-            .sum::<usize>(),
+            .filter(|a| !quota_sources(&settings, a).is_empty())
+            .count(),
         2
     );
     let start = state.lock().unwrap().seen.len();

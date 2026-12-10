@@ -129,6 +129,88 @@ fn records(target: &Session) -> Vec<Value> {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
+fn automation_claim_waits_for_wal_writer_and_checks_the_latest_session() {
+    // A deferred WAL reader cannot upgrade while another connection is writing.
+    // Release that writer only when SQLite waits for it, without timing sleeps.
+    type WriterRelease = (mpsc::Sender<()>, mpsc::Receiver<()>);
+    thread_local! {
+        static WRITER: std::cell::RefCell<Option<WriterRelease>> = const { std::cell::RefCell::new(None) };
+    }
+    for session_change in ["unchanged", "resumed", "removed"] {
+        let (_dir, store, source) = fixture();
+        let mut c = enabled(&store, true);
+        c.allow_terminal = true;
+        config::write(&store.db, &c).unwrap();
+        let target = observe(&store, live(&source, Phase::Complete));
+        store.db.execute(
+            "INSERT INTO channel_commands(id,epoch,session_id,expected,body,reply_to,at,status) VALUES('automation-fixture',?1,?2,?3,'Continue','',?4,'automation')",
+            params![c.epoch, target.session.id, target.state_key, now()],
+        ).unwrap();
+
+        let path = store.root.join("aieyes.sqlite");
+        let (held_tx, held_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            let mut db = rusqlite::Connection::open(path).unwrap();
+            let tx = db
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .unwrap();
+            tx.execute("INSERT INTO kv VALUES('automation-writer-fixture','1')", [])
+                .unwrap();
+            if session_change == "resumed" {
+                tx.execute("UPDATE channel_sessions SET state_key='new-turn',payload=json_set(payload,'$.stateKey','new-turn')", [])
+                    .unwrap();
+            } else if session_change == "removed" {
+                tx.execute("DELETE FROM channel_sessions", []).unwrap();
+            }
+            held_tx.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            tx.commit().unwrap();
+            let _ = done_tx.send(());
+        });
+        held_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        WRITER.with(|slot| *slot.borrow_mut() = Some((release_tx.clone(), done_rx)));
+        store
+            .db
+            .busy_handler(Some(|_| {
+                WRITER.with(|slot| {
+                    slot.borrow_mut().take().is_some_and(|(release, done)| {
+                        release.send(()).is_ok()
+                            && done.recv_timeout(Duration::from_secs(5)).is_ok()
+                    })
+                })
+            }))
+            .unwrap();
+        let claimed = control::take_automation(&store);
+        // Also release on failure: the old deferred upgrade skips the busy handler.
+        let _ = release_tx.send(());
+        writer.join().unwrap();
+        store.db.busy_handler(None).unwrap();
+        WRITER.with(|slot| slot.borrow_mut().take());
+
+        let claimed = claimed.unwrap();
+        let status: String = store
+            .db
+            .query_row(
+                "SELECT status FROM channel_commands WHERE id='automation-fixture'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        if session_change != "unchanged" {
+            assert!(claimed["job"].is_null(), "{claimed}");
+            assert_eq!(status, "blocked");
+        } else {
+            assert_eq!(claimed["job"]["id"], "automation-fixture");
+            assert_eq!(status, "dispatching");
+        }
+        assert!(control::take_automation(&store).unwrap()["job"].is_null());
+    }
+}
+
+#[test]
 fn disabled_channel_collects_no_content_and_returns_no_credentials() {
     let (_dir, store, source) = fixture();
     let s = live(&source, Phase::NeedsInput);

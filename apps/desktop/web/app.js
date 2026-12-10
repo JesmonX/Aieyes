@@ -1389,7 +1389,7 @@ function quotaCard(q, visibleAccounts = 1, ring = false) {
   let expanded = ring;try {const stored = localStorage.getItem('quota.expanded.v2.' + (PANEL ? 'panel.' : 'detail.') + key);if (collapsible && stored != null) expanded = stored === 'true';} catch (_) {}
 
   let windows = '<div class="quota-windows">' + q.windows.map(windowHTML).join('') + '</div>';
-  if (quotaGroupsWindows(q)) {
+  if (quotaGroupsWindows(q) && q.windows.length) {
     const groups = AieyesQuotaRings.windowSets(q).map(({label, windows}) => [label, windows]);
     windows = `<div class="agy-groups">${[...groups].map(([group, rows]) => `<div class="agy-group" data-quota-type="${escapeHTML(AieyesQuotaRings.windowType(q, rows[0]).id)}"><div class="agy-group-head">${AieyesQuotaRings.groupIconHTML(group)}<strong title="${escapeHTML(group)}">${escapeHTML(group)}</strong></div><div class="agy-windows">${rows.sort((a, b) => (a.windowMinutes ?? 0) - (b.windowMinutes ?? 0)).map((w) => windowHTML({ ...w, name: w.windowMinutes === window.AieyesContract.windows.week ? '7d' : w.windowMinutes === window.AieyesContract.windows.fiveHour ? '5h' : w.name })).join('')}</div>${estimateEntry(q, records.filter((e) => e.groupId === (rows[0]?.groupId || group)), rows[0]?.groupId || group)}</div>`).join('')}</div>`;
   }

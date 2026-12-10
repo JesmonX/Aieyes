@@ -3381,6 +3381,8 @@ pub(crate) fn status_rows(settings: &Settings) -> Vec<Value> {
         Some(json!({"accountKey":key,"sourceId":format!("native-{}",r.id),"nativeConnectionId":r.id,"machineId":r.machine_id,"current":if r.status=="observed"&&available(settings,r){Some(true)}else{None},"credential":if r.machine_fingerprint==hash(&host_signature(settings,&r.machine_id).to_string()){Some(r.has_credential&&r.status!="remembered")}else{None},"checkedAt":r.checked_at,"note":r.note,"status":r.status,"error":if r.status=="stale"{Some(&r.note)}else{None}}))
     }).collect()
 }
+/// Ordered alternatives for one account; the reader stops after the first success.
+/// Shared pools owned by another account remain shadowed, not queried twice.
 pub(crate) fn quota_sources(settings: &Settings, account: &Account) -> Vec<Source> {
     let mut sources = settings
         .native_connections
@@ -3430,14 +3432,16 @@ pub(crate) fn quota_sources(settings: &Settings, account: &Account) -> Vec<Sourc
             };
             let priority = native_priority(r);
             (
-                r.upstream_identity.clone(),
                 r.token_expired_at.is_some(),
+                // OMP's active database precedes its legacy JSON copy, which
+                // remains available if the database cannot be read.
+                r.provider == "omp" && priority > 0,
                 priority,
                 source,
             )
         })
         .collect::<Vec<_>>();
-    sources.sort_by_key(|(_, expired, priority, s)| {
+    sources.sort_by_key(|(expired, legacy, priority, s)| {
         let preferred = account.quota_source_id.as_ref().is_some_and(|id| {
             *id == s.id
                 || settings
@@ -3445,13 +3449,16 @@ pub(crate) fn quota_sources(settings: &Settings, account: &Account) -> Vec<Sourc
                     .iter()
                     .any(|r| s.id == format!("native-{}", r.id) && r.source_id.as_ref() == Some(id))
         });
-        (*expired, !preferred, *priority, s.host_id.is_some())
+        (
+            *expired,
+            *legacy,
+            !preferred,
+            *priority,
+            s.host_id.is_some(),
+        )
     });
-    // The same server login seen through several native files or machines is one target.
-    let mut seen = BTreeSet::new();
     sources
         .into_iter()
-        .filter(|(upstream, _, _, _)| upstream.as_ref().is_none_or(|u| seen.insert(u.clone())))
         .map(|(_, _, _, source)| source)
         .collect()
 }
@@ -3541,6 +3548,7 @@ fn shadowing<'a>(settings: &'a Settings, r: &NativeConnection) -> Option<&'a Nat
     };
     settings.native_connections.iter().find(|o| {
         o.id != r.id
+            && o.account_key != r.account_key
             && o.upstream_identity.as_ref() == Some(upstream)
             && o.has_credential
             && o.token_expired_at.is_none()
@@ -4917,7 +4925,7 @@ mod tests {
         assert!(quota_sources(&settings, &account).is_empty());
     }
     #[test]
-    fn the_same_upstream_login_is_one_quota_target() {
+    fn the_same_upstream_login_keeps_alternative_quota_locations() {
         let account = Account {
             id: "account".into(),
             provider: "codex".into(),
@@ -4955,7 +4963,7 @@ mod tests {
             .into_iter()
             .map(|s| s.id)
             .collect();
-        assert_eq!(ids, ["native-a", "native-c", "native-d"]);
+        assert_eq!(ids, ["native-a", "native-b", "native-c", "native-d"]);
     }
     #[test]
     fn another_clients_copy_of_a_native_login_is_not_queried_twice() {

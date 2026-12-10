@@ -172,6 +172,224 @@ print(json.dumps({
     (root, engine, source)
 }
 
+fn native_fallback_fixture() -> (tempfile::TempDir, Engine, Source) {
+    let (root, engine, mut source) = identity_fixture();
+    source.account_id.clear();
+    let mut settings = engine.store.settings().unwrap();
+    let identity = format!("google:{}", hash("fixture-subject"));
+    let reference = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    settings.agents = vec![AgentConfiguration {
+        provider: "antigravity".into(),
+        enabled: true,
+        machine_ids: vec!["local".into()],
+    }];
+    settings.sources = vec![
+        source.clone(),
+        Source {
+            id: "old-source".into(),
+            provider: "antigravity".into(),
+            path: root.path().join("old-home").to_string_lossy().into(),
+            enabled: false,
+            agy_home_id: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
+            ..Default::default()
+        },
+    ];
+    let account = &mut settings.accounts[0];
+    account.name = "My existing account".into();
+    account.identity_key = Some(identity.clone());
+    account.quota_source_id = Some("old-source".into());
+    account.quota_profile_id = Some(reference.into());
+    account.connections = vec![AccountConnection {
+        source_id: "old-source".into(),
+        profile_id: Some(reference.into()),
+    }];
+    settings.native_connections = vec![aieyes_core::account_scan::NativeConnection {
+        id: "current-login".into(),
+        provider: "antigravity".into(),
+        machine_id: "local".into(),
+        machine_fingerprint: hash("null"),
+        source_id: Some(source.id.clone()),
+        source_path: source.path.clone(),
+        root: source.path.clone(),
+        config_path: format!("native-cli:antigravity:{}", source.path),
+        kind: "login".into(),
+        account_key: Some("antigravity:existing-id".into()),
+        identity_key: Some(identity),
+        has_credential: true,
+        status: "observed".into(),
+        ..Default::default()
+    }];
+    engine.store.save_settings(&settings).unwrap();
+    (root, engine, source)
+}
+
+#[test]
+fn quota_falls_back_from_unavailable_managed_profile_without_recreating_account() {
+    let (root, mut engine, _) = native_fallback_fixture();
+    let before = serde_json::to_value(engine.store.settings().unwrap()).unwrap();
+    let credential_path = root.path().join(".gemini/antigravity-oauth-token");
+    let credential_before = std::fs::read(&credential_path).unwrap();
+    let failed = json!({"accountId":"existing-id","provider":"antigravity","name":"My existing account","windows":[],"error":"账户所在机器已停用或未连接","updatedAt":0});
+    engine
+        .store
+        .db
+        .execute(
+            "INSERT INTO quotas(account_key,payload) VALUES('antigravity:existing-id',?1)",
+            [failed.to_string()],
+        )
+        .unwrap();
+
+    let rows = engine
+        .call(
+            "quotas.refresh",
+            json!({"accountKey":"antigravity:existing-id","dueOnly":true}),
+        )
+        .unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert!(rows[0]["error"].is_null(), "{rows}");
+    assert_eq!(rows[0]["accountId"], "existing-id");
+    assert_eq!(rows[0]["name"], "My existing account");
+    assert_eq!(rows[0]["sourceId"], "native-current-login");
+    assert_eq!(rows[0]["identity"]["email"], "account@example.test");
+    assert!((rows[0]["windows"][0]["usedPercent"].as_f64().unwrap() - 30.0).abs() < 1e-6);
+    assert!(!rows.to_string().contains("fake-private"));
+    assert_eq!(
+        serde_json::to_value(engine.store.settings().unwrap()).unwrap(),
+        before
+    );
+    assert_eq!(std::fs::read(credential_path).unwrap(), credential_before);
+}
+
+#[test]
+fn quota_fallback_respects_requested_source_and_paused_machine() {
+    let (_root, mut engine, source) = native_fallback_fixture();
+    let restricted = engine
+        .call(
+            "quotas.refresh",
+            json!({"accountKey":"antigravity:existing-id","sourceId":"old-source"}),
+        )
+        .unwrap();
+    assert_eq!(restricted[0]["error"], "账户所在机器已停用或未连接");
+    assert_eq!(restricted[0]["windows"], json!([]));
+
+    let current = engine
+        .call(
+            "quotas.refresh",
+            json!({"accountKey":"antigravity:existing-id","sourceId":source.id}),
+        )
+        .unwrap();
+    assert!(current[0]["error"].is_null(), "{current}");
+    assert_eq!(current[0]["sourceId"], "native-current-login");
+
+    let mut settings = engine.store.settings().unwrap();
+    settings.local_device_enabled = false;
+    engine.store.save_settings(&settings).unwrap();
+    let paused = engine
+        .call(
+            "quotas.refresh",
+            json!({"accountKey":"antigravity:existing-id"}),
+        )
+        .unwrap();
+    assert_eq!(paused, json!([]), "A paused machine must not be queried");
+}
+
+#[test]
+fn quota_fallback_rejects_a_native_login_that_changed_identity() {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    let (root, mut engine, _) = native_fallback_fixture();
+    let path = root.path().join(".gemini/antigravity-oauth-token");
+    let mut credential: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let claims = URL_SAFE_NO_PAD.encode(json!({"iss":"https://accounts.google.com","sub":"another-subject","email":"other@example.test","email_verified":true}).to_string());
+    credential["id_token"] = json!(format!("h.{claims}.s"));
+    std::fs::write(&path, credential.to_string()).unwrap();
+
+    let rows = engine
+        .call(
+            "quotas.refresh",
+            json!({"accountKey":"antigravity:existing-id"}),
+        )
+        .unwrap();
+    assert_eq!(rows[0]["error"], "原生登录账户已变化，正在重新识别");
+    assert_eq!(rows[0]["accountId"], "existing-id");
+    assert_eq!(rows[0]["windows"], json!([]));
+    assert!(rows[0]["identity"].is_null());
+    assert_eq!(engine.store.settings().unwrap().accounts.len(), 1);
+}
+
+#[test]
+fn native_quota_keeps_other_locations_of_the_same_login_as_fallbacks() {
+    // A known login can stop being readable between scans. Its other native
+    // location must survive deduplication, including an explicit source choice.
+    for requested in [None, Some("native-current-login"), Some("source-alias")] {
+        let (root, mut engine, source) = native_fallback_fixture();
+        let mut settings = engine.store.settings().unwrap();
+        let attempts = root.path().join("failed-location-attempts");
+        let mut unavailable = source.clone();
+        unavailable.id = "unavailable-native-source".into();
+        unavailable.path = root
+            .path()
+            .join("unavailable-home")
+            .to_string_lossy()
+            .into();
+        unavailable.quota_pre_command = format!(
+            "printf x >> {}\nexit 1",
+            aieyes_core::process::quote(&attempts.to_string_lossy())
+        );
+        settings.native_connections[0].upstream_identity =
+            settings.native_connections[0].identity_key.clone();
+        let mut row = settings.native_connections[0].clone();
+        row.id = "unavailable-login".into();
+        row.source_id = Some(unavailable.id.clone());
+        row.source_path = unavailable.path.clone();
+        row.root = unavailable.path.clone();
+        row.config_path = format!("native-cli:antigravity:{}", unavailable.path);
+        settings.sources.push(unavailable);
+        settings.native_connections.insert(0, row);
+        engine.store.save_settings(&settings).unwrap();
+        let before = serde_json::to_value(engine.store.settings().unwrap()).unwrap();
+        let requested = requested.map(|id| {
+            if id == "source-alias" {
+                source.id.as_str()
+            } else {
+                id
+            }
+        });
+
+        let rows = engine
+            .call(
+                "quotas.refresh",
+                json!({"accountKey":"antigravity:existing-id","sourceId":requested}),
+            )
+            .unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert!(rows[0]["error"].is_null(), "{requested:?}: {rows}");
+        assert_eq!(rows[0]["sourceId"], "native-current-login");
+        assert_eq!(rows[0]["accountId"], "existing-id");
+        assert!(!rows[0]["windows"].as_array().unwrap().is_empty());
+        assert_eq!(attempts.exists(), requested.is_none());
+        assert_eq!(
+            serde_json::to_value(engine.store.settings().unwrap()).unwrap(),
+            before
+        );
+
+        // A successful first choice must not query the remaining copy.
+        if requested.is_none() {
+            std::fs::remove_file(&attempts).unwrap();
+            settings.native_connections.swap(0, 1);
+            engine.store.save_settings(&settings).unwrap();
+            let rows = engine
+                .call(
+                    "quotas.refresh",
+                    json!({"accountKey":"antigravity:existing-id"}),
+                )
+                .unwrap();
+            assert!(rows[0]["error"].is_null(), "{rows}");
+            assert_eq!(rows[0]["sourceId"], "native-current-login");
+            assert!(!attempts.exists());
+        }
+    }
+}
+
 #[test]
 fn login_persists_identity_before_success_and_retains_it_on_later_query_failure() {
     let (root, mut engine, source) = identity_fixture();

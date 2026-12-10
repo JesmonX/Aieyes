@@ -172,20 +172,33 @@ fn copilot_quota_prefers_environment_over_files_on_each_host_and_keeps_explicit_
                 ..Default::default()
             });
         }
-        for expected in ["copilot", "gh", "github", "disk"] {
+        let priority = ["copilot", "gh", "github", "disk"];
+        for (index, expected) in priority.iter().enumerate() {
             let selected = quota_sources(&settings, &account);
-            assert_eq!(selected.len(), 1, "one quota pool per GitHub user");
+            let mut alternatives: Vec<_> = priority[index..]
+                .iter()
+                .map(|id| format!("native-{id}"))
+                .collect();
+            if machine == "local" {
+                alternatives.push("native-granted".into());
+            }
+            assert_eq!(
+                selected.iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
+                alternatives
+            );
             assert_eq!(selected[0].id, format!("native-{expected}"));
             assert_eq!(
                 selected[0].host_id.as_deref(),
                 (machine == "ssh").then_some("ssh")
             );
-            if expected == "copilot" {
+            if *expected == "copilot" {
                 account.quota_source_id = Some("native-disk".into());
                 assert_eq!(quota_sources(&settings, &account)[0].id, "native-disk");
                 account.quota_source_id = None;
             }
-            settings.native_connections.retain(|row| row.id != expected);
+            settings
+                .native_connections
+                .retain(|row| row.id != *expected);
         }
     }
 }

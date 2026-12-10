@@ -239,8 +239,11 @@ fn gemini_pool_owner_prefers_usable_database_then_legacy_without_summing_clients
         .unwrap()
         .quota_source_id = Some("native-a-json".into());
     assert_eq!(
-        quota_sources(&settings, &account)[0].id,
-        "native-z-database"
+        quota_sources(&settings, &account)
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect::<Vec<_>>(),
+        ["native-z-database", "native-a-json"]
     );
     let pi = settings
         .accounts
@@ -252,8 +255,8 @@ fn gemini_pool_owner_prefers_usable_database_then_legacy_without_summing_clients
         settings
             .accounts
             .iter()
-            .map(|a| quota_sources(&settings, a).len())
-            .sum::<usize>(),
+            .filter(|a| !quota_sources(&settings, a).is_empty())
+            .count(),
         2
     );
     assert_ne!(

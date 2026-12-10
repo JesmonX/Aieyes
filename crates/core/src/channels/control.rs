@@ -797,6 +797,9 @@ pub(super) fn take_automation(store: &Store) -> Result<Value> {
     if !cfg!(target_os = "macos") || !c.enabled || !c.allow_terminal || c.owner.is_none() {
         return Ok(json!({"job":null}));
     }
+    // Acquire the writer before reading the command/session snapshot: a WAL
+    // reader cannot upgrade after another observer or importer commits.
+    let tx = store.write_transaction()?;
     let Some(command) = db::pending_commands(&store.db, &c.epoch, "automation")?
         .into_iter()
         .next()
@@ -805,11 +808,11 @@ pub(super) fn take_automation(store: &Store) -> Result<Value> {
     };
     let Some(target) = db::session(&store.db, &c.epoch, &command.session_id)? else {
         store.db.execute("UPDATE channel_commands SET status='blocked',reason='原会话已不可用' WHERE id=?1 AND status='automation'",[command.id])?;
+        tx.commit()?;
         return Ok(json!({"job":null}));
     };
     let lease = random_id()?;
     let receipt = json!({"adapter":"macos","lease":lease});
-    let tx = store.db.unchecked_transaction()?;
     if target.state_key != command.expected
         || now() - target.observed_at > 20
         || source(&store.settings()?, &target).is_err()

@@ -55,6 +55,18 @@ function fixture(){
   for(const surface of ['index.html','floating.html']){
    const page=await browser.newPage({viewport:{width:surface==='floating.html'?450:1120,height:760}}),errors=[];
    page.on('pageerror',e=>errors.push(String(e)));await page.addInitScript(fixture);await page.goto(`http://127.0.0.1:${server.address().port}/${surface}`);await page.waitForFunction(()=>typeof state!=='undefined'&&state.dashboard&&!state.busy);
+   const originalGroupedQuota=await page.evaluate(()=>structuredClone(quotaFixture.rows[1]));
+   for(const empty of [{error:null,meters:[]},{error:'额度查询失败，请重试',meters:[]},{error:null,meters:[{id:'ai-credits',label:'AI Credits',used:0,usedKnown:false,remaining:250,unit:'credits'}]}]){
+     await page.evaluate(async empty=>{Object.assign(quotaFixture.rows[1],{windows:[],...empty});await loadDashboard();},empty);
+     const card=page.locator('[data-quota="antigravity:a"]:visible');await card.waitFor({state:'visible'});
+     assert.equal(await card.locator('.agy-group').count(),0,'Empty grouped quotas do not create a model group');
+     assert.equal(await page.locator('[data-quota="codex:c"]:visible').count(),1,'An empty grouped quota preserves other accounts');
+     assert.equal(await page.locator('.overview-usage:visible').count(),1,'An empty grouped quota preserves the overview');
+     assert.equal(await card.locator('[data-retry-quota]').count(),empty.error?1:0,'Failed empty quotas retain retry');
+     if(empty.error)assert.match(await card.locator('.error-detail').textContent(),/额度查询失败/);
+     assert.equal(await card.locator('.quota-meter').count(),empty.meters.length,'Meter-only grouped quotas retain their balance');
+   }
+   await page.evaluate(async original=>{quotaFixture.rows[1]=original;await loadDashboard();},originalGroupedQuota);
    const agy=page.locator('[data-quota="antigravity:a"]:visible');await agy.waitFor({state:'visible'});
    assert.equal(await agy.locator('.agy-group').count(),3);
    if(surface==='floating.html'){

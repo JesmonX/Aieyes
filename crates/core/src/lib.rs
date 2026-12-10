@@ -239,7 +239,9 @@ impl Engine {
                     .as_str()
                     .is_none_or(|key| format!("{}:{}", a.provider, a.id) == key)
         }) {
-            if !account.profile_refs().is_empty() {
+            let managed = !account.profile_refs().is_empty();
+            let mut last = None;
+            if managed {
                 let snapshot = if account.provider == "antigravity" {
                     agy_auth::read_quota_at(account, &settings, params["sourceId"].as_str())
                 } else {
@@ -252,14 +254,20 @@ impl Engine {
                     error: Some(e.to_string()),
                     ..Default::default()
                 });
-                result.push(snapshot);
-                continue;
+                if snapshot.error.is_none() {
+                    result.push(snapshot);
+                    continue;
+                }
+                // A saved profile may belong to a removed or paused machine.
+                // Keep the account and try its verified native logins below.
+                last = Some(snapshot);
             }
             let mut sources: Vec<_> = settings
                 .sources
                 .iter()
                 .filter(|s| {
-                    settings.source_enabled(s)
+                    !managed // Managed readers already tried the bound legacy sources.
+                        && settings.source_enabled(s)
                         && s.provider == account.provider
                         && s.account_id == account.id
                         && params["sourceId"].as_str().is_none_or(|id| s.id == id)
@@ -274,7 +282,6 @@ impl Engine {
                     s.host_id.is_some(),
                 )
             });
-            let mut last = None;
             for source in sources {
                 let auth_revision = accounts::status_revision(&self.store, source)?;
                 match quota::read(source, &settings) {
