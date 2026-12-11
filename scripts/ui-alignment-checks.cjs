@@ -65,7 +65,7 @@ async function verifyTrendLabels(page,platform,width) {
 
 module.exports=async function verifyAlignment({browser,url,data,installFixture,out}) {
   for(const platform of ['windows','linux']) {
-    const context=await browser.newContext({viewport:{width:1294,height:840},reducedMotion:'reduce'});
+    const context=await browser.newContext({viewport:{width:1294,height:840},locale:'zh-CN',reducedMotion:'reduce'});
     await context.addInitScript(installFixture,{...data,platform});
     const page=await context.newPage(),errors=[];
     page.on('pageerror',error=>errors.push(String(error)));
