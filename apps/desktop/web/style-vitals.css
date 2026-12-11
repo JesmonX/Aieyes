@@ -333,9 +333,6 @@ html[data-style=vitals][data-platform=windows] :where(dialog, .win-select-menu, 
   border-color: var(--v-edge-strong);
 }
 
-/* Inter sets Latin a little wider than HarmonyOS; fit-content capsules keep their original width. */
-:root[data-style=vitals] .agent-selector button:not([data-scroll-tabs]) { letter-spacing: -.025em; }
-
 /* 对比度修正（浅色）：浅蓝底上的强调文字和浅底上的绿色百分比原来只有 4.2–4.3:1 */
 :root[data-style=vitals]:not([data-theme=dark]) { --v-ok: #086c3a; }
 :root[data-style=vitals]:not([data-theme=dark]) button.tinted { color: #075683; }

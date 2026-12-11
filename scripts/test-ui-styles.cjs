@@ -5,7 +5,7 @@ const { chromium } = require('../apps/desktop/node_modules/playwright');
 const { createPreviewServer } = require('./desktop-preview/server.cjs');
 const STYLES = ['glass', 'hud', 'console', 'vitals'];
 // Blocks whose boxes must not move when the style changes (appearance only).
-const BLOCKS = ['aside', 'main', 'main > header', '#live-sessions', '#content > *', '.card', '.stat', '.quota-card', '.quota-window', '.resource-bar', 'aside nav button', '.agent-selector button'];
+const BLOCKS = ['aside', 'main', 'main > header', '#live-sessions', '#content > *', '.card', '.stat', '.quota-card', '.quota-window', '.resource-bar', 'aside nav button', '.agent-selector', '.agent-selector button'];
 
 async function open(browser, origin, { platform = 'windows', reducedMotion = 'no-preference' } = {}) {
   const page = await browser.newPage({ viewport: { width: 1500, height: 1100 }, reducedMotion });
@@ -25,7 +25,8 @@ const pick = async (frame, id) => {
   await frame.locator(`[data-style-choice=${id}]`).first().click();
   await frame.waitForFunction((id) => document.documentElement.dataset.style === id && !state.themeSaving, id);
 };
-const boxes = (frame) => frame.evaluate((selectors) => {
+const boxes = (frame) => frame.evaluate(async (selectors) => {
+  await document.fonts.ready;
   const out = {};
   for (const selector of selectors) document.querySelectorAll(selector).forEach((el, i) => {const r = el.getBoundingClientRect();if (r.width || r.height) out[selector + '#' + i] = [r.x, r.y, r.width, r.height].map(Math.round);});
   return out;
@@ -72,6 +73,7 @@ const cascade = (frame) => frame.evaluate(async () => {
       seen.add(JSON.stringify([motion.duration, motion.frames[0].transform, motion.frames[0].clipPath ?? null, motion.frames.length]));
       await frame.evaluate(() => new Promise((r) => setTimeout(r, 1200)));
       const after = await boxes(frame);
+      assert.equal(after['.agent-selector#0'][2], before['.agent-selector#0'][2], `${id}: the Agent filter keeps its width`);
       const moved = Object.keys(before).filter((key) => after[key] && Math.max(...before[key].map((v, i) => Math.abs(v - after[key][i]))) > 4);
       assert.deepEqual(moved, [], `${id}: blocks keep their place`);
       assert.deepEqual(Object.keys(before).filter((key) => !after[key]), [], `${id}: no block disappears`);

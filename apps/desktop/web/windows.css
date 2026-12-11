@@ -55,7 +55,7 @@ html[data-platform=windows][data-surface=panel] .panel-body .agent-selector { wi
 html[data-platform=windows] .agent-selector .tab-scroller { padding:3px; gap:2px; }
 html[data-platform=windows][data-surface=panel] .panel-body .agent-selector .tab-scroller { padding:2px; gap:2px; }
 html[data-platform=windows] .agent-selector > [data-scroll-tabs] { border-radius:var(--radius-pill); }
-html[data-platform=windows] .agent-selector button:not([data-scroll-tabs]) { min-height:28px; padding:4px 13px; border-radius:var(--radius-pill); }
+html[data-platform=windows] .agent-selector button:not([data-scroll-tabs]) { min-height:28px; padding:4px 13px; border-radius:var(--radius-pill); font-family:var(--font-windows-ui); }
 html[data-platform=windows][data-surface=panel] .panel-body .agent-selector button:not([data-scroll-tabs]) { min-height:24px; padding:3px 10px; }
 html[data-platform=windows] .settings-agent-selector .agent-common { flex-basis:auto; gap:2px; }
 @container agent-settings (max-width:720px) {

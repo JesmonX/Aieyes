@@ -353,7 +353,8 @@
 :root { --soft:color-mix(in srgb,var(--accent) 10%,transparent); --count-badge:var(--soft); --accent-text:var(--accent-deep); --card-fill:var(--panel); }
 :root:not([data-surface=panel]) { --card-fill:var(--detail-card); --window-base:var(--detail-window); }
 :root[data-platform=windows] {
-  --font-ui:"Aieyes HarmonyOS Sans SC","Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif;
+  --font-windows-ui:"Aieyes HarmonyOS Sans SC","Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif;
+  --font-ui:var(--font-windows-ui);
   --font-display:var(--font-ui);
   --font-body:14px;
   --font-secondary:12.5px;
