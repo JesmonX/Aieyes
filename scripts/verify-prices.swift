@@ -22,7 +22,7 @@ import Combine
     func wait() async { if !started { await withCheckedContinuation { continuation = $0 } } }
 }
 @main struct VerifyPrices {
-    @MainActor static func main() async {
+    @MainActor static func main() async throws {
         let gate = PriceReadGate()
         let catalog = PriceCatalog(fetch: { try await gate.read() })
         let old = ModelPrice(id: "vendor/old", name: "First model", input: 1e-6)
@@ -70,14 +70,23 @@ import Combine
         precondition(visibilityChanges == 2 && !model.isWindowVisible("panel"))
         withExtendedLifetime(visibility) {}
         if ProcessInfo.processInfo.environment["AIEYES_PRICING_ISOLATION"] == "1" {
+            let files = FileManager.default
+            let directory = files.temporaryDirectory.appendingPathComponent("aieyes-price-gate-" + UUID().uuidString, isDirectory: true)
+            try files.createDirectory(at: directory, withIntermediateDirectories: false)
+            defer { try? files.removeItem(at: directory) }
+            let release = directory.appendingPathComponent("release")
             let engine = EngineClient(), started = ReadStarted()
-            let blocking = Task { try await engine.call("test.block", as: Acknowledgement.self, onProgress: { _ in Task { @MainActor in started.signal() } }) }
+            let blocking = Task {
+                try await engine.call("test.block", params: ["releaseFile": release.path], as: Acknowledgement.self,
+                                      onProgress: { _ in Task { @MainActor in started.signal() } })
+            }
             await started.wait()
             let independent = PriceCatalog()
-            let before = Date(); await independent.load()
-            precondition(independent.prices.first?.id == "local/fixture" && Date().timeIntervalSince(before) < 0.3, "Price browsing queued behind an unrelated blocking request")
-            _ = try! await blocking.value
-            print("Independent price read completed under 300 ms while the main IPC stream was blocked for 1.5 s")
+            await independent.load()
+            try Data().write(to: release)
+            let result = try await blocking.value
+            precondition(independent.prices.first?.id == "local/fixture" && result.id == "completed", "Price browsing queued behind an unrelated blocking request")
+            print("Independent price read completed before the main IPC stream was released")
         }
         print("Price cache, in-flight invalidation, filtering, retained data on failure, retry and visibility deduplication passed")
     }
