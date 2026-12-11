@@ -1,4 +1,4 @@
-# Interactive Windows regression against the built app. Isolated data, no real accounts.
+﻿# Interactive Windows regression against the built app. Isolated data, no real accounts.
 param([string]$Binary = "$PSScriptRoot/../apps/desktop/src-tauri/target/release/aieyes-desktop.exe", [switch]$VerifyMaterials)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -171,11 +171,14 @@ function Choose-MenuItem([uint32]$Index,[string]$Expected) {
     Wait-For { [PanelProbe]::FindMenu($app.Id) -eq [IntPtr]::Zero } 'menu selection completes'
     Pump 200
 }
+$isZh=[Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'zh'
+$panelTitle=if($isZh){'Aieyes 面板'}else{'Aieyes Panel'}
+$expectedMenu=if($isZh){@('打开面板','设置…','桌宠设置','','检查更新','隐藏桌宠','','退出 Aieyes')}else{@('Open panel','Settings…','Pet settings','','Check for updates','Hide pet','','Quit Aieyes')}
 function Verify-PetMenu {
     Open-PetMenu
     $popup=[PanelProbe]::FindMenu($app.Id)
     $menu=[PanelProbe]::SendMessage($popup,0x1e1,[IntPtr]::Zero,[IntPtr]::Zero)
-    $expected=@('打开面板','设置…','桌宠设置','','检查更新','隐藏桌宠','','退出 Aieyes')
+    $expected=$expectedMenu
     Assert-That ([PanelProbe]::GetMenuItemCount($menu) -eq $expected.Count) 'native menu matches macOS entry count'
     for($index=0;$index -lt $expected.Count;$index++) {
         $label=New-Object Text.StringBuilder 256
@@ -187,7 +190,7 @@ function Verify-PetMenu {
     Wait-For { [PanelProbe]::FindMenu($app.Id) -eq [IntPtr]::Zero } 'outside click cancels menu'
     Pump 200
 }
-function Panel-Visible { $script:panel=[PanelProbe]::Find($app.Id,'Aieyes 面板',$false);return $script:panel -ne [IntPtr]::Zero -and [PanelProbe]::IsWindowVisible($script:panel) }
+function Panel-Visible { $script:panel=[PanelProbe]::Find($app.Id,$panelTitle,$false);return $script:panel -ne [IntPtr]::Zero -and [PanelProbe]::IsWindowVisible($script:panel) }
 function Panel-HasFocus {
     $foreground=[PanelProbe]::GetForegroundWindow()
     return $foreground -ne [IntPtr]::Zero -and [PanelProbe]::GetAncestor($foreground,2) -eq [PanelProbe]::GetAncestor($script:panel,2)
@@ -322,10 +325,10 @@ try {
     Verify-PetMenu
     Assert-That (Panel-Visible) 'canceling pet menu preserves open panel'
     Pet-Click;Wait-For {-not (Panel-Visible)} 'close before menu open action'
-    Choose-MenuItem 0 '打开面板'
+    Choose-MenuItem 0 $expectedMenu[0]
     Wait-For {Panel-Visible} 'native menu opens panel'
     Pet-Click;Wait-For {-not (Panel-Visible)} 'menu-opened panel closes'
-    foreach($entry in @(@(1,'设置…'),@(2,'桌宠设置'))) {
+    foreach($entry in @(@(1,$expectedMenu[1]),@(2,$expectedMenu[2]))) {
         Choose-MenuItem ([uint32]$entry[0]) ([string]$entry[1])
         Wait-For { $script:main=[PanelProbe]::Find($app.Id,'Aieyes',$false);$script:main -ne [IntPtr]::Zero -and [PanelProbe]::IsWindowVisible($script:main) } 'menu settings opens main window'
         $null=[PanelProbe]::SendMessage($script:main,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
@@ -337,12 +340,12 @@ try {
         Assert-That (-not (Panel-HasFocus)) 'floating material check runs on the inactive panel'
         Verify-Backdrop $script:panel 'floating' 3
         Pet-Click;Wait-For {-not (Panel-Visible)} 'close after native material check'
-        Choose-MenuItem 1 '设置…'
+        Choose-MenuItem 1 $expectedMenu[1]
         Wait-For { $script:main=[PanelProbe]::Find($app.Id,'Aieyes',$false);$script:main -ne [IntPtr]::Zero -and [PanelProbe]::IsWindowVisible($script:main) } 'main window appears'
         Verify-Backdrop $script:main 'main' 2
     }
     if($script:canHidePet) {
-        Choose-MenuItem 5 '隐藏桌宠'
+        Choose-MenuItem 5 $expectedMenu[5]
         Wait-For { -not [PanelProbe]::IsWindowVisible($script:pet) } 'native menu hides pet when tray is available'
         Assert-That (-not (Panel-Visible)) 'hiding pet also closes its panel'
         Assert-That ([PanelProbe]::SetWindowPos($script:pet,[IntPtr]::new(1),0,0,0,0,0x13)) 'demote hidden pet'
