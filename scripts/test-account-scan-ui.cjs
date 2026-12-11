@@ -16,7 +16,8 @@ function rpc(method,params={}){return new Promise((resolve,reject)=>{const id=++
 (async()=>{
  let browser,server;
  try{
-  const settings=await rpc('settings.get');for(const a of settings.agents){a.enabled=['codex','opencode'].includes(a.provider);a.machineIds=[];}settings.hosts=[{id:'paused',name:'暂停服务器',target:'fixture.invalid',enabled:false}];await rpc('settings.save',settings);
+  const settings=await rpc('settings.get');settings.appearance.language='zh-CN';
+  for(const a of settings.agents){a.enabled=['codex','opencode'].includes(a.provider);a.machineIds=[];}settings.hosts=[{id:'paused',name:'暂停服务器',target:'fixture.invalid',enabled:false}];await rpc('settings.save',settings);
   // The engine detects native logins at launch; run that pass once for the saved configuration.
   const detected=await rpc('accounts.autoScan');assert.equal(detected.addedAccounts,1);assert.equal(detected.addedConnections,2);assert(!JSON.stringify(detected).includes('PRIVATE-KEY'));
   assert.equal((await rpc('accounts.autoScan')).addedAccounts,0,'detecting again does not duplicate accounts');

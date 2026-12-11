@@ -7,6 +7,8 @@ export PATH="$HOME/.cargo/bin:$PATH"
 cargo build --workspace --locked
 python3 scripts/test-streaming-core.py
 build_native_app
+# Most verifiers assert Chinese UI copy. The localization verifier exercises the actual system default.
+export AIEYES_LANGUAGE=zh-CN
 MODEL_FIXTURE=$(mktemp -d "$PROJECT_DIR/.build/model-fixture.XXXXXX")
 trap 'rm -rf "$MODEL_FIXTURE"' EXIT HUP INT TERM
 target/debug/aieyes-core --data-dir "$MODEL_FIXTURE" --call settings.save '{"version":6,"sources":[],"accounts":[],"hosts":[]}' > /dev/null
@@ -19,7 +21,9 @@ build_native_verifier qoder-cli
 .build/verify-qoder-cli "$MODEL_FIXTURE/qoder-cli.json" "$MODEL_FIXTURE/settings.json"
 target/debug/aieyes-core --data-dir "$MODEL_FIXTURE" --call qoderCli.status '{"provider":"qoder-cn"}' > "$MODEL_FIXTURE/qoder-cn-cli.json"
 .build/verify-qoder-cli "$MODEL_FIXTURE/qoder-cn-cli.json" "$MODEL_FIXTURE/settings.json" qoder-cn
-for verifier in localization dock-presence palette selection sessions session-interaction session-focus chat-channels quota-notifications proxy; do
+build_native_verifier localization
+env -u AIEYES_LANGUAGE .build/verify-localization
+for verifier in dock-presence palette selection sessions session-interaction session-focus chat-channels quota-notifications proxy; do
   build_native_verifier "$verifier"
   ".build/verify-$verifier"
 done

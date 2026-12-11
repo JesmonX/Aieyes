@@ -1918,7 +1918,7 @@ function clearEditorSelectors() {editorSelectors.forEach((c) => c.destroy());edi
 function finishEditor() {
   clearEditorSelectors();$('.shell').inert = false;$('#editor-backdrop').hidden = true;document.body.classList.remove('editor-open');
   if (editorOpener || editorOpenerSelector) {const target = editorOpener?.isConnected ? editorOpener : editorOpenerSelector ? document.querySelector(editorOpenerSelector) : null;(target ?? $('#add-item') ?? $('#add-price') ?? $('.settings-tabs .active'))?.focus({ preventScroll: true });}
-  editorOpener = null;editorOpenerSelector = null;updateSettingsSaveBar();
+  editorOpener = null;editorOpenerSelector = null;updateSettingsSaveBar();updateRescanStatus();
 }
 function closeEditor(force = false) {
   if (editorSaving) return;

@@ -36,6 +36,7 @@ function seed(wallet=wallet0,extra={}){
     const before=await rpc('claudeAuth.status');assert.equal(before.asked,false);assert.equal(before.available,false);
     const startup=await rpc('claudeAuth.keychain',{startup:true});assert.equal(startup.asked,false);assert.equal((await rpc('settings.get')).claudeKeychain,undefined);
     const s=await rpc('settings.get');s.accounts=[{id:'claude',provider:'claude',name:'Claude',quotaEnabled:true}];s.sources=[{id:'source',provider:'claude',name:'Claude',accountId:'claude',enabled:true,path:path.join(root,'.claude')}];s.hosts=[];
+    s.appearance.language='zh-CN';
     for(const agent of s.agents){agent.enabled=agent.provider==='claude';agent.machineIds=['local'];}await rpc('settings.save',s);
     db=new DatabaseSync(path.join(root,'data/aieyes.sqlite'));seed();
     assert.deepEqual((await rpc('dashboard')).quotas[0].extraUsage,wallet0);

@@ -44,6 +44,7 @@ async function invoke(method,params){
 function fixture(){window.setInterval=()=>0;window.__TAURI__={event:{async listen(){return()=>{};}},window:{getCurrentWindow:()=>({async isMaximized(){return false;},async onResized(){return()=>{};}})},core:{async invoke(command,args){if(command==='desktop_info')return {page:'agent',platform:'windows',mode:'floating',effectiveMode:'floating',sessions:[],panelOpen:true};if(command==='engine_call')return window.testRPC(args.method,args.params??{});return {};}}};}
 (async()=>{
   const settings=await rpc('settings.get');settings.sources=[];settings.accounts=[];
+  settings.appearance.language='zh-CN';
   const providers=['zcode','qoder','grok','opencode','kimi','deepseek'];
   // Cursor quota comes from the IDE/CLI login (api2); the session Cookie form is gone.
   for(const p of ['cursor','trae','trae-cn']){const a=settings.agents.find(a=>a.provider===p);a.enabled=true;a.machineIds=['local'];}

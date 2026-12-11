@@ -43,7 +43,8 @@ function bridge(){window.setInterval=()=>0;window.__TAURI__={event:{async listen
       fs.writeFileSync(path.join(folder,'session.jsonl'),[main,duplicate,generated,mirror,{type:'result',total_credits:999}].map(row=>JSON.stringify(row)).join('\n')+'\n');
       fs.writeFileSync(path.join(folder,'child.jsonl'),JSON.stringify(model('child-row','child-response','child',.0625,'qfmodel-other'))+'\n');
     }
-    const settings=await rpc('settings.get');settings.sources=[{id:provider,provider,name:provider+' fixture',path:sourcePath,enabled:true}];settings.accounts=[];if(!isQoder){settings.accounts=[{provider,id:'fixture',name:provider+' fixture',quotaEnabled:true}];settings.sources[0].accountId='fixture';}settings.hosts=[];for(const agent of settings.agents){agent.enabled=agent.provider===provider;agent.machineIds=['local'];}await rpc('settings.save',settings);
+    const settings=await rpc('settings.get');settings.appearance.language='zh-CN';
+    settings.sources=[{id:provider,provider,name:provider+' fixture',path:sourcePath,enabled:true}];settings.accounts=[];if(!isQoder){settings.accounts=[{provider,id:'fixture',name:provider+' fixture',quotaEnabled:true}];settings.sources[0].accountId='fixture';}settings.hosts=[];for(const agent of settings.agents){agent.enabled=agent.provider===provider;agent.machineIds=['local'];}await rpc('settings.save',settings);
     assert.equal((await rpc('sources.scan'))[0].result.newEvents,expected.events);
     assert.equal((await rpc('sources.scan'))[0].result.newEvents,0);
     if(!isQoder){

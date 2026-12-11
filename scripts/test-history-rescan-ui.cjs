@@ -58,7 +58,11 @@ db.execute('INSERT INTO event_sources VALUES(?,?)',(event['id'],'fixture'));db.c
     await page.locator('#field-preciseCounting').uncheck();
     await page.waitForFunction(()=>state.settings.preciseCounting===false&&!state.settingsCommitting);
     assert(await page.locator('#history-rescan').isEnabled(),'History replay must become available again after autosave completes');
-    await page.locator('#history-rescan').click();await page.locator('#cancel-editor').click();
+    await page.locator('#history-rescan').click();
+    await page.evaluate(()=>updateRescanStatus());
+    assert(await page.locator('#history-rescan').isDisabled(),'An open confirmation prevents another replay');
+    await page.locator('#cancel-editor').click();
+    assert(await page.locator('#history-rescan').isEnabled(),'Cancelling restores replay after a status refresh');
     assert.equal(calls.filter(call=>call.method==='sources.rescan').length,0,'Cancelling must not replay history');
     holdRescan=true;await page.locator('#history-rescan').click();await page.getByRole('button',{name:'开始重扫',exact:true}).click();
     await page.waitForFunction(()=>state.rescanning&&state.busy);

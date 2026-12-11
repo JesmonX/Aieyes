@@ -11,7 +11,7 @@ const LONG = 'https://example.invalid/' + 'averyveryverylongpathsegmentwithoutan
 
 // Runs inside the page before any script. `options` picks the sessions on screen and scripts the
 // core: { sessions, auto, status, payloads, respond: [results], respondDelay: ms,
-// inspectDelay: {id: ms}, inspectQueue: {id: [payloads]} }.
+// holdInspect: id, inspectQueue: {id: [payloads]} }.
 function fixture(options) {
   const listeners = new Map();
   const base = (id, extra) => ({
@@ -180,7 +180,7 @@ function fixture(options) {
     payloads,
     session,
     respond: [...(options.respond || [])],
-    inspectDelay: { ...(options.inspectDelay || {}) },
+    holdInspect: options.holdInspect ?? null,
     inspectQueue: { ...(options.inspectQueue || {}) },
     status: {
       enabled: true, autoPopup: false, claudeQuestions: true, claudeApprovals: true, allowTerminal: true,
@@ -239,7 +239,10 @@ function fixture(options) {
         }
         if (method === 'sessions.interaction.inspect') {
           const id = params.sessionId;
-          if (state.inspectDelay[id]) await wait(state.inspectDelay[id]);
+          if (state.holdInspect === id) {
+            state.holdInspect = null;
+            await new Promise(resolve => { state.releaseInspect = resolve; });
+          }
           const queued = state.inspectQueue[id];
           if (queued?.length) return structuredClone(queued.shift());
           const { byRequest, checkState, ...payload } = state.payloads[id] || { kind: 'none' };
@@ -369,12 +372,16 @@ function fixture(options) {
 
     // 2. A tab switch while the first inspect is still running shows the newly selected session.
     {
-      const page = await open({ inspectDelay: { 'sess-approval': 900 } });
+      const page = await open({ holdInspect: 'sess-approval' });
       await page.waitForSelector('.orbit-iloading');
       await page.click('[data-itarget="sess-questions"]');
       await page.waitForSelector('.orbit-iquestions .orbit-opt');
-      await page.waitForTimeout(1200);
-      await page.evaluate(() => interactionTest.emit({ activeCount: 2 }));
+      await page.waitForFunction(() => typeof interactionTest.releaseInspect === 'function');
+      await page.evaluate(async () => {
+        interactionTest.releaseInspect();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        interactionTest.emit({ activeCount: 2 });
+      });
       assert.equal(await page.locator('.orbit-itab[aria-selected=true]').getAttribute('data-itarget'), 'sess-questions');
       assert.equal(await page.locator('.orbit-iloading').count(), 0);
       assert.equal(await page.locator('.orbit-iapproval').count(), 0);
@@ -752,13 +759,16 @@ function fixture(options) {
 
     // 23. A refused text keeps focus and caret in its field while the card re-reads the request.
     {
-      const page = await open({ sessions: ['sess-text'], inspectDelay: { 'sess-text': 150 }, respond: [{ status: 'blocked', message: '回复过长' }] });
+      const page = await open({ sessions: ['sess-text'], respond: [{ status: 'blocked', message: '回复过长' }] });
       await page.waitForSelector('[data-ifield="text-reply"]');
       await page.focus('[data-ifield="text-reply"]');
       await page.keyboard.type('hello');
+      await page.evaluate(() => { interactionTest.holdInspect = 'sess-text'; });
       await page.keyboard.press('Control+Enter');
       // The reload goes through the loading card, which has no field.
       await page.waitForSelector('.orbit-iloading');
+      await page.waitForFunction(() => typeof interactionTest.releaseInspect === 'function');
+      await page.evaluate(() => interactionTest.releaseInspect());
       await page.waitForSelector('.orbit-ifeedback[data-tone=warn]');
       await page.waitForSelector('[data-ifield="text-reply"]');
       assert.equal(await focusedKey(page), 'TEXTAREA:text-reply');

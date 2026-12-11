@@ -27,6 +27,7 @@ function seed(wallet=initialWallet,extra={}){
   let browser,server;
   try{
     const s=await rpc('settings.get');s.accounts=[{id:'wallet',provider:'kimi',name:'Kimi wallet',quotaEnabled:true}];s.sources=[{id:'source',provider:'kimi',name:'Kimi wallet',accountId:'wallet',enabled:true,path:'',subscription:{mode:'cn',credentialRef:'fixture-no-network'}}];s.hosts=[];
+    s.appearance.language='zh-CN';
     for(const agent of s.agents){agent.enabled=agent.provider==='kimi';agent.machineIds=['local'];}await rpc('settings.save',s);
     db=new DatabaseSync(path.join(root,'data/aieyes.sqlite'));seed();
     assert.deepEqual((await rpc('dashboard')).quotas[0].extraUsage,initialWallet);

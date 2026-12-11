@@ -34,6 +34,7 @@ async function invoke(method,params){
 function fixture(){window.setInterval=()=>0;window.__TAURI__={event:{async listen(){return()=>{};}},window:{getCurrentWindow:()=>({async isMaximized(){return false;},async onResized(){return()=>{};}})},core:{async invoke(command,args){if(command==='desktop_info')return {page:'agent',platform:'windows',mode:'floating',effectiveMode:'floating',sessions:[],panelOpen:true};if(command==='engine_call')return window.testRPC(args.method,args.params??{});return {};}}};}
 (async()=>{
   const settings=await rpc('settings.get');settings.sources=[{id:'open',provider,name:provider+' fixture',path:root,enabled:true}];settings.accounts=[];settings.hosts=[];settings.proxy={mode:'direct',url:''};
+  settings.appearance.language='zh-CN';
   for(const agent of settings.agents){agent.enabled=agent.provider===provider;agent.machineIds=['local'];}await rpc('settings.save',settings);
   const harness=provider==='deepseek-harness';
   const config=path.join(root,provider==='pi'?'pi/models.json':provider==='omp'?'omp/models.yml':provider==='opencode'?'config/opencode/opencode.json':provider==='kimi'?'kimi/config.toml':provider==='grok'?'grok/config.toml':harness?'dsh/profiles/fixture/cordis.patch.yml':provider==='claude'?'claude/settings.json':qoderFamily?provider+'/settings.json':provider==='zcode'?'zcode/provider_config.json':'codebuddy/settings.json');fs.mkdirSync(path.dirname(config),{recursive:true});

@@ -47,7 +47,7 @@ function bridge(){window.setInterval=()=>0;window.__TAURI__={event:{async listen
   let browser,server;
   try{
     const s=await rpc('settings.get');for(const agent of s.agents){agent.enabled=agent.provider==='copilot';agent.machineIds=['local'];}
-    s.appearance={...(s.appearance??{}),settingsAgentIds:['copilot']};s.proxy={mode:'custom',url:'http://127.0.0.1:9'};await rpc('settings.save',s);
+    s.appearance={...s.appearance,language:'zh-CN',settingsAgentIds:['copilot']};s.proxy={mode:'custom',url:'http://127.0.0.1:9'};await rpc('settings.save',s);
     const idle=await rpc('copilotAuth.status');assert.equal(idle.phase,'idle');assert.equal(idle.deviceFlow,false,'No Aieyes OAuth App client id in this build');
     const web=path.join(project,'apps/desktop/web'),output=path.join(project,'.local/copilot-auth');fs.mkdirSync(output,{recursive:true});
     server=http.createServer(require('./ui-test-helpers.cjs').serveWebRoot(web));
