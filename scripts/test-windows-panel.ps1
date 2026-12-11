@@ -172,7 +172,7 @@ function Choose-MenuItem([uint32]$Index,[string]$Expected) {
     Pump 200
 }
 $isZh=[Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'zh'
-$panelTitle=if($isZh){'Aieyes 面板'}else{'Aieyes Panel'}
+$panelTitle=if($isZh){'Aieyes 面板'}else{'Aieyes panel'}
 $expectedMenu=if($isZh){@('打开面板','设置…','桌宠设置','','检查更新','隐藏桌宠','','退出 Aieyes')}else{@('Open panel','Settings…','Pet settings','','Check for updates','Hide pet','','Quit Aieyes')}
 function Verify-PetMenu {
     Open-PetMenu
