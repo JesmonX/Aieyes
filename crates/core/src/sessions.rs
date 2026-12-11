@@ -1286,9 +1286,8 @@ impl Reader {
                 ..Default::default()
             });
         }
-        // AGY hooks omit parentSessionId while each subagent's conversation DB records
-        // parentConversationId in trajectory_metadata_blob. Propagate it onto hook rows
-        // so subagents never collide with their parent's control process.
+        // AGY hooks omit the parent ID stored in the underlying subagent or workflow's DB.
+        // Propagate it onto hook rows so children share their parent's session group.
         if source.provider == "antigravity" {
             let machine = source.host_id.as_deref().unwrap_or("local");
             let mut parents: HashMap<String, String> = self
@@ -2143,13 +2142,13 @@ fn process_alive(pid: u32, start: u64) -> bool {
         .is_some_and(|p| start == 0 || p.start_time() == start)
 }
 fn modified(path: &Path) -> u64 {
-    let stamp = |p: &Path| {
-        fs::metadata(p)
-            .and_then(|m| m.modified())
-            .map(seconds)
-            .unwrap_or(0)
-    };
-    stamp(path).max(stamp(&PathBuf::from(format!("{}-wal", path.display()))))
+    database_metadata(path)
+        .into_iter()
+        .flatten()
+        .filter_map(|metadata| metadata.modified().ok())
+        .map(seconds)
+        .max()
+        .unwrap_or(0)
 }
 
 fn recover_qoder_turn(
@@ -2568,37 +2567,42 @@ fn agy_db_parent(path: &Path, expected_session: &str) -> Option<String> {
         .ok()?;
     crate::antigravity::parent_conversation_id(&raw).filter(|parent| parent != expected_session)
 }
+fn database_metadata(path: &Path) -> [Option<fs::Metadata>; 2] {
+    // SQLite may create/touch an empty WAL during a read or checkpoint. Only
+    // WALs with frames (beyond the 32-byte header) can contain session changes.
+    let wal = fs::metadata(format!("{}-wal", path.display()))
+        .ok()
+        .filter(|metadata| metadata.len() > 32);
+    [fs::metadata(path).ok(), wal]
+}
 pub(crate) fn database_fingerprint(path: &Path) -> String {
-    [
-        path.to_owned(),
-        PathBuf::from(format!("{}-wal", path.display())),
-    ]
-    .iter()
-    .map(|p| {
-        fs::metadata(p)
-            .map(|m| {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    format!(
-                        "{}:{:?}:{}:{}:{}:{}",
-                        m.len(),
-                        m.modified(),
-                        m.dev(),
-                        m.ino(),
-                        m.ctime(),
-                        m.ctime_nsec()
-                    )
-                }
-                #[cfg(not(unix))]
-                {
-                    format!("{}:{:?}:{:?}", m.len(), m.modified(), m.created())
-                }
-            })
-            .unwrap_or_default()
-    })
-    .collect::<Vec<_>>()
-    .join("|")
+    database_metadata(path)
+        .into_iter()
+        .map(|metadata| {
+            metadata
+                .map(|m| {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt;
+                        format!(
+                            "{}:{:?}:{}:{}:{}:{}",
+                            m.len(),
+                            m.modified(),
+                            m.dev(),
+                            m.ino(),
+                            m.ctime(),
+                            m.ctime_nsec()
+                        )
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        format!("{}:{:?}:{:?}", m.len(), m.modified(), m.created())
+                    }
+                })
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join("|")
 }
 fn local_event_filesystem(path: &Path) -> bool {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -4121,6 +4125,92 @@ mod adapter_tests {
         assert_eq!(reader.database_reads, 3);
     }
     #[test]
+    fn agy_empty_wal_lifecycle_preserves_activity_and_database_cache() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("conversations");
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("session.db");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("PRAGMA journal_mode=WAL;CREATE TABLE trajectory_meta(cascade_id TEXT);INSERT INTO trajectory_meta VALUES('session');CREATE TABLE steps(idx INTEGER,step_type INTEGER,status INTEGER);INSERT INTO steps VALUES(0,14,3);")
+            .unwrap();
+        drop(db);
+        let now = SystemTime::now();
+        let activity = now - Duration::from_secs(60);
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(activity)
+            .unwrap();
+        let signature = database_fingerprint(&path);
+        let source = source(temp.path(), "antigravity");
+        let mut reader = Reader::default();
+        // A read-only SQLite connection can create an empty WAL beside an old DB.
+        let first = reader.collect_local(&source, seconds(now));
+        assert!(first.error.is_none(), "{:?}", first.error);
+        assert_eq!(first.files.len(), 1);
+        assert_eq!(first.files[0].modified, seconds(activity));
+        assert_eq!(database_fingerprint(&path), signature);
+        for size in [0, 32] {
+            fs::write(dir.join("session.db-wal"), vec![0; size]).unwrap();
+            assert_eq!(modified(&path), seconds(activity));
+            assert_eq!(database_fingerprint(&path), signature);
+            let cached = reader.collect_local(&source, seconds(now) + 61);
+            assert!(cached.error.is_none(), "{:?}", cached.error);
+            assert_eq!(cached.files.len(), 1);
+            assert!(cached.files[0].steps.is_none());
+        }
+        assert_eq!(reader.database_reads, 1);
+    }
+    #[test]
+    fn agy_empty_wal_history_does_not_exhaust_recent_session_limit() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("conversations");
+        fs::create_dir(&dir).unwrap();
+        let template = temp.path().join("template.db");
+        let db = rusqlite::Connection::open(&template).unwrap();
+        db.execute_batch("PRAGMA journal_mode=WAL;CREATE TABLE trajectory_meta(cascade_id TEXT);INSERT INTO trajectory_meta VALUES('session');CREATE TABLE steps(idx INTEGER,step_type INTEGER,status INTEGER);INSERT INTO steps VALUES(0,14,3);")
+            .unwrap();
+        drop(db);
+        let now = SystemTime::now();
+        let old = now - Duration::from_secs(2 * 86400);
+        for index in 0..300 {
+            let path = dir.join(format!("old-{index}.db"));
+            fs::copy(&template, &path).unwrap();
+            File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+            fs::write(path.with_extension("db-wal"), vec![0; (index % 2) * 32]).unwrap();
+        }
+        let live = dir.join("live.db");
+        fs::copy(&template, &live).unwrap();
+        let db = rusqlite::Connection::open(&live).unwrap();
+        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+        File::options()
+            .write(true)
+            .open(&live)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        // Only its WAL contains a new event; discovery must still find it.
+        db.execute("INSERT INTO steps VALUES(1,138,9)", []).unwrap();
+        let source = source(temp.path(), "antigravity");
+        let mut reader = Reader::default();
+        let at = seconds(now);
+        let batch = reader.collect_local(&source, at);
+        assert!(batch.error.is_none(), "{:?}", batch.error);
+        assert_eq!(batch.overflow, 0);
+        assert_eq!(batch.files.len(), 1);
+        assert_eq!(reader.database_reads, 1);
+        let snapshot = reader.consume(&source, batch, at, at, "local", None);
+        assert_eq!(snapshot.sources[0].state, "healthy");
+        assert_eq!(snapshot.sessions.len(), 1);
+        assert_eq!(snapshot.sessions[0].phase, Phase::NeedsInput);
+    }
+    #[test]
     fn agy_touched_history_uses_step_time_and_unknown_sessions_expire() {
         let temp = tempfile::tempdir().unwrap();
         let source = source(temp.path(), "antigravity");
@@ -4173,7 +4263,11 @@ mod adapter_tests {
         );
     }
     #[test]
-    fn agy_subagent_parent_id_propagates_from_database_to_hook_rows() {
+    fn agy_child_parent_id_propagates_from_database_to_hook_rows() {
+        fn field(tag: u8, value: &[u8]) -> Vec<u8> {
+            [vec![(tag << 3) | 2, value.len() as u8], value.to_vec()].concat()
+        }
+
         let temp = tempfile::tempdir().unwrap();
         let agy_home = temp.path().join("antigravity-cli");
         let conv_dir = agy_home.join("conversations");
@@ -4182,8 +4276,6 @@ mod adapter_tests {
         let sub_id = "00000000-0000-7000-8000-000000000022";
         let db_path = conv_dir.join(format!("{sub_id}.db"));
         let db = rusqlite::Connection::open(&db_path).unwrap();
-        let mut blob = vec![(5u8 << 3) | 2, parent_id.len() as u8];
-        blob.extend_from_slice(parent_id.as_bytes());
         db.execute_batch(
             "CREATE TABLE trajectory_meta(cascade_id TEXT);
              CREATE TABLE steps(idx INTEGER, step_type INTEGER, status INTEGER);
@@ -4194,41 +4286,74 @@ mod adapter_tests {
             .unwrap();
         db.execute("INSERT INTO steps VALUES(0,101,3),(1,15,3)", [])
             .unwrap();
-        db.execute(
-            "INSERT INTO trajectory_metadata_blob VALUES('main', ?1)",
-            [blob],
-        )
-        .unwrap();
-
-        let batch_row = read_db(&db_path).unwrap();
-        assert_eq!(batch_row.parent_session, parent_id);
-
-        // Even when the subagent's DB row expires (> 180s in Unknown phase) or is absent
-        // from the current batch, its hook row still receives the parent_id hash.
         let source = source(&agy_home, "antigravity");
         let expected_parent = crate::models::hash(&format!("local:antigravity:{parent_id}"));
-        let mut reader = Reader::default();
-        let hook_only = SourceBatch {
-            files: vec![FileBatch {
-                key: temp.path().join("hook.jsonl").to_string_lossy().into(),
-                modified: 10_000,
-                hook: true,
-                events: vec![session_events::Event {
-                    kind: "Stop".into(),
-                    at: 10_000_000,
-                    session: sub_id.into(),
-                    failed: true,
-                    fully_idle: Some(true),
-                    ..Default::default()
-                }],
+        let hook = FileBatch {
+            key: temp.path().join("hook.jsonl").to_string_lossy().into(),
+            modified: 10_000,
+            hook: true,
+            events: vec![session_events::Event {
+                kind: "Stop".into(),
+                at: 10_000_000,
+                session: sub_id.into(),
+                failed: true,
+                fully_idle: Some(true),
                 ..Default::default()
             }],
             ..Default::default()
         };
-        let snap = reader.consume(&source, hook_only, 10_050, 10_050, "local", None);
-        assert_eq!(snap.sessions.len(), 1);
-        assert_eq!(snap.sessions[0].native_session, sub_id);
-        assert_eq!(snap.sessions[0].parent_id, expected_parent);
+        let call = [field(2, b"run_workflow"), field(3, b"private arguments")].concat();
+        let caller = [field(1, parent_id.as_bytes()), field(3, &call)].concat();
+        for blob in [
+            field(5, parent_id.as_bytes()),
+            field(12, &field(1, &caller)),
+        ] {
+            db.execute("DELETE FROM trajectory_metadata_blob", [])
+                .unwrap();
+            db.execute(
+                "INSERT INTO trajectory_metadata_blob VALUES('main', ?1)",
+                [blob],
+            )
+            .unwrap();
+            let child = read_db(&db_path).unwrap();
+            assert_eq!(child.parent_session, parent_id);
+
+            // The hook can still be grouped when its own DB was outside the scan.
+            let hook_only = SourceBatch {
+                files: vec![hook.clone()],
+                ..Default::default()
+            };
+            let snap = Reader::default().consume(&source, hook_only, 10_050, 10_050, "local", None);
+            assert_eq!(snap.sessions.len(), 1);
+            assert_eq!(snap.sessions[0].native_session, sub_id);
+            assert_eq!(snap.sessions[0].parent_id, expected_parent);
+
+            let parent = FileBatch {
+                key: conv_dir
+                    .join(format!("{parent_id}.db"))
+                    .to_string_lossy()
+                    .into(),
+                session: parent_id.into(),
+                modified: 10_000,
+                steps: Some(vec![(0, 14, 3), (1, 138, 9)]),
+                ..Default::default()
+            };
+            let batch = SourceBatch {
+                files: vec![parent, child, hook.clone()],
+                ..Default::default()
+            };
+            let mut snap = Reader::default().consume(&source, batch, 10_050, 10_050, "local", None);
+            snap.finish();
+            assert_eq!(snap.sessions.len(), 1);
+            assert_eq!(snap.sessions[0].id, expected_parent);
+            assert_eq!(snap.sessions[0].subagent_count, 1);
+            assert!(
+                snap.sessions[0]
+                    .member_sessions
+                    .iter()
+                    .any(|id| id == sub_id)
+            );
+        }
     }
     #[test]
     fn agy_settled_database_overrides_stale_hook_and_keeps_expired_live_settled_sessions() {

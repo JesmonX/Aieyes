@@ -216,18 +216,23 @@ struct SessionStripSnapshot: Equatable {
     var sessions: [LiveSession] = []
     var sources: [SessionSourceHealth] = []
     var unavailable = false
+    var requestFailed = false
+    /// Source issues already have their own messages. A failed request may still carry cached rows.
+    var readFailed: Bool { requestFailed || (unavailable && sources.allSatisfy { $0.state == "healthy" }) }
 }
 @MainActor final class SessionStripStore: ObservableObject {
     @Published private(set) var snapshot: SessionStripSnapshot
     private var subscription: AnyCancellable?
     private var pending = false
     init(model: AppModel) {
-        snapshot = SessionStripSnapshot(sessions: model.sessions, sources: model.sessionSources, unavailable: model.sessionsUnavailable)
+        snapshot = SessionStripSnapshot(sessions: model.sessions, sources: model.sessionSources,
+                                        unavailable: model.sessionsUnavailable, requestFailed: model.live.requestFailed)
         subscription = model.live.objectWillChange.sink { [weak self, weak model] _ in
             guard let self, !self.pending else { return }; self.pending = true
             DispatchQueue.main.async { [weak self, weak model] in
                 guard let self, let model else { return }; self.pending = false
-                let next = SessionStripSnapshot(sessions: model.sessions, sources: model.sessionSources, unavailable: model.sessionsUnavailable)
+                let next = SessionStripSnapshot(sessions: model.sessions, sources: model.sessionSources,
+                                                unavailable: model.sessionsUnavailable, requestFailed: model.live.requestFailed)
                 if self.snapshot != next { self.snapshot = next }
             }
         }
@@ -578,6 +583,7 @@ struct PetLibrary: Decodable { var pets: [ImportedPet]; var selectedLibraryId: S
     @Published var loaded = false
     @Published var sources: [SessionSourceHealth] = []
     @Published var unavailable = false
+    @Published var requestFailed = false
     @Published var petVisible = true
     @Published var suspended = false
     @Published var asset: ImportedPet?

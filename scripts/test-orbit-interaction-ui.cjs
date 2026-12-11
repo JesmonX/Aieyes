@@ -272,7 +272,7 @@ function fixture(options) {
   const errors = [];
   // The real popover window is 368 logical pixels wide and starts 380 high.
   async function open(options = {}) {
-    const page = await browser.newPage({ viewport: { width: 368, height: options.height || 380 } });
+    const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 368, height: options.height || 380 } });
     page.on('pageerror', (e) => errors.push(e.stack || String(e)));
     await page.addInitScript(fixture, options);
     await page.goto(`http://127.0.0.1:${server.address().port}/floating.html`);

@@ -64,6 +64,7 @@ function fixture(data){
 (async()=>{
   const root=path.resolve(__dirname,'../apps/desktop/web'),out=path.resolve(__dirname,'../.local/ui-review-20261014-implementation/web/pets');fs.mkdirSync(out,{recursive:true});
   const data=JSON.parse(execFileSync(process.platform==='win32'?'python':'python3',[path.join(__dirname,'preview-quota-core.py'),'--fixture'],{encoding:'utf8'}));
+  data.settings.appearance={...data.settings.appearance,language:'zh-CN'};
   data.frameDurations=frameDurations;
   const os=require('node:os'),temp=fs.mkdtempSync(path.join(os.tmpdir(),'aieyes-pet-ui-'));
   const core=path.resolve(__dirname,'../target/debug/aieyes-core'+(process.platform==='win32'?'.exe':''));
@@ -72,7 +73,7 @@ function fixture(data){
   const server=http.createServer(require('./ui-test-helpers.cjs').serveWebRoot(root,'floating.html'));
   await new Promise(r=>server.listen(0,'127.0.0.1',r));const browser=await chromium.launch();
   try{
-    const page=await browser.newPage({viewport:{width:480,height:780}}),errors=[];page.on('pageerror',e=>errors.push(String(e)));await page.addInitScript(fixture,data);
+    const page=await browser.newPage({locale:'zh-CN',viewport:{width:480,height:780}}),errors=[];page.on('pageerror',e=>errors.push(String(e)));await page.addInitScript(fixture,data);
     await page.goto(`http://127.0.0.1:${server.address().port}/floating.html`);await page.waitForFunction(()=>window.AieyesPet&&document.body.dataset.pet==='true');
     await page.waitForFunction(()=>Boolean(document.querySelector('#pet-sprite').dataset.asset));
     const box=await page.locator('#ball').boundingBox();assert.equal(box.width,144);assert.equal(box.height,168);
@@ -258,14 +259,14 @@ function fixture(data){
     assert(!await page.locator('#import-pet').isDisabled());assert(!await page.locator('#pet-import-input').isDisabled());assert(!await page.locator('#select-pet-file').isDisabled());
     assert(await page.locator('[data-pet-select][aria-pressed=false]').evaluateAll(buttons=>buttons.every(button=>!button.disabled)),'all noncurrent pets remain selectable after switching');
     for(const width of [1120,640]){await page.setViewportSize({width,height:850});for(const theme of ['light','dark']){await page.evaluate(theme=>{notify('');AieyesTheme.apply({...state.settings.appearance,theme});document.querySelector('#pet-library').scrollIntoView({block:'start'});document.querySelector('#pet-library-list').scrollTop=0;},theme);await page.screenshot({path:path.join(out,'library-'+width+'-'+theme+'.png')});}}
-    const retina=await browser.newPage({viewport:{width:480,height:780},deviceScaleFactor:2,reducedMotion:'reduce'});
+    const retina=await browser.newPage({locale:'zh-CN',viewport:{width:480,height:780},deviceScaleFactor:2,reducedMotion:'reduce'});
     await retina.addInitScript(fixture,data);await retina.goto(`http://127.0.0.1:${server.address().port}/floating.html`);
     await retina.waitForFunction(()=>Boolean(document.querySelector('#pet-sprite').dataset.asset));
     await retina.evaluate(()=>{petTest.info.petScale=1.25;petTest.emit(petTest.info.pet);});
     assert.equal(await retina.locator('#pet-sprite').evaluate(el=>el.width),330);
     assert.equal((await retina.locator('#ball').boundingBox()).width,180);
     await retina.close();
-    const race=await browser.newPage({viewport:{width:1120,height:850},reducedMotion:'reduce'});race.on('pageerror',e=>errors.push(String(e)));await race.addInitScript(fixture,data);
+    const race=await browser.newPage({locale:'zh-CN',viewport:{width:1120,height:850},reducedMotion:'reduce'});race.on('pageerror',e=>errors.push(String(e)));await race.addInitScript(fixture,data);
     await race.goto(`http://127.0.0.1:${server.address().port}/index.html`);await race.evaluate(()=>AieyesApp.ready);
     await race.evaluate(()=>{petTest.holdList=true;state.page='settings';state.settingsTab='general';state.generalTab='desktop';render();});
     await race.waitForFunction(()=>petTest.releaseList);

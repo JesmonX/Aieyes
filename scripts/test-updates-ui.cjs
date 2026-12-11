@@ -50,7 +50,7 @@ function fixture(notes) {
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   let browser;
   try{
-    browser=await chromium.launch({headless:true});const page=await browser.newPage();const errors=[],externalRequests=[];page.on('pageerror',e=>errors.push(String(e)));page.on('request',r=>{if(new URL(r.url()).hostname==='example.invalid')externalRequests.push(r.url());});await page.addInitScript(fixture,notesFixture.markdown);
+    browser=await chromium.launch({headless:true});const page=await browser.newPage({locale:'zh-CN'});const errors=[],externalRequests=[];page.on('pageerror',e=>errors.push(String(e)));page.on('request',r=>{if(new URL(r.url()).hostname==='example.invalid')externalRequests.push(r.url());});await page.addInitScript(fixture,notesFixture.markdown);
     await page.goto(`http://127.0.0.1:${server.address().port}`);await page.waitForFunction(()=>window.AieyesUpdates&&state.settings&&!state.busy);
     await page.evaluate(()=>{state.page='settings';state.settingsTab='general';state.generalTab='updates';renderSettings();});
     assert.match(await page.locator('#update-current').textContent(),/1\.2\.3/);

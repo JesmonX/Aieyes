@@ -894,12 +894,24 @@ mod tests {
         assert_eq!(err524.id, "14");
         assert_eq!(err524.at, 1075);
 
-        // 11. Subagent DBs (trajectory_metadata_blob field 5 = parent conversation ID) are ignored.
+        // 11. Subagent and workflow failures belong to the parent conversation.
         db.execute_batch("CREATE TABLE trajectory_metadata_blob(id TEXT, data BLOB);")
             .unwrap();
+        let parent = b"00000000-0000-7000-8000-000000000001";
         db.execute(
             "INSERT INTO trajectory_metadata_blob VALUES('main', ?1)",
-            [bytes_field(5, b"00000000-0000-7000-8000-000000000001")],
+            [bytes_field(5, parent)],
+        )
+        .unwrap();
+        assert!(antigravity_failure(&path, id).is_none());
+        let caller = [
+            bytes_field(1, parent),
+            bytes_field(3, &bytes_field(2, b"run_workflow")),
+        ]
+        .concat();
+        db.execute(
+            "UPDATE trajectory_metadata_blob SET data=?1 WHERE id='main'",
+            [bytes_field(12, &bytes_field(1, &caller))],
         )
         .unwrap();
         assert!(antigravity_failure(&path, id).is_none());

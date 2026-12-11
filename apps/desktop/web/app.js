@@ -1005,7 +1005,7 @@ function collectGeneralDraft(next, forms) {
       const picked = [values.menuQuotaRingFirst, values.menuQuotaRingSecond].filter((value, index, all) => value && all.indexOf(value) === index);
       next.menuQuotaRing = { enabled: data.get('menuQuotaRingEnabled') === 'true', values: picked };
     }
-    for (const [field, key] of [['appearanceLanguage', 'language'], ['appearanceTheme', 'theme'], ['appearanceAccent', 'accent'], ['appearanceChartPalette', 'chartPalette'], ['appearanceChartContrast', 'chartContrast']]) if (changed(field)) next.appearance = { theme: 'system', accent: 'indigo', chartPalette: 'classic', chartContrast: 'high', ...next.appearance, [key]: values[field] };
+    for (const [field, key] of [['appearanceLanguage', 'language'], ['appearanceTheme', 'theme'], ['appearanceAccent', 'accent'], ['appearanceStyle', 'style'], ['appearanceChartPalette', 'chartPalette'], ['appearanceChartContrast', 'chartContrast']]) if (changed(field)) next.appearance = { theme: 'system', accent: 'indigo', chartPalette: 'classic', chartContrast: 'high', style: 'default', ...next.appearance, [key]: values[field] };
     if (Object.hasOwn(values, 'appMode') && Object.keys(values).some((key) => key.startsWith('app') && changed(key))) next.proxy = proxyValue(data, 'app');
     if (changed('proxyTestUrls')) next.proxyTestUrls = values.proxyTestUrls.split(',').map((v) => v.trim()).filter(Boolean);
     for (const [key, min, label] of [['refreshSeconds', 5, AieyesI18n.t("额度查询")], ['historyRefreshSeconds', 10, AieyesI18n.t("Agent 记录")], ['serverForegroundRefreshSeconds', 2, AieyesI18n.t("服务器前台")], ['serverRefreshSeconds', 2, AieyesI18n.t("服务器后台")]]) {
@@ -1761,12 +1761,18 @@ function trayRingSettingsHTML(s) {
   const options = [['', AieyesI18n.t("不显示")], ['topRemaining', AieyesI18n.t("上半圈剩余额度")], ['topReset', AieyesI18n.t("上半圈重置时间")], ['bottomRemaining', AieyesI18n.t("下半圈剩余额度")], ['bottomReset', AieyesI18n.t("下半圈重置时间")]];
   return `<div class="setting-row"><label><input id="field-menuQuotaRingEnabled" type="checkbox" role="switch" name="menuQuotaRingEnabled" ${ring.enabled !== false ? 'checked' : ''}>${AieyesI18n.t("托盘图标显示额度圆环")}</label></div>${select('menuQuotaRingFirst', AieyesI18n.t("圆环旁第一个值"), options, values[0] ?? '')}${select('menuQuotaRingSecond', AieyesI18n.t("圆环旁第二个值"), options, values[1] ?? '')}<p class="muted tiny">${AieyesI18n.t("圆环取首个账户：上半圈 5h，下半圈 7d。悬停托盘图标可查看所选的值，可在总览「调整账户顺序」更改首个账户。")}</p>`;
 }
+// Interface styles are drawn for the Windows shell only (style-*.css, styles.js).
+function interfaceStyleHTML(s) {
+  if (document.documentElement.dataset.platform !== 'windows') return '';
+  const options = [['default', AieyesI18n.t("默认")], ['glass', AieyesI18n.t("液态玻璃")], ['hud', AieyesI18n.t("指挥中心")], ['console', AieyesI18n.t("控制台")], ['vitals', AieyesI18n.t("生命体征")]];
+  return select('appearanceStyle', AieyesI18n.t("界面风格"), options, s.appearance?.style ?? 'default') + `<p class="muted tiny">${AieyesI18n.t("默认以外的界面风格使用自己的配色和背景，强调色与窗口材质不生效。")}</p>`;
+}
 function generalSettingsHTML(s, tab = state.generalTab) {
   if (!generalPageList().some(([key]) => key === tab)) {tab = 'appearance';if (arguments.length < 2) state.generalTab = tab;}
   let fields = '',body = '';
   if (tab === 'appearance') {
     const group = (key, title, content) => `<section class="card settings-appearance-group" aria-labelledby="appearance-${key}"><h2 id="appearance-${key}">${title}</h2>${content}</section>`;
-    fields = group('interface', AieyesI18n.t("界面"), `${select('appearanceLanguage', AieyesI18n.t('语言'), [['zh-CN','简体中文'], ['en','English']], s.appearance?.language ?? 'zh-CN')}${select('appearanceTheme', AieyesI18n.t("主题"), [['system', AieyesI18n.t("跟随系统")], ['light', AieyesI18n.t("浅色")], ['dark', AieyesI18n.t("深色")]], s.appearance?.theme ?? 'system')}${select('appearanceAccent', AieyesI18n.t("强调色"), [['system', AieyesI18n.t("默认")], ['indigo', AieyesI18n.t("靛蓝")], ['blue', AieyesI18n.t("蓝")], ['teal', AieyesI18n.t("青绿")], ['purple', AieyesI18n.t("紫")]], s.appearance?.accent ?? 'system')}${window.AieyesDesktop?.appearanceHTML() ?? ''}`)
+    fields = group('interface', AieyesI18n.t("界面"), `${select('appearanceLanguage', AieyesI18n.t('语言'), [['zh-CN','简体中文'], ['en','English']], s.appearance?.language ?? 'zh-CN')}${select('appearanceTheme', AieyesI18n.t("主题"), [['system', AieyesI18n.t("跟随系统")], ['light', AieyesI18n.t("浅色")], ['dark', AieyesI18n.t("深色")]], s.appearance?.theme ?? 'system')}${select('appearanceAccent', AieyesI18n.t("强调色"), [['system', AieyesI18n.t("默认")], ['indigo', AieyesI18n.t("靛蓝")], ['blue', AieyesI18n.t("蓝")], ['teal', AieyesI18n.t("青绿")], ['purple', AieyesI18n.t("紫")]], s.appearance?.accent ?? 'system')}${interfaceStyleHTML(s)}${window.AieyesDesktop?.appearanceHTML() ?? ''}`)
       + group('quotas', AieyesI18n.t("账户额度"), quotaStyleSettingsHTML())
       + group('charts', AieyesI18n.t("图表"), `${select('appearanceChartPalette', AieyesI18n.t("图表配色"), window.AieyesChartPalettes.map((p) => [p.id, p.name]), s.appearance?.chartPalette ?? 'classic')}${select('appearanceChartContrast', AieyesI18n.t("图表对比度"), [['high', AieyesI18n.t("高对比度")], ['low', AieyesI18n.t("柔和")]], s.appearance?.chartContrast ?? 'high')}<div id="chart-palette-preview" class="chart-palette-preview"></div>`)
       + group('tray', AieyesI18n.t("系统状态栏 / 托盘"), trayRingSettingsHTML(s));
@@ -2163,14 +2169,14 @@ function syncSharedAppearance(appearance) {
   state.settings.appearance = { ...appearance };
   if (state.settingsDraft) {
     const draft = state.settingsDraft.appearance ?? { ...previous };
-    for (const key of ['theme', 'accent', 'chartPalette', 'chartContrast', 'language']) if (draft[key] === previous[key]) draft[key] = appearance[key];
+    for (const key of ['theme', 'accent', 'chartPalette', 'chartContrast', 'language', 'style']) if (draft[key] === previous[key]) draft[key] = appearance[key];
     state.settingsDraft.appearance = draft;state.settingsBaseline = configKey(state.settings);
   }
   const form = $('#general-form');
   if (form) captureSettingsForms();
   const record = settingsForms.get('general-form:appearance');
   if (record) {
-    for (const key of ['theme', 'accent', 'chartPalette', 'chartContrast', 'language']) {
+    for (const key of ['theme', 'accent', 'chartPalette', 'chartContrast', 'language', 'style']) {
       const name = 'appearance' + key[0].toUpperCase() + key.slice(1);
       if (record.values[name] === record.baseline[name]) record.values[name] = record.baseline[name] = appearance[key];
     }
@@ -2198,7 +2204,20 @@ async function setThemePreference(theme) {
   } catch (error) {notify(AieyesI18n.t("主题保存失败：") + String(error), 'error', 'theme');} finally
   {state.themeSaving = false;window.AieyesTheme.setBusy(false);}
 }
-document.addEventListener('click', (event) => {const choice = event.target.closest('[data-theme-choice]');if (choice) void setThemePreference(choice.dataset.themeChoice);});
+async function setStylePreference(style) {
+  if (!state.settings || state.themeSaving || state.settingsSaving || state.settingsCommitting) return;
+  if (!window.AieyesStyles?.ids.includes(style) || (state.settings.appearance?.style ?? 'default') === style) return;
+  state.themeSaving = true;window.AieyesTheme.setBusy(true);
+  try {
+    const base = structuredClone(state.settings),next = structuredClone(base);
+    next.appearance = { ...(base.appearance ?? { accent: 'system' }), style };
+    const saved = await api('settings.patch', { base, settings: next });
+    syncSharedAppearance(saved.appearance);window.AieyesTheme.apply(saved.appearance);
+    if ($('#message')?.dataset.source === 'theme') notify('');
+  } catch (error) {notify(AieyesI18n.t("界面风格保存失败：") + String(error), 'error', 'theme');} finally
+  {state.themeSaving = false;window.AieyesTheme.setBusy(false);}
+}
+document.addEventListener('click', (event) => {const choice = event.target.closest('[data-theme-choice]');if (choice) void setThemePreference(choice.dataset.themeChoice);const style = event.target.closest('[data-style-choice]');if (style) void setStylePreference(style.dataset.styleChoice);});
 let externalRefresh = null,externalPending = false,externalSettings = false,externalQuotaCheck = false,externalScanCheck = false;
 function refreshExternalData(settings = false, method = '') {
   externalPending = true;externalSettings ||= settings;externalQuotaCheck ||= method === 'quotas.refresh';externalScanCheck ||= method === 'sources.scan' || method === 'sources.rescan';
@@ -2303,7 +2322,9 @@ async function boot() {
     const info = await api('hello');state.revisionEvents = Boolean(info.runtimeInvalidations);state.hostMonitoring = Boolean(info.hostMonitoring);state.hostSelection = Boolean(info.hostSelection);state.chatgptWorkInstalled = info.chatgptWorkInstalled === true;const version = $('#app-version');if (version) version.textContent = info.version;
     if (info.contractHash && info.contractHash !== window.AieyesContract.contractHash) throw new Error(AieyesI18n.t("应用资源与核心版本不一致，请重新安装同一版本"));
     if (PANEL && state.revisionEvents) {const shell = await window.__TAURI__.core.invoke('desktop_info');state.panelOpen = Boolean(shell.panelOpen);state.panelPage = shell.panelPage ?? state.panelPage;}
-    state.settings = await api('settings.get');migrateProviderState();AieyesUI.observePanelAccounts(state.settings);void window.AieyesAgentSettings?.refreshStatuses(true, null, true);
+    const settings = await api('settings.get');
+    window.AieyesTheme?.apply(settings.appearance);
+    state.settings = settings;migrateProviderState();AieyesUI.observePanelAccounts(state.settings);void window.AieyesAgentSettings?.refreshStatuses(true, null, true);
     if (!state.dashboard && state.page === 'agent') {const cached = firstPaint.read(dashboardScope(), filterSnapshot());if (cached) {state.dashboard = cached;state.appliedFilters = filterSnapshot();state.dashboardPending = true;}render();}
     await loadDashboard();
     if (!PANEL) window.AieyesSetup?.maybeStart();

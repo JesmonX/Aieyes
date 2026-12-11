@@ -129,7 +129,7 @@
     return [row(AieyesI18n.t("全局重置提醒"), AieyesI18n.t("提前重置{0} · 到期重置{1}", settings().quotaResetNotifications?.unexpected !== false ? AieyesI18n.t("开启") : AieyesI18n.t("关闭"), settings().quotaResetNotifications?.natural ? AieyesI18n.t("开启") : AieyesI18n.t("关闭")), general('notifications'), 'info', 'configured', AieyesI18n.t("发送测试通知，检查系统是否允许显示。")),
     ...accounts().filter((a) => a.quotaResetNotifications).map((a) => row(a.name, AieyesI18n.t("查看此账户的提醒规则"), accountTarget(a), 'info', 'custom'))];
   }
-  const cards = [
+  const cards = () => [
   { "id": "usage", "title": AieyesI18n.t("查看用量与额度"), "detail": AieyesI18n.t("采集日志统计用量，连接账户查询额度。"), "steps": [AieyesI18n.t("启用 Agent，选择机器和日志目录。"), AieyesI18n.t("开启日志采集并添加账户。"), AieyesI18n.t("登录或填写 API Key / Cookie。")], "help": "", "actions": [[AieyesI18n.t("机器与目录"), { "section": "machines" }, "agents"], [AieyesI18n.t("账户与额度"), { "section": "accounts" }, "accounts"]], rows: usageRows },
   { "id": "network", "title": AieyesI18n.t("排查网络"), "detail": AieyesI18n.t("分别检查本机应用网络和服务器账户连接。"), "steps": [], "help": "", "actions": [], rows: networkRows },
   { "id": "refresh", "title": AieyesI18n.t("调整刷新频率"), "detail": AieyesI18n.t("分别设置额度查询、日志同步和资源监控频率。"), "steps": [AieyesI18n.t("设置全局刷新间隔。"), AieyesI18n.t("按需为账户设置独立查询间隔。")], "help": AieyesI18n.t("账户间隔优先于全局设置。调整间隔不会加速当前请求；查询慢时请检查网络和登录状态。"), "actions": [[AieyesI18n.t("全局刷新设置"), { "category": "general", "section": "refresh" }, "refresh"], [AieyesI18n.t("网络设置"), { "category": "general", "section": "network" }]], rows: refreshRows },
@@ -139,7 +139,7 @@
   { "id": "prices", "title": AieyesI18n.t("补齐模型价格"), "detail": AieyesI18n.t("通过日志用量和模型价格计算 API 等价成本。"), "steps": [AieyesI18n.t("补齐模型价格和名称映射。"), AieyesI18n.t("同步价格后重新计价。")], "help": AieyesI18n.t("额度估值见“估值与采样”，与实际余额分开显示。"), "actions": [[AieyesI18n.t("模型价格与映射"), { "category": "prices" }, "prices"], [AieyesI18n.t("估值与采样"), { "section": "valuation" }]], rows: priceRows },
   { "id": "notifications", "title": AieyesI18n.t("设置额度提醒"), "detail": AieyesI18n.t("订阅额度提前或到期重置时提醒。"), "steps": [AieyesI18n.t("选择全局或单账户提醒规则。"), AieyesI18n.t("发送测试通知并检查系统设置。")], "help": AieyesI18n.t("提醒依赖实时额度查询。退出应用或电脑休眠时暂停检测。"), "actions": [[AieyesI18n.t("通知设置"), { "category": "general", "section": "notifications" }, "notifications"], [AieyesI18n.t("账户提醒设置"), { "section": "accounts" }]], rows: notificationRows }];
 
-  const more = [
+  const more = () => [
   [AieyesI18n.t("多账户与切换"), AieyesI18n.t("添加多个账户，管理各机器的登录与当前使用账户。"), { section: 'accounts' }],
   [AieyesI18n.t("Codex API 连接"), AieyesI18n.t("在 Codex 中添加 API 连接，按需切换登录方式。"), { provider: 'codex', section: 'api' }],
   [AieyesI18n.t("桌宠与会话"), AieyesI18n.t("选择桌宠、调整大小和会话展示。"), general('desktop')],
@@ -153,13 +153,13 @@ export https_proxy=http://PROXY_HOST:PORT</code></pre><p>${AieyesI18n.t("或加�
   function render() {
     const previous = document.querySelector('.setup-guide') ? rememberView() : null;
     $('#title').textContent = AieyesI18n.t("配置向导");
-    const visible = cards.filter((c) => c.id !== 'hosts' || scene() !== 'local');
+    const visible = cards().filter((c) => c.id !== 'hosts' || scene() !== 'local');
     $('#content').innerHTML = `<div class="setup-guide"><section class="card setup-intro"><h2>${AieyesI18n.t("你想用 Aieyes 做什么？")}</h2><div class="setup-toolbar"><label class="setup-scene">${AieyesI18n.t("使用场景")}<select id="setup-scene">${[['local', AieyesI18n.t("仅本机")], ['ssh', AieyesI18n.t("仅 SSH 服务器")], ['mixed', AieyesI18n.t("本机与 SSH")]].map(([v, t]) => option(v, t, scene())).join('')}</select></label><button type="button" data-guide-recheck ${loading ? 'disabled' : ''}>${loading ? AieyesI18n.t("正在读取状态…") : AieyesI18n.t("重新读取状态")}</button><button type="button" data-guide-finish>${AieyesI18n.t("返回总览")}</button></div>${readErrors.length ? `<div class="setup-read-error" role="status">${AieyesI18n.t("部分状态读取失败，请重试或打开对应设置。")}</div>` : ''}</section><div class="setup-goals">${visible.map((c) => {
       const rows = c.rows(),warn = rows.filter((r) => r.level === 'warn').length,pending = rows.filter((r) => r.level === 'pending').length;
       const summary = warn ? AieyesI18n.t("{0} 项需检查", warn) : pending ? AieyesI18n.t("{0} 项待配置或验证", pending) : AieyesI18n.t("查看当前状态");
       const expanded = progress.expanded?.[c.id] !== false;
       return `<details class="card setup-step" data-guide-card="${c.id}" data-agent-detail="guide:${c.id}" ${expanded ? 'open' : ''}><summary><h3>${e(c.title)}</h3><small data-guide-level="${warn ? 'warn' : pending ? 'pending' : 'info'}">${e(summary)}</small></summary><div class="setup-answer">${rowsHTML(rows)}${c.id === 'usage' ? `<div class="setup-providers" aria-label="${AieyesI18n.t("选择要接入的 Agent")}">${window.AieyesContract.agentProviders.map((provider) => `<button type="button" data-guide-provider="${provider}">${providerMark(provider)}${e(providers[provider])}</button>`).join('')}</div>` : ''}<div class="actions">${c.actions.map(([label, target, id]) => action(label, target, id)).join('')}</div>${c.id === 'network' ? networkHelp() : `<details class="setup-help" data-guide-help="${c.id}"><summary>${AieyesI18n.t("配置步骤")}</summary><ol>${c.steps.map((text) => `<li>${e(text)}</li>`).join('')}</ol>${c.help ? `<p>${e(c.help)}</p>` : ''}</details>`}</div></details>`;
-    }).join('')}</div><details class="card setup-more" data-guide-card="more" data-agent-detail="guide:more" ${progress.expanded?.more === true ? 'open' : ''}><summary><h3>${AieyesI18n.t("更多功能")}</h3></summary>${more.map(([title, detail, target]) => `<div class="setup-more-item"><strong>${e(title)}</strong>${action(destinationLabel(target), target)}</div>`).join('')}</details></div>`;
+    }).join('')}</div><details class="card setup-more" data-guide-card="more" data-agent-detail="guide:more" ${progress.expanded?.more === true ? 'open' : ''}><summary><h3>${AieyesI18n.t("更多功能")}</h3></summary>${more().map(([title, detail, target]) => `<div class="setup-more-item"><strong>${e(title)}</strong>${action(destinationLabel(target), target)}</div>`).join('')}</details></div>`;
     window.AieyesSingleSelect?.mountAll($('#content'));
     if (previous) restoreView(previous);
   }

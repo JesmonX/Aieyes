@@ -35,7 +35,7 @@ function fixture(){
  try{
   browser=await chromium.launch({headless:true});
   for(const surface of ['index.html','floating.html']){
-   const panel=surface==='floating.html',page=await browser.newPage({viewport:{width:panel?420:1120,height:800}}),errors=[];
+   const panel=surface==='floating.html',page=await browser.newPage({locale:'zh-CN',viewport:{width:panel?420:1120,height:800}}),errors=[];
    page.on('pageerror',e=>errors.push(String(e)));await page.addInitScript(fixture);await page.goto(`http://127.0.0.1:${server.address().port}/${surface}`);await page.evaluate(()=>AieyesApp.ready);
    await page.locator('[data-page=servers]').click();await page.waitForFunction(()=>!state.serverBusy);
    await page.evaluate(()=>AieyesHostTrend.refresh(true));

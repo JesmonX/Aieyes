@@ -8,9 +8,20 @@ const {serveFont} = require('./ui-test-helpers.cjs');
 const root = path.resolve(__dirname, '..'), web = path.join(root, 'apps/desktop/web');
 const catalog = JSON.parse(fs.readFileSync(path.join(root, 'locales/en.json'), 'utf8'));
 
-const sandbox = vm.createContext({localStorage: {getItem: () => null, setItem() {}}});
-for (const name of ['i18n-catalog.js', 'i18n.js']) vm.runInContext(fs.readFileSync(path.join(web, name), 'utf8'), sandbox);
-const locale = sandbox.AieyesI18n;
+const i18n = new vm.Script(fs.readFileSync(path.join(web, 'i18n.js'), 'utf8'));
+function createLocale(languages, saved = null) {
+  const sandbox = vm.createContext({AieyesMessages: catalog, navigator: {languages}, localStorage: {getItem: () => saved, setItem() {}}});
+  i18n.runInContext(sandbox);
+  return sandbox.AieyesI18n;
+}
+assert.equal(createLocale(['zh-Hans-CN']).language, 'zh-CN');
+assert.equal(createLocale(['zh-Hant-TW']).language, 'zh-CN');
+assert.equal(createLocale(['ja-JP', 'zh-CN']).language, 'en');
+assert.equal(createLocale([]).language, 'en');
+assert.equal(createLocale(['de-DE'], 'zh-CN').language, 'zh-CN');
+assert.equal(createLocale(['zh-CN'], 'en').language, 'en');
+
+const locale = createLocale(['en-US']);
 locale.apply('en');
 assert.equal(locale.t('剩余 {0}', '用户 {1}'), '用户 {1} remaining');
 assert.equal(locale.message('3 个活跃会话'), '3 active sessions');
@@ -68,6 +79,28 @@ function populate() {
   const evidence = path.join(root, '.local/i18n');fs.mkdirSync(evidence, {recursive: true});
   const reports = [];
   try {
+    for (const [systemLanguage, initial, saved] of [['zh-TW', 'zh-CN', 'zh-CN'], ['fr-FR', 'en', 'en'], ['fr-FR', 'en', 'zh-CN']]) {
+      const context = await browser.newContext({locale: systemLanguage});
+      await context.addInitScript({content: `
+        (${fixture})({platform: 'windows'});
+        window.navigationFixture.settings.appearance.language = ${JSON.stringify(saved)};
+        const invoke = window.__TAURI__.core.invoke;
+        window.__TAURI__.core.invoke = (command, args) => {
+          if (command === 'engine_call' && args.method === 'settings.get') {
+            window.initialLanguage ??= AieyesI18n.language;
+          }
+          return invoke(command, args);
+        };
+      `});
+      const page = await context.newPage();
+      await page.goto(origin);
+      await page.evaluate(() => AieyesApp.ready);
+      assert.equal(await page.evaluate(() => window.initialLanguage), initial);
+      assert.equal(await page.locator('html').getAttribute('lang'), saved);
+      await page.evaluate(() => AieyesSetup.open());
+      assert.equal(await page.locator('[data-guide-card="refresh"] h3').textContent(), saved === 'en' ? 'Adjust refresh intervals' : '调整刷新频率');
+      await context.close();
+    }
     for (const platform of ['windows', 'linux']) {
       const context = await browser.newContext({viewport: {width: 1120, height: 800}, reducedMotion: 'reduce'});
       await context.addInitScript(fixture, {platform});await context.addInitScript(populate);

@@ -19,7 +19,7 @@
   }
   function digimonSkill(d, behavior) {
     if (!d?.skills) return '';
-    const en = AieyesI18n.locale === 'en';
+    const en = AieyesI18n.language === 'en';
     if (behavior === 'running') {
       const all = en
         ? (Array.isArray(d.skills.workingAllEn) && d.skills.workingAllEn.length ? d.skills.workingAllEn : d.skills.workingAll)
@@ -61,7 +61,7 @@
       return;
     }
     const esc = (v) => window.AieyesUI ? window.AieyesUI.escapeHTML(v) : String(v ?? '');
-    const en = AieyesI18n.locale === 'en';
+    const en = AieyesI18n.language === 'en';
     const progress = Math.max(0, Math.min(1, Number(digimon.progress) || 0));
     const accent = digimon.accentHex || '#f58a2a';
     const canEvolve = !!digimon.canEvolve;

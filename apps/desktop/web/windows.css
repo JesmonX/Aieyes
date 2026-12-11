@@ -187,3 +187,34 @@ html[data-platform=windows] :is(.quota-heading[data-show-labels],.quota-view-men
 html[data-platform=linux] :is(dialog,.multi-panel,.win-select-menu,.panel-menu,.panel-more-menu,.refresh-menu,.machine-menu-body,.wake-more-menu,.workspace-help-menu,.theme-menu-body,#token-popover,#refresh-status-popover,#quota-failures-popover,.hint,#editor-backdrop),
 html[data-platform=linux] dialog::backdrop { backdrop-filter:none; -webkit-backdrop-filter:none; }
 }
+
+@layer overrides {
+/* Windows main-window polish: one control rhythm, calmer containers and
+   motion that rides on border, shadow and opacity (never scale, which blurs text at fractional DPI). */
+@media not (forced-colors:active) {
+  html[data-platform=windows]:not([data-surface=panel]) #live-sessions { padding:9px 14px; }
+  /* Analysis filters share the 30px toolbar height of the page's other inline controls. */
+  html[data-platform=windows]:not([data-surface=panel]) main .filters :is(select,.multi-trigger) { min-height:30px; }
+  html[data-platform=windows]:not([data-surface=panel]) main .filters .win-select-trigger { padding-inline:11px; }
+  /* Page-level toolbars in settings share one height (wakeups and prices already use 32px). */
+  html[data-platform=windows]:not([data-surface=panel]) .ssh-import-toolbar > button { min-height:var(--control-md); }
+
+  /* Stat glyphs sit in a soft tinted tile rather than floating loose in the corner.
+     Negative block margins keep the label row, and so the card height, unchanged. */
+  html[data-platform=windows]:not([data-surface=panel]) #content .stat-label b {
+    width:28px; height:28px; margin-block:-5px; border-radius:var(--radius-control);
+    background:color-mix(in srgb,currentColor 11%,transparent);
+  }
+  html[data-platform=windows]:not([data-surface=panel]) #content .stat-label b > svg { width:15px; height:15px; }
+
+  /* Interactive cards answer the pointer with a firmer edge and a soft lift. */
+  html[data-platform=windows]:not([data-surface=panel]) .quotas .quota-card:hover {
+    border-color:color-mix(in srgb,var(--category,var(--card-stroke)) 62%,transparent);
+    box-shadow:0 1px 3px rgba(20,24,34,.06),0 12px 28px -14px rgba(20,24,34,.30);
+  }
+  html[data-platform=windows][data-theme=dark]:not([data-surface=panel]) .quotas .quota-card:hover { box-shadow:0 1px 2px rgba(0,0,0,.3),0 10px 26px -12px rgba(0,0,0,.6); }
+}
+@media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+  html[data-platform=windows] :is(.card,.stat,.quota-card,#live-sessions) { transition:border-color .18s ease,box-shadow .22s ease,background-color .18s ease; }
+}
+}

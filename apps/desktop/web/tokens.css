@@ -1,4 +1,4 @@
-@layer tokens, base, layout, components, platform, overrides;
+@layer tokens, base, layout, components, platform, overrides, styles;
 
 @layer tokens {
 /* Original, unmodified HarmonyOS Sans files; provenance and license: fonts/. */

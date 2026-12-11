@@ -60,7 +60,7 @@ function fixture() {
   let browser;
   try {
     browser=await chromium.launch({headless:true});
-    const page=await browser.newPage({viewport:{width:1120,height:800}});const errors=[];
+    const page=await browser.newPage({locale:'zh-CN',viewport:{width:1120,height:800}});const errors=[];
     page.on('pageerror',error=>errors.push(String(error)));await page.addInitScript(fixture);
     const base=`http://127.0.0.1:${server.address().port}`;await page.goto(base);
     await page.waitForFunction(()=>typeof state!=='undefined'&&state.dashboard&&!state.busy);
@@ -173,7 +173,7 @@ function fixture() {
     assert.ok(await page.evaluate(stamp=>state.hosts[0].lastAttemptAt>=stamp,beforeFailure));
     await page.evaluate(async()=>{review.failHosts=false;await sample();});
     assert.doesNotMatch(await page.locator('#message').textContent(),/测试采样 RPC 失败/,'A successful host retry clears its obsolete failure');
-    const panel=await browser.newPage({viewport:{width:420,height:640}});panel.on('pageerror',error=>errors.push(String(error)));await panel.addInitScript(fixture);
+    const panel=await browser.newPage({locale:'zh-CN',viewport:{width:420,height:640}});panel.on('pageerror',error=>errors.push(String(error)));await panel.addInitScript(fixture);
     await panel.goto(base+'/floating.html');await panel.locator('#ball').click();
     assert.equal(await panel.locator('#panel').evaluate(el=>el.clientWidth),420,'Panel must fill its window');
     await panel.evaluate(()=>reviewEmit('desktop:refresh-status',{key:'scan',busy:true}));

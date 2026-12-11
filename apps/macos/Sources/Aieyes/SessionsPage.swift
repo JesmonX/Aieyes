@@ -59,18 +59,19 @@ struct SessionsPage: View {
                         }.motion(.spring, value: selection)
                     }
                 }
-                if status.snapshot.unavailable {
+                if status.snapshot.readFailed {
                     Surface { Label(L("会话读取失败"), systemImage: "exclamationmark.triangle").foregroundStyle(Palette.warn) }
-                } else if visible.isEmpty && failures.isEmpty && processSources.isEmpty {
+                }
+                if !visible.isEmpty {
+                    summary
+                    list(L("当前会话"), running, empty: L("当前没有会话"), live: true)
+                    list(L("最近结束"), ended, empty: L("暂无最近结束的会话"), live: false)
+                } else if !status.snapshot.readFailed && failures.isEmpty && processSources.isEmpty {
                     Surface {
                         EmptyState(icon: "terminal", title: L("暂无会话动态"), message: L("在终端或 IDE 中启动 Agent 后，会话会显示在这里"),
                                    actionTitle: model.settings.sources.isEmpty ? L("接入账户") : nil,
                                    action: { model.openSettings(.init(category: "integrations")) })
                     }
-                } else {
-                    if !visible.isEmpty { summary }
-                    list(L("当前会话"), running, empty: L("当前没有会话"), live: true)
-                    list(L("最近结束"), ended, empty: L("暂无最近结束的会话"), live: false)
                 }
                 if !processSources.isEmpty {
                     Surface(title: L("IDE 运行状态")) {

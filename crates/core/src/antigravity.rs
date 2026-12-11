@@ -165,10 +165,21 @@ pub(crate) fn executor_termination(raw: &[u8]) -> Option<(u64, i64)> {
     Some((reason, last_step_idx))
 }
 
-/// Parent conversation ID (`trajectory_metadata_blob` `id='main'` field 5) for AGY subagents.
+/// Parent conversation ID from the main trajectory metadata for subagents and workflows.
 pub(crate) fn parent_conversation_id(raw: &[u8]) -> Option<String> {
     let meta = fields(raw).ok()?;
-    text(&meta, 5)
+    if let Some(parent) = text(&meta, 5) {
+        return Some(parent);
+    }
+    // run_workflow stores its caller in SourceMetadata.tool (12 → 1).
+    // Only inspect the tool name and caller ID, which may differ from the root.
+    let source = fields(data(&meta, 12)?).ok()?;
+    let caller = fields(data(&source, 1)?).ok()?;
+    let call = fields(data(&caller, 3)?).ok()?;
+    if data(&call, 2)? != b"run_workflow" {
+        return None;
+    }
+    text(&caller, 1).filter(|id| crate::channels::codex::valid_id(id))
 }
 
 pub fn group_for_model(model: &str) -> Option<&'static str> {

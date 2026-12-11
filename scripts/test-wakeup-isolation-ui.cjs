@@ -52,7 +52,7 @@ function fixture(){
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const browser=await chromium.launch({headless:true});
   try{
-    const page=await browser.newPage({viewport:{width:1120,height:850},reducedMotion:'reduce'}),errors=[];
+    const page=await browser.newPage({locale:'zh-CN',viewport:{width:1120,height:850},reducedMotion:'reduce'}),errors=[];
     page.on('pageerror',error=>errors.push(String(error)));await page.addInitScript(fixture);await page.goto(`http://127.0.0.1:${server.address().port}`);await page.evaluate(()=>AieyesApp.ready);
     await page.evaluate(()=>{state.page='settings';state.settingsTab='wakeups';renderSettings();});
     await page.waitForFunction(()=>wakeupFixture.releaseSlow&&wakeupFixture.releaseSync);

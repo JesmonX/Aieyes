@@ -189,7 +189,7 @@ function fixture() {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const browser = await chromium.launch({ headless: true });
   try {
-    const page = await browser.newPage({ viewport: { width: 1200, height: 860 } });
+    const page = await browser.newPage({ locale:'zh-CN', viewport: { width: 1200, height: 860 } });
     const errors = [];
     page.on('pageerror', (e) => errors.push(String(e)));
     await page.addInitScript(fixture);

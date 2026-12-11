@@ -5,17 +5,18 @@ enum AieyesLocale {
     private final class LanguageState: @unchecked Sendable {
         private let lock = NSLock()
         private let override = ProcessInfo.processInfo.environment["AIEYES_LANGUAGE"]
+        private let systemLanguage = AieyesLocale.fromSystemLocale(Locale.preferredLanguages.first)
         private var current: String
         private var revision: UInt64 = 0
         private var observer: NSObjectProtocol?
         init() {
-            current = AieyesLocale.normalize(override ?? UserDefaults.standard.string(forKey: "aieyes.language"))
+            current = AieyesLocale.normalize(override ?? UserDefaults.standard.string(forKey: "aieyes.language") ?? systemLanguage)
             observer = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { [weak self] _ in self?.refresh() }
         }
         var value: String { lock.lock(); defer { lock.unlock() }; return current }
         func refresh() {
             lock.lock(); revision &+= 1; let request = revision; lock.unlock()
-            let next = AieyesLocale.normalize(override ?? UserDefaults.standard.string(forKey: "aieyes.language"))
+            let next = AieyesLocale.normalize(override ?? UserDefaults.standard.string(forKey: "aieyes.language") ?? systemLanguage)
             lock.lock(); defer { lock.unlock() }
             if request == revision { current = next }
         }
@@ -32,7 +33,12 @@ enum AieyesLocale {
     }
     static func month(_ number: Int) -> String { language == "en" ? ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][min(11, max(0, number - 1))] : "\(number)月" }
     static func normalize(_ language: String?) -> String { language == "en" ? "en" : "zh-CN" }
+    static func fromSystemLocale(_ identifier: String?) -> String {
+        let primary = identifier?.split(whereSeparator: { "-_.@".contains($0) }).first
+        return primary?.lowercased() == "zh" ? "zh-CN" : "en"
+    }
     static func apply(_ language: String?) {
+        guard let language else { return }
         let next = normalize(language)
         if UserDefaults.standard.string(forKey: "aieyes.language") != next {
             UserDefaults.standard.set(next, forKey: "aieyes.language")

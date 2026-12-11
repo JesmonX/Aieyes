@@ -16,24 +16,32 @@ function digimonFixture(data) {
     { index: 3, stageId: 'greymon', name: '暴龙兽', nameEn: 'Greymon', level: '成熟期', levelEn: 'Champion', threshold: 2_500_000_000, accentHex: '#ea580c', unlocked: false, active: false, skills: { working: '超级火焰', workingEn: 'Mega Flame', tool: '巨角冲撞', toolEn: 'Great Antler', thinking: '', thinkingEn: '' } },
     { index: 4, stageId: 'metalgreymon', name: '机械暴龙兽', nameEn: 'MetalGreymon', level: '完全体', levelEn: 'Ultimate', threshold: 5_500_000_000, accentHex: '#8b5cf6', unlocked: false, active: false, skills: { working: '千兆破坏炮', workingEn: 'Giga Destroyer', workingAlt: '千兆风暴', workingAltEn: 'Giga Storm', workingAll: ['千兆破坏炮', '千兆风暴'], workingAllEn: ['Giga Destroyer', 'Giga Storm'], tool: '三叉戟臂', toolEn: 'Trident Arm', thinking: '', thinkingEn: '' } },
     { index: 5, stageId: 'wargreymon', name: '战斗暴龙兽', nameEn: 'WarGreymon', level: '究极体', levelEn: 'Mega', threshold: 10_000_000_000, accentHex: '#eab308', unlocked: false, active: false, skills: { working: '盖亚能量炮', workingEn: 'Gaia Force', workingAlt: '恐龙克星', workingAltEn: 'Dramon Killer', workingAll: ['盖亚能量炮', '恐龙克星'], workingAllEn: ['Gaia Force', 'Dramon Killer'], tool: '战斗龙卷风', toolEn: 'Brave Tornado', thinking: '', thinkingEn: '' } },
-    { index: 6, stageId: 'wargreymon-x', name: '战斗暴龙兽X', nameEn: 'WarGreymon X', level: '究极体·X', levelEn: 'Mega X', threshold: 15_000_000_000, accentHex: '#0ea5e9', unlocked: false, active: false, skills: { working: '盖亚能量炮 ZERO', workingEn: 'Gaia Force ZERO', workingAlt: '波塞冬能量炮', workingAltEn: 'Poseidon Force', workingAll: ['盖亚能量炮 ZERO', '波塞冬能量炮', '后爆发'], workingAllEn: ['Gaia Force ZERO', 'Poseidon Force', 'Afterburst'], tool: '战斗龙卷风', toolEn: 'Brave Tornado', thinking: '', thinkingEn: '' } },
+    { index: 6, stageId: 'wargreymon-x', name: '战斗暴龙兽X', nameEn: 'WarGreymon X', level: '究极体', levelEn: 'Mega', threshold: 15_000_000_000, accentHex: '#0ea5e9', unlocked: false, active: false, skills: { working: '盖亚能量炮 ZERO', workingEn: 'Gaia Force ZERO', workingAlt: '波塞冬能量炮', workingAltEn: 'Poseidon Force', workingAll: ['盖亚能量炮 ZERO', '波塞冬能量炮', '后爆发'], workingAllEn: ['Gaia Force ZERO', 'Poseidon Force', 'Afterburst'], tool: '战斗龙卷风', toolEn: 'Brave Tornado', thinking: '', thinkingEn: '' } },
   ];
-  const makeStatus = (enabled, alwaysShowProgress, previewStage = null, stageIdx = 2, lineId = 'agumon') => {
+  const makeStatus = (enabled, alwaysShowProgress, previewStage = null, stageIdx = 2, lineId = 'agumon', previousProgress = {}) => {
     const active = previewStage ?? stageIdx;
-    const st = stages[active];
-    const next = stages[stageIdx + 1] || null;
+    const line = data.lines[lineId];
+    const lineStages = line?.stages ?? stages;
+    const st = lineStages[active];
+    const next = lineStages[stageIdx + 1] || null;
     const isMax = stageIdx === 6;
+    const lineProgress = { ...previousProgress, [lineId]: stageIdx };
+    const canStartLine = Object.values(lineProgress).every((stage) => stage === 6);
     return {
       enabled,
       lineId,
-      lineName: '亚古兽进化系',
-      lineNameEn: 'Agumon Line',
-      availableLines: [
-        { id: 'agumon', name: '亚古兽', nameEn: 'Agumon', description: '原生宽画幅整帧直出加长动作（无特效拼接）', descriptionEn: 'Direct wide-canvas extended animations (no VFX stitching)' },
-      ],
+      lineName: line?.lineName ?? '亚古兽进化系',
+      lineNameEn: line?.lineNameEn ?? 'Agumon Line',
+      lineProgress,
+      availableLines: data.lines.tailmon.availableLines.map((line) => ({
+        ...line,
+        state: Object.hasOwn(lineProgress, line.id)
+          ? (lineProgress[line.id] === 6 ? 'completed' : 'inProgress')
+          : (canStartLine ? 'available' : 'locked'),
+      })),
       alwaysShowProgress,
       previewStage,
-      lifetimeTokens: isMax ? 15_500_000_000 : 1_750_000_000,
+      lifetimeTokens: isMax ? 15_500_000_000 : stageIdx === 0 ? 0 : 1_750_000_000,
       naturalStageIndex: stageIdx,
       activeStageIndex: active,
       stageId: st.stageId,
@@ -48,12 +56,12 @@ function digimonFixture(data) {
       nextStageNameEn: next ? next.nameEn : null,
       nextStageLevel: next ? next.level : null,
       nextStageLevelEn: next ? next.levelEn : null,
-      tokensInStage: isMax ? 0 : 750_000_000,
-      tokensToNext: isMax ? 0 : 750_000_000,
-      progress: isMax ? 1 : 0.5,
+      tokensInStage: isMax || stageIdx === 0 ? 0 : 750_000_000,
+      tokensToNext: isMax ? 0 : stageIdx === 0 ? next.threshold : 750_000_000,
+      progress: isMax ? 1 : stageIdx === 0 ? 0 : 0.5,
       isMaxStage: isMax,
       skills: st.skills,
-      stages: stages.map((s) => ({ ...s, unlocked: s.index <= stageIdx, active: s.index === active })),
+      stages: lineStages.map((s) => ({ ...s, unlocked: s.index <= stageIdx, active: s.index === active })),
     };
   };
   let digimon = makeStatus(false, true, null, 2);
@@ -117,16 +125,19 @@ function digimonFixture(data) {
         if (args.method === 'pets.digimon.evolve') {
           const fromIdx = digimon.activeStageIndex ?? 0;
           const toIdx = Math.min(6, fromIdx + 1);
-          digimon = makeStatus(true, digimon.alwaysShowProgress, null, toIdx, digimon.lineId);
+          digimon = makeStatus(true, digimon.alwaysShowProgress, null, toIdx, digimon.lineId, digimon.lineProgress);
           info.digimon = digimon;
           return { digimon, selection: data.pet, evolvedFromStageIndex: fromIdx, evolvedToStageIndex: toIdx, simulated: !!args.params?.devSimulate };
         }
         if (args.method === 'pets.digimon.configure') {
           const enabled = args.params.enabled ?? digimon.enabled;
           const always = args.params.alwaysShowProgress ?? digimon.alwaysShowProgress;
-          const preview = Object.hasOwn(args.params, 'previewStage') ? args.params.previewStage : digimon.previewStage;
-          const lineId = args.params.lineId ?? digimon.lineId;
-          digimon = makeStatus(enabled, always, preview, 2, lineId);
+          const lineId = args.params.startLineId ?? args.params.lineId ?? digimon.lineId;
+          const state = digimon.availableLines.find((line) => line.id === lineId)?.state;
+          if (args.params.startLineId && state !== 'available') throw new Error('Challenge is not available');
+          if (args.params.lineId && !Object.hasOwn(digimon.lineProgress, lineId)) throw new Error('Line has not been started');
+          const preview = Object.hasOwn(args.params, 'previewStage') ? args.params.previewStage : (lineId === digimon.lineId ? digimon.previewStage : null);
+          digimon = makeStatus(enabled, always, preview, digimon.lineProgress[lineId] ?? 0, lineId, digimon.lineProgress);
           if (typeof args.params.devEvolvePrompt === 'boolean') {
             digimon.devEvolvePrompt = args.params.devEvolvePrompt;
             digimon.canEvolve = args.params.devEvolvePrompt;
@@ -157,18 +168,32 @@ function digimonFixture(data) {
 
 (async () => {
   const root = path.resolve(__dirname, '../apps/desktop/web');
-  const data = JSON.parse(execFileSync(process.platform === 'win32' ? 'python' : 'python3', [path.join(__dirname, 'preview-quota-core.py'), '--fixture'], { encoding: 'utf8' }));
+  const python = process.platform === 'win32' ? 'python' : 'python3';
+  const data = JSON.parse(execFileSync(python, [path.join(__dirname, 'preview-quota-core.py'), '--fixture'], { encoding: 'utf8' }));
+  data.settings.appearance = { ...data.settings.appearance, language: 'zh-CN' };
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'aieyes-digimon-ui-'));
   const core = path.resolve(__dirname, '../target/debug/aieyes-core' + (process.platform === 'win32' ? '.exe' : ''));
   data.pet = JSON.parse(execFileSync(core, ['--data-dir', temp, '--call', 'pets.current', '{"includeImage":true}'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }));
-  fs.rmSync(temp, { recursive: true, force: true });
+  try {
+    data.lines = Object.fromEntries(['tailmon', 'gabumon'].map((lineId) => {
+      execFileSync(python, ['-c', `
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("UPDATE kv SET value = json_remove(json_set(value, '$.lineId', 'agumon', '$.evolvedStage', 6), '$.otherLines') WHERE key = 'pet.digimon.v1'")
+`, path.join(temp, 'aieyes.sqlite')]);
+      const raw = execFileSync(core, ['--data-dir', temp, '--call', 'pets.digimon.configure', JSON.stringify({ startLineId: lineId })], { encoding: 'utf8' });
+      return [lineId, JSON.parse(raw).digimon];
+    }));
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
 
   const server = http.createServer(serveWebRoot(root, 'floating.html'));
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const browser = await chromium.launch();
   try {
     // 1. Floating pet HUD: ambient vs hover vs disabled vs Mega MAX
-    const page = await browser.newPage({ viewport: { width: 480, height: 480 } });
+    const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 480, height: 480 } });
     const errors = [];
     page.on('pageerror', (e) => errors.push(String(e)));
     await page.addInitScript(digimonFixture, data);
@@ -228,16 +253,27 @@ function digimonFixture(data) {
     const vfxPointerEvents = await page.locator('#digimon-vfx').evaluate((el) => getComputedStyle(el).pointerEvents);
     assert.equal(vfxPointerEvents, 'none');
 
-    // Switch to Mega X stage Working -> shows MAX + 已达究极形态 + 3 rotating Working skills
+    // Switch to WarGreymon X Working -> shows MAX + 已达究极形态 + 3 rotating Working skills
     await page.evaluate(() => {
       digimonTest.setDigimon(digimonTest.makeStatus(true, true, 6, 6));
       digimonTest.setBehavior('running', '进行中', 1);
     });
     const megaText = await page.locator('#digimon-hover-card').textContent();
-    assert.match(megaText, /战斗暴龙兽X/);
+    assert.match(megaText, /究极体 · 战斗暴龙兽X/);
     assert.match(megaText, /MAX/);
     assert.match(megaText, /已达究极形态/);
     assert.match(megaText, /盖亚能量炮 ZERO \/ 波塞冬能量炮 \/ 后爆发/);
+    await page.evaluate(async () => {
+      await window.AieyesApp.ready;
+      state.settings.appearance.language = 'en';
+      render();
+      digimonTest.setBehavior('running', '进行中', 1);
+    });
+    assert.match(await page.locator('#digimon-hover-card').textContent(), /Mega · WarGreymon X/);
+    await page.evaluate(() => {
+      state.settings.appearance.language = 'zh-CN';
+      render();
+    });
 
     // Verify AieyesPetAnimation cycles Row 1 + Row 2 + Row 9 + Row 10 seamlessly when extraRows is set
     const multiFrames = await page.evaluate(() => {
@@ -286,7 +322,7 @@ function digimonFixture(data) {
     assert.equal(evolveActionCalled, true);
 
     // 2. Settings UI in index.html — only unlocked stages are shown
-    const settingsPage = await browser.newPage({ viewport: { width: 1024, height: 820 } });
+    const settingsPage = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1024, height: 820 } });
     settingsPage.on('pageerror', (e) => errors.push(String(e)));
     await settingsPage.addInitScript(digimonFixture, data);
     await settingsPage.goto(`http://127.0.0.1:${server.address().port}/index.html`);
@@ -305,19 +341,61 @@ function digimonFixture(data) {
     await revealControl(settingsPage, '#digimon-enabled');
     await enableBox.check();
     await settingsPage.waitForSelector('#digimon-always-progress');
-    assert.equal(await settingsPage.locator('[data-digimon-line]').count(), 0);
+    assert.equal(await settingsPage.locator('[data-digimon-line]').count(), 3);
+    const agumon = settingsPage.locator('[data-digimon-line="agumon"]');
+    const tailmon = settingsPage.locator('[data-digimon-line="tailmon"]');
+    const gabumon = settingsPage.locator('[data-digimon-line="gabumon"]');
+    assert.equal(await tailmon.isDisabled(), true);
+    assert.equal(await gabumon.isDisabled(), true);
     const stage1 = settingsPage.locator('[data-digimon-stage="1"]');
     await stage1.click();
     await settingsPage.waitForSelector('#digimon-clear-preview');
     assert.match(await settingsPage.locator('#digimon-settings').textContent(), /滚球兽/);
     assert.match(await settingsPage.locator('#digimon-settings').textContent(), /滚球撞击/);
 
-    // Once all 7 stages are unlocked (Mega X), all 7 unlocked stages appear
+    // Reaching the threshold leaves both new lines locked until the final evolution is confirmed.
     await settingsPage.evaluate(() => {
-      window.AieyesDigimonSettings.update(digimonTest.makeStatus(true, true, null, 6));
+      const ready = { ...digimonTest.makeStatus(true, true, null, 5), canEvolve: true };
+      digimonTest.setDigimon(ready);
+      window.AieyesDigimonSettings.update(ready);
     });
+    assert.equal(await tailmon.isDisabled(), true);
+    assert.equal(await gabumon.isDisabled(), true);
+    await settingsPage.locator('#digimon-evolve-now').click();
+    await settingsPage.waitForSelector('[data-digimon-line="gabumon"][data-line-state="available"]:enabled');
+    assert.equal(await tailmon.isEnabled(), true);
     assert.equal(await settingsPage.locator('#digimon-settings .digimon-stage-pill').count(), 7);
     assert.match(await settingsPage.locator('#digimon-settings').textContent(), /战斗暴龙兽X/);
+    assert.deepEqual(
+      await settingsPage.locator('[data-digimon-stage="5"] .digimon-stage-level, [data-digimon-stage="6"] .digimon-stage-level').allTextContents(),
+      ['究极体', '究极体'],
+    );
+    await gabumon.click();
+    await settingsPage.waitForSelector('[data-digimon-line="gabumon"][data-active="true"][data-line-state="inProgress"]');
+    assert.equal(await tailmon.isDisabled(), true);
+    assert.equal(await settingsPage.locator('#digimon-settings .digimon-stage-pill').count(), 1);
+    assert.match(await settingsPage.locator('.digimon-progress-card').textContent(), /布尼兽/);
+    assert.match(await settingsPage.locator('.digimon-progress-card').textContent(), /累计 Token：0/);
+    await agumon.click();
+    await settingsPage.waitForSelector('[data-digimon-line="agumon"][data-active="true"][data-line-state="completed"]');
+    assert.match(await settingsPage.locator('.digimon-progress-card').textContent(), /战斗暴龙兽X/);
+    assert.equal(await tailmon.isDisabled(), true);
+    await gabumon.click();
+    await settingsPage.waitForSelector('[data-digimon-line="gabumon"][data-active="true"][data-line-state="inProgress"]');
+    assert.match(await settingsPage.locator('.digimon-progress-card').textContent(), /布尼兽/);
+
+    // Completing the chosen challenge makes the remaining line available.
+    await settingsPage.evaluate(() => {
+      const ready = { ...digimonTest.makeStatus(true, true, null, 5, 'gabumon', { agumon: 6 }), canEvolve: true };
+      digimonTest.setDigimon(ready);
+      window.AieyesDigimonSettings.update(ready);
+    });
+    await settingsPage.locator('#digimon-evolve-now').click();
+    await settingsPage.waitForSelector('[data-digimon-line="tailmon"][data-line-state="available"]:enabled');
+    await tailmon.click();
+    await settingsPage.waitForSelector('[data-digimon-line="tailmon"][data-active="true"][data-line-state="inProgress"]');
+    assert.equal(await settingsPage.locator('#digimon-settings .digimon-stage-pill').count(), 1);
+    assert.match(await settingsPage.locator('.digimon-progress-card').textContent(), /雪球兽/);
 
     // In devMode, all 7 stages are selectable even when only stages 0..2 are unlocked,
     // and dev evolution / intro buttons plus ready banner render cleanly.
@@ -341,13 +419,18 @@ function digimonFixture(data) {
     assert.equal(await settingsPage.locator('#digimon-dev-intro').isVisible(), true);
 
     // 3. Standalone post-update Digimon intro popup window
-    const introPage = await browser.newPage({ viewport: { width: 620, height: 610 } });
+    const introPage = await browser.newPage({ locale: 'zh-CN', viewport: { width: 620, height: 610 } });
     introPage.on('pageerror', (e) => errors.push(String(e)));
     await introPage.addInitScript(digimonFixture, data);
     await introPage.goto(`http://127.0.0.1:${server.address().port}/digimon-intro.html`);
     await introPage.waitForSelector('#intro-enable');
     assert.equal(await introPage.locator('canvas[data-intro-stage]').count(), 7);
     assert.match(await introPage.locator('#digimon-intro-root').textContent(), /数码兽进化桌宠登场/);
+    assert.match(await introPage.locator('.digimon-intro-head p').textContent(), /再解锁 X 抗体形态/);
+    assert.deepEqual(
+      (await introPage.locator('.digimon-intro-stage small').allTextContents()).slice(-2),
+      ['究极体', '究极体'],
+    );
     const introGeometry = await introPage.evaluate(() => {
       const stages = [...document.querySelectorAll('.digimon-intro-stage')].map((el) => {
         const thumb = el.querySelector('.digimon-intro-thumb').getBoundingClientRect();
@@ -386,7 +469,7 @@ function digimonFixture(data) {
     assert.equal(introEnabled, true);
 
     assert.deepEqual(errors, [], 'no runtime page errors in Digimon UI');
-    console.log('Digimon UI: evolution prompt, white glow, hover HUD, dev controls, and intro popup passed');
+    console.log('Digimon UI: sequential challenge selection, evolution prompt, hover HUD, dev controls, and intro popup passed');
   } finally {
     await browser.close();
     server.close();

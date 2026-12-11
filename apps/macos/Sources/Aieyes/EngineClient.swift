@@ -706,6 +706,7 @@ struct AccountFlowResult {
     func configureDigimon(
         enabled: Bool? = nil,
         lineId: String? = nil,
+        startLineId: String? = nil,
         alwaysShowProgress: Bool? = nil,
         previewStage: Int? = nil,
         updatePreview: Bool = false,
@@ -718,6 +719,7 @@ struct AccountFlowResult {
         var params: [String: Any] = [:]
         if let enabled { params["enabled"] = enabled }
         if let lineId { params["lineId"] = lineId }
+        if let startLineId { params["startLineId"] = startLineId }
         if let alwaysShowProgress { params["alwaysShowProgress"] = alwaysShowProgress }
         if updatePreview { params["previewStage"] = previewStage as Any? ?? NSNull() }
         if let devEvolvePrompt { params["devEvolvePrompt"] = devEvolvePrompt }
@@ -858,6 +860,7 @@ struct AccountFlowResult {
             guard !stopped, !installingUpdate, !Task.isCancelled else { return }
             sessionSounds.consume(result, preferences: settings.sessionSounds)
             sessions = result.sessions; sessionSources = result.sources ?? []; sessionsUnavailable = result.unavailable; petState = result.pet ?? .unknown; coreSessionSummary = result.summary
+            if live.requestFailed { live.requestFailed = false }
             if let nextDigimon = result.digimon {
                 let stageChanged = nextDigimon.enabled && importedPet?.id != "digimon-\(nextDigimon.lineId)-\(nextDigimon.stageId)"
                 applyDigimonStatus(nextDigimon, triggerEvolution: false)
@@ -868,6 +871,7 @@ struct AccountFlowResult {
             if !live.loaded { live.loaded = true }
         } catch {
             guard !stopped, !installingUpdate, !Task.isCancelled else { return }
+            if !live.requestFailed { live.requestFailed = true }
             sessionsUnavailable = true; petState = .unknown; coreSessionSummary = nil
         }
     }

@@ -43,6 +43,7 @@ dependencies = [
  "keyring-core",
  "libc",
  "notify",
+ "objc2-core-foundation",
  "portable-pty",
  "prost",
  "reqwest",

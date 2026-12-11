@@ -108,6 +108,23 @@ const {fixture} = require('./workspace-ui-fixture.cjs');
       await status(page, sessions.filter(s => s.provider !== 'codex'));
       assert.equal(await page.locator('[data-session-provider]').count(), 0);
       assert.deepEqual(await page.locator('[data-session-list=running] .session-info strong').allInnerTexts(), ['beta']);
+
+      const partial = {
+        unavailable: true,
+        sources: [{provider: 'antigravity', machineId: 'local', state: 'degraded', error: '近期会话过多，显示最近 256 个'}],
+      };
+      await status(page, sessions.map(s => s.id === 's2' ? {...s, provider: 'antigravity'} : s), partial);
+      await page.locator('[data-session-provider=all]').click();
+      assert.deepEqual(await page.locator('[data-session-list=running] .session-info strong').allInnerTexts(), ['beta', 'alpha']);
+      assert.deepEqual(await page.locator('[data-session-list=ended] .session-info strong').allInnerTexts(), ['gamma']);
+      assert.match(await page.locator('.session-failures').innerText(), /Antigravity.*近期会话过多/);
+      assert.equal(await page.locator('.session-unavailable').count(), 0);
+      await page.locator('[data-session-provider=codex]').click();
+      assert.deepEqual(await page.locator('[data-session-list=running] .session-info strong').allInnerTexts(), ['alpha']);
+      assert.equal(await page.locator('.session-unavailable, .session-failures').count(), 0);
+      await status(page, [], partial);
+      assert.equal(await page.locator('.session-failures').count(), 1);
+      assert.equal(await page.locator('.session-unavailable, .session-page .empty-state, [data-session-list=running]').count(), 0);
       await status(page, [], {unavailable: true});
       assert.match(await page.locator('.session-unavailable').innerText(), /会话读取失败/);
       await status(page, []);

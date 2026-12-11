@@ -53,7 +53,7 @@ function fixture(){
  try{
   browser=await chromium.launch({headless:true});
   for(const surface of ['index.html','floating.html']){
-   const page=await browser.newPage({viewport:{width:surface==='floating.html'?450:1120,height:760}}),errors=[];
+   const page=await browser.newPage({locale:'zh-CN',viewport:{width:surface==='floating.html'?450:1120,height:760}}),errors=[];
    page.on('pageerror',e=>errors.push(String(e)));await page.addInitScript(fixture);await page.goto(`http://127.0.0.1:${server.address().port}/${surface}`);await page.waitForFunction(()=>typeof state!=='undefined'&&state.dashboard&&!state.busy);
    const originalGroupedQuota=await page.evaluate(()=>structuredClone(quotaFixture.rows[1]));
    for(const empty of [{error:null,meters:[]},{error:'额度查询失败，请重试',meters:[]},{error:null,meters:[{id:'ai-credits',label:'AI Credits',used:0,usedKnown:false,remaining:250,unit:'credits'}]}]){

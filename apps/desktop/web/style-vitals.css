@@ -1,0 +1,367 @@
+/* Interface style "生命体征 Vitals" (Windows). Appearance only: every rule is scoped to
+   :root[data-style=vitals] and changes no size, spacing, font-size or line-height. style-motion is in
+   styles.js; data-style-* attributes are written by styles.js. */
+/* ==========================================================================
+   生命体征 Vitals — appearance-only skin for the existing Aieyes layout.
+   Near-black canvas with a faint radial glow, deep top-lit tiles, and three
+   luminous state colors (ok / warn / danger) driven by skin.js data-level.
+   Nothing here changes size, spacing, font-size or line-height.
+   ========================================================================== */
+
+@font-face {
+  font-family: "Vitals Inter";
+  src: url("fonts/styles/InterVariable.ttf") format("truetype");
+  font-weight: 100 900; font-style: normal; font-display: block;
+}
+
+@keyframes vitals-breathe { from { opacity: .35; } to { opacity: 1; } }
+
+@keyframes vitals-pulse { 0% { opacity: .7; transform: scale(.85); } 70% { opacity: 0; transform: scale(1.35); } 100% { opacity: 0; transform: scale(1.35); } }
+
+@layer styles {
+
+/* --- Tokens: daylight (light) ------------------------------------------- */
+:root[data-style=vitals] {--style-radius-12: 12px;--style-radius-3: 3px;
+  --font-ui: "Vitals Inter", "Aieyes HarmonyOS Sans SC", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  --font-display: var(--font-ui);
+
+  /* state: text / fill / deep (gradient start) */
+  --v-ok: #0a7f45;     --v-ok-fill: #1dbe6a;     --v-ok-deep: #0f9a55;
+  --v-warn: #9a5800;   --v-warn-fill: #f2a20c;   --v-warn-deep: #d77d00;
+  --v-danger: #c81e37; --v-danger-fill: #f0384f; --v-danger-deep: #c91a33;
+  --v-live: #0a6ea6;   --v-live-fill: #1e9fe0;
+  --v-glow: .30;
+  --v-bar-sheen: linear-gradient(90deg, rgba(0,0,0,.10), rgba(255,255,255,.28));
+
+  --v-canvas: #ecf1ef;
+  --v-canvas-image:
+    radial-gradient(900px 560px at 82% -12%, rgba(29,190,106,.10), transparent 70%),
+    radial-gradient(760px 520px at 4% 110%, rgba(30,159,224,.08), transparent 70%),
+    linear-gradient(180deg, #f1f5f3, #e9efed);
+  --v-tile: linear-gradient(180deg, #ffffff 0%, #fbfcfc 55%, #f6f9f8 100%);
+  --v-tile-flat: #ffffff;
+  --v-sub: rgba(16,48,38,.035);
+  --v-edge: rgba(18,52,40,.11);
+  --v-edge-strong: rgba(18,52,40,.16);
+  --v-tile-shadow: inset 0 1px 0 #ffffff, 0 1px 2px rgba(16,40,32,.06), 0 14px 30px -20px rgba(16,48,38,.30);
+  --v-track: rgba(16,48,38,.08);
+  --v-aside: linear-gradient(180deg, rgba(255,255,255,.72), rgba(255,255,255,.38) 60%, rgba(255,255,255,.22));
+
+  --ink: #12151b; --muted: #454d5a; --faint: #5f6774;
+  --accent: #0a6ea6; --accent-ink: #ffffff; --accent-deep: #0a6ea6; --accent-text: #0a6ea6;
+  --ok: var(--v-ok); --warn: var(--v-warn); --danger: var(--v-danger);
+  --border: rgba(18,52,40,.10);
+  --card-stroke: #9fb3ab;
+  --card-border: var(--v-edge);
+  --card-fill: var(--v-tile-flat);
+  --settings-card-fill: var(--v-tile-flat);
+  --settings-card-opaque: #ffffff;
+  --detail-window: var(--v-canvas); --window-base: var(--v-canvas);
+  --detail-card: #ffffff; --panel: #ffffff; --solid: #f7faf9;
+  --surface-soft: rgba(255,255,255,.55); --surface-sunken: rgba(16,48,38,.05);
+  --soft: rgba(30,159,224,.10); --count-badge: rgba(30,159,224,.12);
+  --control-fill: rgba(255,255,255,.92); --field-fill: #ffffff;
+  --control-stroke: rgba(18,52,40,.15); --control-bottom-stroke: rgba(18,52,40,.15);
+  --control-hover: #f2f6f5; --control-pressed: #e8eeec;
+  --control-tint: rgba(30,159,224,.12); --control-tint-hover: rgba(30,159,224,.17);
+  --control-mark: #0a6ea6;
+  --win-pill-track: rgba(16,48,38,.055);
+  --win-pill-border: rgba(16,48,38,.08);
+  --win-pill-hover: rgba(16,48,38,.05);
+  --win-pill-thumb: #ffffff;
+  --win-pill-thumb-shadow: 0 1px 2px rgba(16,40,32,.10), 0 0 0 1px rgba(16,40,32,.07);
+  --account-sub-bg: rgba(16,48,38,.03); --account-sub-border: rgba(18,52,40,.09);
+  --progress-track: var(--v-track);
+  --phase-needsInput: #b45f00; --phase-working: #0a7f8f; --phase-complete: #0a7f45; --phase-failed: #c81e37;
+  --radius-card: 18px; --radius-overlay: 16px; --radius-sub: 12px; --radius-nav: 11px; --radius-control: 10px; --radius-dialog: 20px;
+  --window-edge: rgba(18,52,40,.10);
+}
+
+/* --- Tokens: night (dark, primary) -------------------------------------- */
+:root[data-style=vitals][data-theme=dark] {
+  --v-ok: #4bea98;     --v-ok-fill: #34e08a;     --v-ok-deep: #13a05e;
+  --v-warn: #ffc85c;   --v-warn-fill: #ffbe3d;   --v-warn-deep: #d98315;
+  --v-danger: #ff7383; --v-danger-fill: #ff5468; --v-danger-deep: #c8233a;
+  --v-live: #5fd3ff;   --v-live-fill: #3cc8ff;
+  --v-glow: .55;
+  --v-bar-sheen: linear-gradient(90deg, rgba(0,0,0,.28), rgba(255,255,255,.20));
+
+  --v-canvas: #06080c;
+  --v-canvas-image:
+    radial-gradient(980px 600px at 80% -14%, rgba(52,224,138,.10), transparent 70%),
+    radial-gradient(760px 540px at 2% 112%, rgba(60,200,255,.07), transparent 70%),
+    radial-gradient(1400px 900px at 55% 35%, #0c1017 0%, #080a0f 55%, #05070a 100%);
+  --v-tile: linear-gradient(180deg, #181d26 0%, #11151c 48%, #0d1016 100%);
+  --v-tile-flat: #12161d;
+  --v-sub: rgba(255,255,255,.028);
+  --v-edge: rgba(255,255,255,.075);
+  --v-edge-strong: rgba(255,255,255,.13);
+  --v-tile-shadow: inset 0 1px 0 rgba(255,255,255,.065), 0 1px 0 rgba(0,0,0,.45), 0 22px 44px -28px rgba(0,0,0,.95);
+  --v-track: rgba(255,255,255,.07);
+  --v-aside: linear-gradient(180deg, rgba(255,255,255,.035), rgba(255,255,255,.012) 55%, rgba(0,0,0,.12));
+
+  --ink: #f5f7fa; --muted: #b6beca; --faint: #949daf;
+  --accent: #3cc8ff; --accent-ink: #03141d; --accent-deep: #7ddbff; --accent-text: #6fd6ff;
+  --border: rgba(255,255,255,.08);
+  --card-stroke: #6c7891;
+  --card-border: var(--v-edge);
+  --card-fill: var(--v-tile-flat);
+  --settings-card-fill: var(--v-tile-flat);
+  --settings-card-opaque: #12161d;
+  --detail-window: var(--v-canvas); --window-base: var(--v-canvas);
+  --detail-card: #12161d; --panel: #12161d; --solid: #0f1218;
+  --surface-soft: rgba(255,255,255,.03); --surface-sunken: rgba(0,0,0,.28);
+  --soft: rgba(60,200,255,.12); --count-badge: rgba(60,200,255,.16);
+  --control-fill: rgba(255,255,255,.045); --field-fill: rgba(0,0,0,.30);
+  --control-stroke: rgba(255,255,255,.11); --control-bottom-stroke: rgba(255,255,255,.11);
+  --control-hover: rgba(255,255,255,.08); --control-pressed: rgba(255,255,255,.05);
+  --control-tint: rgba(60,200,255,.14); --control-tint-hover: rgba(60,200,255,.20);
+  --control-mark: #3cc8ff;
+  --win-pill-track: rgba(255,255,255,.035);
+  --win-pill-border: rgba(255,255,255,.07);
+  --win-pill-hover: rgba(255,255,255,.05);
+  --win-pill-thumb: linear-gradient(180deg, rgba(255,255,255,.14), rgba(255,255,255,.07));
+  --win-pill-thumb-shadow: inset 0 1px 0 rgba(255,255,255,.12), 0 1px 3px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.06);
+  --account-sub-bg: rgba(0,0,0,.22); --account-sub-border: rgba(255,255,255,.07);
+  --progress-track: var(--v-track);
+  --phase-needsInput: #ffbe3d; --phase-working: #3cc8ff; --phase-complete: #4bea98; --phase-failed: #ff7383;
+  --window-edge: rgba(255,255,255,.06);
+}
+
+/* --- Canvas ------------------------------------------------------------- */
+html[data-style=vitals], html[data-style=vitals] body { font-family: var(--font-ui); }
+:root[data-style=vitals] body::before, html[data-style=vitals]:is([data-material=mica],[data-material=acrylic],[data-material=blur]) body::before {
+  background: var(--v-canvas-image), var(--v-canvas);
+  box-shadow: inset 0 0 0 1px var(--window-edge);
+}
+:root[data-style=vitals] #titlebar { background: transparent; border-bottom-color: var(--border); }
+:root[data-style=vitals] .titlebar-drag { color: var(--faint); }
+
+/* --- Sidebar ------------------------------------------------------------ */
+html[data-style=vitals] body aside, html[data-style=vitals]:is([data-platform=windows]) aside {
+  background: var(--v-aside);
+  border-right-color: var(--border);
+}
+:root[data-style=vitals] aside .brand { letter-spacing: -.02em; }
+:root[data-style=vitals] aside nav button { color: var(--muted); }
+:root[data-style=vitals] aside nav button:hover { color: var(--ink); }
+html[data-style=vitals][data-platform=windows] aside nav button.active {
+  --win-selected: linear-gradient(90deg, color-mix(in srgb, var(--v-live-fill) 22%, transparent), color-mix(in srgb, var(--v-live-fill) 6%, transparent));
+  color: var(--ink);
+}
+html[data-style=vitals][data-platform=windows] aside nav button.active::before {
+  box-shadow: inset 2px 0 0 var(--v-live-fill), inset 0 0 0 1px color-mix(in srgb, var(--v-live-fill) 22%, transparent), 0 0 22px -8px color-mix(in srgb, var(--v-live-fill) calc(var(--v-glow) * 100%), transparent);
+}
+html[data-style=vitals][data-platform=windows] aside nav button.active svg { color: var(--v-live); filter: drop-shadow(0 0 5px color-mix(in srgb, var(--v-live-fill) 60%, transparent)); }
+
+/* --- Page header -------------------------------------------------------- */
+:root[data-style=vitals] #title { font-weight: 650; letter-spacing: -.015em; }
+:root[data-style=vitals] main > header :is(button, summary) {
+  border-radius: var(--radius-pill);
+  background: var(--control-fill);
+  border-color: var(--control-stroke);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 6%, transparent);
+}
+
+/* --- Tiles -------------------------------------------------------------- */
+/* Zero specificity on purpose: unlayered already beats the app, and state rules below must win. */
+:root[data-style=vitals] :where(.card, .stat, #live-sessions):not(:where(.card .card, .settings-disclosure .card, .settings-section-body > .card, .account-settings-group > .card, #token-popover .card, .card:has(> details[data-agent-detail=panel-trend]))), :root[data-style=vitals] :where(.overview-usage, .quota-card, .quota-placeholder) {
+  background: var(--v-tile);
+  border-color: var(--v-edge);
+  box-shadow: var(--v-tile-shadow);
+}
+html[data-style=vitals][data-platform=windows] .settings-block .card .card,
+:root[data-style=vitals] .card .card:not(:where(.settings-disclosure .card, .settings-section-body > .card, .account-settings-group > .card, #token-popover .card)) { background: var(--v-sub); border-color: var(--v-edge); box-shadow: none; }
+html[data-style=vitals][data-platform=windows] .card :is(.resource-block, .server-gpu, .server-filesystems, .server-network-rates), html[data-style=vitals][data-platform=windows] :is(.resource-block, .server-gpu, .server-filesystems, .server-network-rates) {
+  background: var(--v-sub);
+  border-color: var(--v-edge);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 4%, transparent);
+}
+html[data-style=vitals][data-platform=windows]:not([data-surface=panel]) .quotas .quota-card:hover {
+  border-color: var(--v-edge-strong);
+  box-shadow: var(--v-tile-shadow), 0 0 0 1px var(--v-edge);
+}
+:root[data-style=vitals] h2, :root[data-style=vitals] .quota-title h3 { letter-spacing: -.01em; }
+:root[data-style=vitals] .section-head h2, :root[data-style=vitals] .quota-heading h2 { font-weight: 650; }
+:root[data-style=vitals] .count { font-variant-numeric: tabular-nums; }
+
+/* Headline numerals: very light, wide-open figures. */
+:root[data-style=vitals] .stat-value, :root[data-style=vitals] #token-summary > strong, :root[data-style=vitals] .overview-usage .usage-inline strong, :root[data-style=vitals] .donut-inner, :root[data-style=vitals] .token-breakdown strong, :root[data-style=vitals] .resource-block > strong {
+  font-weight: 300; letter-spacing: -.025em; font-variant-numeric: tabular-nums;
+}
+:root[data-style=vitals] .overview-usage .usage-inline strong { color: var(--ink); }
+:root[data-style=vitals] .stat-label { color: var(--muted); }
+
+/* --- Quota windows: state color by remaining share ---------------------- */
+:root[data-style=vitals] .quota-window .resource-bar { overflow: visible; background: var(--v-track); }
+:root[data-style=vitals] .quota-window .resource-bar > span { background-image: linear-gradient(90deg, rgba(0,0,0,.18), rgba(255,255,255,.16)) !important; }
+:root[data-style=vitals] .quota-window[data-style-level] .between > strong { font-weight: 550; }
+:root[data-style=vitals] .quota-window[data-style-level=ok] .between > strong { color: var(--v-ok) !important; }
+:root[data-style=vitals] .quota-window[data-style-level=warn] .between > strong { color: var(--v-warn) !important; }
+:root[data-style=vitals] .quota-window[data-style-level=danger] .between > strong { color: var(--v-danger) !important; }
+:root[data-style=vitals][data-theme=dark] .quota-window[data-style-level=ok] .between > strong { text-shadow: 0 0 12px rgba(52,224,138,.45); }
+:root[data-style=vitals][data-theme=dark] .quota-window[data-style-level=warn] .between > strong { text-shadow: 0 0 12px rgba(255,190,61,.45); }
+:root[data-style=vitals][data-theme=dark] .quota-window[data-style-level=danger] .between > strong { text-shadow: 0 0 14px rgba(255,84,104,.6); }
+:root[data-style=vitals] .quota-window[data-style-level=ok] .resource-bar > span {
+  background: linear-gradient(90deg, var(--v-ok-deep), var(--v-ok-fill)) !important;
+  box-shadow: 0 0 10px -1px color-mix(in srgb, var(--v-ok-fill) calc(var(--v-glow) * 100%), transparent);
+}
+:root[data-style=vitals] .quota-window[data-style-level=warn] .resource-bar > span {
+  background: linear-gradient(90deg, var(--v-warn-deep), var(--v-warn-fill)) !important;
+  box-shadow: 0 0 10px -1px color-mix(in srgb, var(--v-warn-fill) calc(var(--v-glow) * 100%), transparent);
+}
+:root[data-style=vitals] .quota-window[data-style-level=danger] .resource-bar > span {
+  background: linear-gradient(90deg, var(--v-danger-deep), var(--v-danger-fill)) !important;
+  box-shadow: 0 0 12px 0 color-mix(in srgb, var(--v-danger-fill) calc(var(--v-glow) * 110%), transparent);
+}
+:root[data-style=vitals] .quota-reset { font-variant-numeric: tabular-nums; }
+
+/* Card edge marker becomes a vital-sign strip in the card's worst state. */
+:root[data-style=vitals] .quota-card::before { width: 3px; opacity: 1; }
+:root[data-style=vitals] .quota-card[data-style-level=ok]::before { background: var(--v-ok-fill); box-shadow: 0 0 10px color-mix(in srgb, var(--v-ok-fill) calc(var(--v-glow) * 100%), transparent); }
+:root[data-style=vitals] .quota-card[data-style-level=warn]::before { background: var(--v-warn-fill); box-shadow: 0 0 10px color-mix(in srgb, var(--v-warn-fill) calc(var(--v-glow) * 100%), transparent); }
+:root[data-style=vitals] .quota-card[data-style-level=danger]::before { background: var(--v-danger-fill); box-shadow: 0 0 12px color-mix(in srgb, var(--v-danger-fill) calc(var(--v-glow) * 120%), transparent); }
+
+/* Warn card: amber tint at the edge. */
+html[data-style=vitals][data-platform=windows] .quota-card[data-style-level=warn] {
+  border-color: color-mix(in srgb, var(--v-warn-fill) 26%, var(--v-edge));
+}
+/* Critical card: red-lit tile with a slow breathing glow (opacity only). */
+html[data-style=vitals][data-platform=windows] .quota-card[data-style-level=danger],
+html[data-style=vitals][data-platform=windows] .quotas .quota-card[data-style-level=danger] {
+  border-color: color-mix(in srgb, var(--v-danger-fill) 50%, transparent);
+  background:
+    radial-gradient(120% 90% at 0% 0%, color-mix(in srgb, var(--v-danger-fill) 13%, transparent), transparent 62%),
+    var(--v-tile);
+  box-shadow: var(--v-tile-shadow), 0 0 26px -10px color-mix(in srgb, var(--v-danger-fill) 60%, transparent);
+}
+:root[data-style=vitals] .quota-card[data-style-level=danger]::after {
+  content: ""; position: absolute; inset: -1px; border-radius: inherit; pointer-events: none;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--v-danger-fill) 55%, transparent), 0 0 24px -2px color-mix(in srgb, var(--v-danger-fill) calc(var(--v-glow) * 90%), transparent);
+  opacity: .75;
+  animation: vitals-breathe 2.4s ease-in-out infinite alternate;
+}
+
+/* --- Progress bars elsewhere (servers, settings) ----------------------- */
+:root[data-style=vitals] .resource-bar { background: var(--v-track); }
+:root[data-style=vitals] .resource-block .resource-bar, :root[data-style=vitals] .server-gpu .resource-bar, :root[data-style=vitals] .metric-device .resource-bar, :root[data-style=vitals] .server-resource-strip .resource-bar { overflow: visible; }
+:root[data-style=vitals] :is(.resource-block, .server-gpu, .metric-device, .server-resource-strip) .resource-bar > span {
+  background-image: var(--v-bar-sheen) !important;
+  box-shadow: 0 0 10px -2px color-mix(in srgb, var(--category, var(--v-live-fill)) calc(var(--v-glow) * 100%), transparent);
+}
+
+/* --- Sessions: waiting input pulses amber -------------------------------- */
+:root[data-style=vitals] .phase-mark { position: relative; background: var(--v-sub); box-shadow: inset 0 0 0 1px var(--v-edge); }
+:root[data-style=vitals] .phase-mark[data-phase=needsInput] {
+  background: color-mix(in srgb, var(--v-warn-fill) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--v-warn-fill) 45%, transparent), 0 0 14px -2px color-mix(in srgb, var(--v-warn-fill) calc(var(--v-glow) * 100%), transparent);
+}
+:root[data-style=vitals] .phase-mark[data-phase=needsInput]::after {
+  content: ""; position: absolute; inset: -3px; border-radius: 50%; pointer-events: none;
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--v-warn-fill) 50%, transparent);
+  opacity: .35;
+  animation: vitals-pulse 2.4s ease-out infinite;
+}
+:root[data-style=vitals] .phase-mark[data-phase=working] { background: color-mix(in srgb, var(--v-live-fill) 12%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--v-live-fill) 30%, transparent); }
+:root[data-style=vitals] .phase-mark[data-phase=complete] { background: color-mix(in srgb, var(--v-ok-fill) 11%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--v-ok-fill) 26%, transparent); }
+:root[data-style=vitals] .live-row { border-bottom-color: var(--border); border-radius: var(--style-radius-12); }
+:root[data-style=vitals] .live-row[data-phase=needsInput] {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--v-warn-fill) 12%, transparent), transparent 72%);
+  box-shadow: inset 3px 0 0 var(--v-warn-fill), inset 10px 0 18px -12px color-mix(in srgb, var(--v-warn-fill) 70%, transparent);
+}
+:root[data-style=vitals] .session-counts [data-phase=needsInput] { color: var(--v-warn); }
+:root[data-style=vitals] .session-counts .phase-dot { box-shadow: 0 0 8px currentColor; }
+:root[data-style=vitals] .session-phase-label[data-phase=needsInput] { color: var(--v-warn); }
+:root[data-style=vitals] .session-phase-label[data-phase=working] { color: var(--v-live); }
+:root[data-style=vitals] .session-phase-label[data-phase=complete] { color: var(--v-ok); }
+:root[data-style=vitals] .stat[data-session-tile=waiting] {
+  border-color: color-mix(in srgb, var(--v-warn-fill) 40%, transparent);
+  background: radial-gradient(120% 100% at 100% 0%, color-mix(in srgb, var(--v-warn-fill) 12%, transparent), transparent 60%), var(--v-tile);
+}
+:root[data-style=vitals] .stat[data-session-tile=waiting] .stat-value { color: var(--v-warn); }
+:root[data-style=vitals] .stat[data-session-tile=running] .stat-value { color: var(--v-live); }
+:root[data-style=vitals] .stat[data-session-tile=ended] .stat-value { color: var(--v-ok); }
+:root[data-style=vitals][data-theme=dark] .stat[data-session-tile] .stat-value { text-shadow: 0 0 18px currentColor; }
+
+/* --- Controls ----------------------------------------------------------- */
+html[data-style=vitals][data-platform=windows] :is(.agent-selector, .segmented, .metric-picker, .panel-tabs) {
+  background: var(--win-pill-track); border-color: var(--win-pill-border);
+  box-shadow: inset 0 1px 2px rgba(0,0,0,.12);
+}
+html[data-style=vitals][data-platform=windows] :is(.agent-selector button[aria-pressed=true], .segmented > button[aria-pressed=true]) { background: var(--win-pill-thumb); }
+:root[data-style=vitals] .settings-categories button { color: var(--muted); }
+html[data-style=vitals][data-platform=windows] .settings-categories button.active {
+  color: var(--ink);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--v-live-fill) 20%, transparent), color-mix(in srgb, var(--v-live-fill) 9%, transparent));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--v-live-fill) 35%, transparent), 0 0 16px -6px color-mix(in srgb, var(--v-live-fill) calc(var(--v-glow) * 100%), transparent);
+}
+:root[data-style=vitals] button.primary {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 92%, #fff), var(--accent));
+  border-color: transparent;
+  box-shadow: 0 0 18px -6px color-mix(in srgb, var(--accent) 70%, transparent);
+}
+:root[data-style=vitals] input[type=checkbox][role=switch] { background: var(--v-track); border-color: var(--control-stroke); }
+:root[data-style=vitals] input[type=checkbox][role=switch]:checked {
+  background: linear-gradient(90deg, var(--v-ok-deep), var(--v-ok-fill));
+  border-color: transparent;
+  box-shadow: 0 0 12px -3px color-mix(in srgb, var(--v-ok-fill) calc(var(--v-glow) * 120%), transparent);
+}
+:root[data-style=vitals] input[type=checkbox][role=switch]:checked::after { background: #ffffff; }
+:root[data-style=vitals] .win-select-trigger, :root[data-style=vitals] select, :root[data-style=vitals] input:not([type=checkbox]):not([type=range]), :root[data-style=vitals] textarea { border-color: var(--control-stroke); }
+:root[data-style=vitals] .form-row { border-color: var(--border); }
+:root[data-style=vitals] .subscription-badge {
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 10%, transparent);
+  color: var(--muted); letter-spacing: .02em;
+}
+
+/* --- Charts ------------------------------------------------------------- */
+:root[data-style=vitals][data-theme=dark] #trend { filter: saturate(1.15) brightness(1.04) drop-shadow(0 0 6px rgba(60,200,255,.18)); }
+:root[data-style=vitals][data-theme=dark] .donut > svg { filter: saturate(1.15) brightness(1.04) drop-shadow(0 0 8px rgba(60,200,255,.22)); }
+:root[data-style=vitals]:not([data-theme=dark]) #trend, :root[data-style=vitals]:not([data-theme=dark]) .donut > svg { filter: saturate(1.2); }
+:root[data-style=vitals] .heatmap button, :root[data-style=vitals] .heatmap > span { border-radius: var(--style-radius-3); }
+
+/* --- Floating panel ----------------------------------------------------- */
+html[data-style=vitals][data-platform=windows] :is(.panel-head, .panel-foot) {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--ink) 3%, transparent), transparent);
+  border-color: var(--border);
+}
+:root[data-style=vitals][data-surface=panel][data-theme=light] #content > .card:not(.overview-usage):not([data-style-level=danger]) { background: var(--v-tile); box-shadow: var(--v-tile-shadow); }
+
+/* --- Overlays ----------------------------------------------------------- */
+html[data-style=vitals][data-platform=windows] :where(dialog, .win-select-menu, .multi-panel, .refresh-menu, .theme-menu-body, .panel-menu, .panel-more-menu, #token-popover, .hint) {
+  border-color: var(--v-edge-strong);
+}
+
+/* Inter sets Latin a little wider than HarmonyOS; fit-content capsules keep their original width. */
+:root[data-style=vitals] .agent-selector button:not([data-scroll-tabs]) { letter-spacing: -.025em; }
+
+/* 对比度修正（浅色）：浅蓝底上的强调文字和浅底上的绿色百分比原来只有 4.2–4.3:1 */
+:root[data-style=vitals]:not([data-theme=dark]) { --v-ok: #086c3a; }
+:root[data-style=vitals]:not([data-theme=dark]) button.tinted { color: #075683; }
+/* ---------- Motion: rhythm -------------------------------------------------------
+   Calm and smooth: sections rise a few pixels, bars fill slowly, values count up, a pulse of
+   light runs along every warning and critical quota bar like a monitor trace, and switching into
+   this style opens the new look from the glow in the top-right corner. Only transform, opacity
+   and clip-path change. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-style=vitals] {
+    --motion-cascade-transform: translateY(6px); --motion-cascade-duration: 440ms; --motion-cascade-step: 36ms;
+    --motion-cascade-easing: cubic-bezier(.25, .1, .25, 1);
+    --motion-bar-duration: 900ms; --motion-bar-easing: cubic-bezier(.16, 1, .3, 1);
+    --motion-value-duration: 320ms; --motion-value-easing: cubic-bezier(.16, 1, .3, 1);
+    --motion-refresh-glow: 0 0 0 2px rgb(30 159 224 / .4), 0 0 24px rgb(30 159 224 / .35);
+  }
+  :root[data-style=vitals] .quota-window:is([data-style-level=warn], [data-style-level=danger]) .resource-bar > span { position: relative; overflow: hidden; }
+  :root[data-style=vitals] .quota-window:is([data-style-level=warn], [data-style-level=danger]) .resource-bar > span::after {
+    content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 45%; pointer-events: none;
+    background: linear-gradient(90deg, rgb(255 255 255 / 0), rgb(255 255 255 / .75) 70%, rgb(255 255 255 / 0));
+    transform: translateX(-100%); animation: vitals-trace 2.8s cubic-bezier(.45, 0, .2, 1) infinite;
+  }
+  :root[data-style=vitals] .quota-window[data-style-level=danger] .resource-bar > span::after { animation-duration: 1.4s; }
+  @keyframes vitals-trace { 0% { transform: translateX(-100%); } 60%, 100% { transform: translateX(240%); } }
+  :root[data-style=vitals]::view-transition-old(root) { animation: none; }
+  :root[data-style=vitals]::view-transition-new(root) { animation: vitals-switch-in .7s cubic-bezier(.4, 0, .2, 1) both; }
+  @keyframes vitals-switch-in { from { clip-path: circle(0 at 88% 4%); } to { clip-path: circle(150% at 88% 4%); } }
+}
+}

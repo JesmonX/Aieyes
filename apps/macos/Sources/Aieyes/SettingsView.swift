@@ -311,7 +311,7 @@ struct SettingsView: View {
             GeometryReader { viewport in Form {
             if model.generalPage == "appearance" {
             Section(L("界面")) {
-                Picker(L("语言"), selection: Binding(get: { model.settingsDraft.appearance?.language ?? "zh-CN" }, set: { value in var appearance = model.settingsDraft.appearance ?? AppearanceSettings(); appearance.language = value; model.settingsDraft.appearance = appearance })) {
+                Picker(L("语言"), selection: Binding(get: { model.settingsDraft.appearance?.language ?? AieyesLocale.language }, set: { value in var appearance = model.settingsDraft.appearance ?? AppearanceSettings(); appearance.language = value; model.settingsDraft.appearance = appearance })) {
                     Text(verbatim: "简体中文").tag("zh-CN"); Text(verbatim: "English").tag("en")
                 }
                 Picker(L("主题"), selection: Binding(get: { model.settingsDraft.appearance?.theme ?? "system" }, set: { value in var appearance = model.settingsDraft.appearance ?? AppearanceSettings(); appearance.theme = value; model.settingsDraft.appearance = appearance })) {

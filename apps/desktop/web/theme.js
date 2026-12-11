@@ -8,8 +8,27 @@
   }
   const media = matchMedia('(prefers-color-scheme: dark)');
   let nativeSystemDark = null;
-  let current = { theme: 'system', accent: 'system' },nativeKey = '',storedKey = '';
-  try {current = JSON.parse(localStorage.getItem('aieyes.appearance') || 'null') || current;} catch (_) {}
+  let current = { language: window.AieyesI18n.language, theme: 'system', accent: 'system' },nativeKey = '',storedKey = '';
+  try {current = {...current, ...JSON.parse(localStorage.getItem('aieyes.appearance') || 'null')};} catch (_) {}
+  // Interface styles are drawn for the Windows shell only (style-*.css); elsewhere the default stays.
+  const STYLES = ['default', 'glass', 'hud', 'console', 'vitals'];
+  let styleSet = false,styleTarget = null;
+  function setStyle(style, animated = true) {
+    const root = document.documentElement;
+    // The view transition sets the attribute a frame later; a repeated request meanwhile is the same switch.
+    if ((styleTarget ?? root.dataset.style) === style) {styleSet = true;return;}
+    styleTarget = style;
+    const change = () => {root.dataset.style = style;};
+    // A switch after start-up cross-fades through a view transition; each style draws its own entrance
+    // (::view-transition-new(root) in style-*.css).
+    const animate = animated && styleSet && typeof document.startViewTransition === 'function' && !document.hidden
+      && !matchMedia('(prefers-reduced-motion: reduce)').matches && !matchMedia('(forced-colors: active)').matches;
+    styleSet = true;
+    if (!animate) {change();return;}
+    // A newer switch skips this one; that is not an error.
+    const transition = document.startViewTransition(change);
+    for (const promise of [transition.ready, transition.finished, transition.updateCallbackDone]) promise.catch(() => {});
+  }
   let busy = false;
   let fonts = null;
   function loadFonts() {
@@ -28,17 +47,19 @@
       if (trigger.dataset.icon !== icon) {trigger.dataset.icon = icon;trigger.innerHTML = globalThis.uiIcon?.(icon) ?? '';}
       if (trigger.title !== label) {trigger.title = label;trigger.setAttribute('aria-label', label);}menu.toggleAttribute('data-busy', busy);
       menu.querySelectorAll('[data-theme-choice]').forEach((item) => {const checked = String(item.dataset.themeChoice === current.theme);if (item.getAttribute('aria-checked') !== checked) item.setAttribute('aria-checked', checked);item.disabled = busy;});
+      menu.querySelectorAll('[data-style-choice]').forEach((item) => {const checked = String(item.dataset.styleChoice === current.style);if (item.getAttribute('aria-checked') !== checked) item.setAttribute('aria-checked', checked);item.disabled = busy;});
     });
   }
   function apply(value = current, native = true) {
     const previousPreference = JSON.stringify(current);
-    current = { language: window.AieyesI18n.normalize(value?.language), theme: ['system', 'light', 'dark'].includes(value?.theme) ? value.theme : 'system', accent: ['system', 'indigo', 'blue', 'teal', 'purple'].includes(value?.accent) ? value.accent : 'system', chartPalette: window.AieyesChartPalettes.some((p) => p.id === value?.chartPalette) ? value.chartPalette : 'classic', chartContrast: value?.chartContrast === 'low' ? 'low' : 'high' };
+    current = { language: window.AieyesI18n.normalize(value?.language), theme: ['system', 'light', 'dark'].includes(value?.theme) ? value.theme : 'system', accent: ['system', 'indigo', 'blue', 'teal', 'purple'].includes(value?.accent) ? value.accent : 'system', chartPalette: window.AieyesChartPalettes.some((p) => p.id === value?.chartPalette) ? value.chartPalette : 'classic', chartContrast: value?.chartContrast === 'low' ? 'low' : 'high', style: STYLES.includes(value?.style) ? value.style : 'default' };
     const root = document.documentElement,set = (name, value) => {if (root.dataset[name] !== value) root.dataset[name] = value;};
     const previous = root.dataset.theme + root.dataset.accent;
     set('theme', current.theme === 'system' ? (nativeSystemDark ?? media.matches) ? 'dark' : 'light' : current.theme);
     set('accent', current.accent);
     set('chartPalette', current.chartPalette);
     set('chartContrast', current.chartContrast);
+    setStyle(root.dataset.platform === 'windows' ? current.style : 'default');
     // Adopt saved settings before the language event renders a sibling window.
     if (previous !== root.dataset.theme + root.dataset.accent || previousPreference !== JSON.stringify(current)) window.dispatchEvent(new CustomEvent('aieyes:appearance', { detail: { ...current } }));
     window.AieyesI18n.apply(current.language);
@@ -50,6 +71,8 @@
   window.__TAURI__?.event?.listen('desktop:system-theme', ({payload}) => {
     nativeSystemDark = payload.dark === true;apply(current, false);
   }).catch(() => {});
+  // desktop.js and floating.js learn the platform from the shell after this script has run.
+  new MutationObserver(() => setStyle(document.documentElement.dataset.platform === 'windows' ? current.style : 'default', false)).observe(document.documentElement, { attributes: true, attributeFilter: ['data-platform'] });
   media.addEventListener('change' , () => apply(current));
   window.addEventListener('storage', (e) => {if (e.key === 'aieyes.appearance') {try {apply(JSON.parse(e.newValue));} catch (_) {}}});
   document.addEventListener('DOMContentLoaded', () => {updateButtons();loadFonts();});

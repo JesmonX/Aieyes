@@ -16,6 +16,56 @@ pub fn normalize(language: &str) -> &'static str {
     if language == "en" { "en" } else { "zh-CN" }
 }
 
+#[cfg(any(not(windows), test))]
+fn from_system_locale(locale: &str) -> &'static str {
+    let primary = locale.trim().split(['-', '_', '.', '@', ':']).next();
+    if primary.is_some_and(|language| language.eq_ignore_ascii_case("zh")) {
+        "zh-CN"
+    } else {
+        "en"
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn initial_language() -> &'static str {
+    use objc2_core_foundation::{CFLocale, CFString};
+
+    let Some(languages) = CFLocale::preferred_languages() else {
+        return "en";
+    };
+    // SAFETY: Core Foundation returns an array of language identifiers (CFString).
+    let languages = unsafe { languages.cast_unchecked::<CFString>() };
+    languages
+        .get(0)
+        .map_or("en", |language| from_system_locale(&language.to_string()))
+}
+
+#[cfg(windows)]
+pub(crate) fn initial_language() -> &'static str {
+    use windows_sys::Win32::{
+        Globalization::GetUserDefaultUILanguage, System::SystemServices::LANG_CHINESE,
+    };
+
+    // SAFETY: GetUserDefaultUILanguage has no arguments or memory preconditions.
+    let language = unsafe { GetUserDefaultUILanguage() };
+    // The low ten bits are the primary language, shared by all Chinese variants.
+    if u32::from(language) & 0x03ff == LANG_CHINESE {
+        "zh-CN"
+    } else {
+        "en"
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+pub(crate) fn initial_language() -> &'static str {
+    // LANGUAGE is the desktop's preferred translation list. Otherwise use the message locale.
+    ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .find(|locale| !locale.trim().is_empty())
+        .map_or("en", |locale| from_system_locale(&locale))
+}
+
 fn parameters(template: &str) -> Vec<(usize, usize, usize)> {
     let mut result = Vec::new();
     let mut offset = 0;
@@ -146,6 +196,17 @@ pub fn translate<'a>(language: &str, source: &'a str) -> Cow<'a, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initial_language_uses_only_the_primary_system_language() {
+        for locale in ["zh", "zh-Hans", "zh-Hant-TW", "zh_CN.UTF-8", "ZH:en"] {
+            assert_eq!(from_system_locale(locale), "zh-CN", "{locale}");
+        }
+        for locale in ["", "C.UTF-8", "en-US", "ja-JP", "fr_FR:zh_CN"] {
+            assert_eq!(from_system_locale(locale), "en", "{locale}");
+        }
+    }
+
     #[test]
     fn sentences_preserve_arguments_and_do_not_translate_substrings() {
         assert_eq!(label("en", "本机"), "Local");

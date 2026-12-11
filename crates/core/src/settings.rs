@@ -679,6 +679,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn first_settings_persist_the_system_language_and_keep_user_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let first = Store::open(root.path()).unwrap();
+        let second = Store::open(root.path()).unwrap();
+        let ready = std::sync::Barrier::new(2);
+        let (mut settings, other) = std::thread::scope(|scope| {
+            let ready = &ready;
+            let reader = scope.spawn(move || {
+                ready.wait();
+                second.settings().unwrap()
+            });
+            ready.wait();
+            (first.settings().unwrap(), reader.join().unwrap())
+        });
+        let detected = crate::localization::initial_language();
+        assert_eq!(settings.appearance.language, detected);
+        assert_eq!(other.appearance.language, detected);
+        assert_eq!(first.settings().unwrap().appearance.language, detected);
+
+        let chosen = if detected == "en" { "zh-CN" } else { "en" };
+        settings.appearance.language = chosen.into();
+        first.save_settings(&settings).unwrap();
+        let reopened = Store::open(root.path()).unwrap();
+        assert_eq!(reopened.settings().unwrap().appearance.language, chosen);
+    }
+
+    #[test]
     fn agent_order_is_validated_and_does_not_enable_collection() {
         let (_root, mut engine) = fixture();
         engine

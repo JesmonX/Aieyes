@@ -1,4 +1,4 @@
-/* Digimon evolution pet settings card (token-driven 7-stage Agumon line). */
+/* Digimon evolution pet settings card. */
 window.AieyesDigimonSettings = (() => {
   const esc = (value) => (window.AieyesUI ? window.AieyesUI.escapeHTML(value ?? '') : String(value ?? ''));
   let status = null, busy = false, error = '', root = null;
@@ -12,7 +12,7 @@ window.AieyesDigimonSettings = (() => {
   }
 
   function localized(enVal, zhVal) {
-    return AieyesI18n.locale === 'en' ? (enVal || zhVal || '') : (zhVal || enVal || '');
+    return AieyesI18n.language === 'en' ? (enVal || zhVal || '') : (zhVal || enVal || '');
   }
 
   function html() {
@@ -22,9 +22,9 @@ window.AieyesDigimonSettings = (() => {
           <h3>${AieyesI18n.t("数码兽桌宠")}</h3>
         </div>
       </div>
-      <p class="muted tiny">${AieyesI18n.t("从启用时起累计 Token 驱动进化（0 → 15B），达到阈值后闪烁白光提示进化，工作中与执行工具时释放数码兽招牌技能。")}</p>
+      <p class="muted tiny">${AieyesI18n.t("每条进化线独立累计 Token。确认进化至 15B Token 对应的 X 抗体形态后，可选择下一条进化线。关闭后可恢复原桌宠。")}</p>
       <div class="setting-item">
-        <div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="digimon-enabled">${AieyesI18n.t("启用数码兽桌宠（亚古兽进化系）")}</label></div>
+        <div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="digimon-enabled">${AieyesI18n.t("启用数码兽桌宠")}</label></div>
       </div>
       <div id="digimon-details"></div>
       <p id="digimon-error" class="error" role="alert" hidden></p>
@@ -65,7 +65,7 @@ window.AieyesDigimonSettings = (() => {
           ? AieyesI18n.t("距下一阶段还差 {0}", compactTokens(status.tokensToNext))
           : '';
     const skills = status.skills || {};
-    const workingAll = AieyesI18n.locale === 'en'
+    const workingAll = AieyesI18n.language === 'en'
       ? (Array.isArray(skills.workingAllEn) && skills.workingAllEn.length ? skills.workingAllEn : skills.workingAll)
       : (Array.isArray(skills.workingAll) && skills.workingAll.length ? skills.workingAll : skills.workingAllEn);
     const workingBase = localized(skills.workingEn, skills.working);
@@ -83,8 +83,32 @@ window.AieyesDigimonSettings = (() => {
     const previewStage = status.previewStage ?? null;
     const activeLine = lines.find((line) => line && line.id === status.lineId) || null;
     const lineDesc = activeLine ? localized(activeLine.descriptionEn, activeLine.description) : '';
+    const canStartLine = lines.some((line) => line.state === 'available');
+    const lineHeading = canStartLine ? AieyesI18n.t("选择下一个数码兽") : AieyesI18n.t("数码兽进化任务");
+    const lineHint = canStartLine
+      ? AieyesI18n.t("选择一条进化线，从幼年期重新累计 Token。")
+      : lines.some((line) => line.state === 'locked')
+        ? AieyesI18n.t("进化至当前任务的最终形态后，可选择下一条进化线。")
+        : '';
+    const lineStateLabels = {
+      inProgress: AieyesI18n.t("培养中"),
+      completed: AieyesI18n.t("已完成"),
+      available: AieyesI18n.t("可开启"),
+      locked: AieyesI18n.t("未解锁"),
+    };
     const lineSwitchHTML = status.enabled && lines.length > 1
-      ? `<div class="setting-item"><div class="setting-row between"><span>${AieyesI18n.t("数码兽版本")}</span><div class="digimon-line-pills" role="group" aria-label="${AieyesI18n.t("数码兽版本")}">${lines.map((line) => `<button type="button" class="digimon-auto-btn" data-digimon-line="${esc(line.id)}" data-active="${line.id === status.lineId}" aria-pressed="${line.id === status.lineId}" ${busy ? 'disabled' : ''}>${esc(localized(line.nameEn, line.name))}</button>`).join('')}</div></div>${lineDesc ? `<p class="muted tiny">${esc(lineDesc)}</p>` : ''}</div>`
+      ? `<div class="setting-item">
+          <div class="setting-row between">
+            <span id="digimon-line-heading">${lineHeading}</span>
+            <div class="digimon-line-pills" role="group" aria-labelledby="digimon-line-heading">${lines.map((line) => {
+              const active = line.id === status.lineId;
+              const label = lineStateLabels[line.state];
+              return `<button type="button" class="digimon-auto-btn" data-digimon-line="${esc(line.id)}" data-line-state="${esc(line.state)}" data-active="${active}" ${line.state === 'available' ? '' : `aria-pressed="${active}"`} ${busy || line.state === 'locked' ? 'disabled' : ''}>${esc(localized(line.nameEn, line.name))}${label ? ` · ${label}` : ''}</button>`;
+            }).join('')}</div>
+          </div>
+          ${lineHint ? `<p class="muted tiny">${lineHint}</p>` : ''}
+          ${lineDesc ? `<p class="muted tiny">${esc(lineDesc)}</p>` : ''}
+        </div>`
       : '';
 
     const evolveBannerHTML = canEvolve
@@ -185,7 +209,7 @@ window.AieyesDigimonSettings = (() => {
       btn.onclick = () => {
         const nextLine = btn.dataset.digimonLine;
         if (!nextLine || nextLine === status?.lineId) return;
-        void configure({ lineId: nextLine });
+        void configure(btn.dataset.lineState === 'available' ? { startLineId: nextLine } : { lineId: nextLine });
       };
     }
     for (const btn of details.querySelectorAll('[data-digimon-stage]')) {

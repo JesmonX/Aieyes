@@ -4,16 +4,29 @@ import Foundation
 @main struct VerifyLocalization {
     static func main() {
         let previous = UserDefaults.standard.string(forKey: "aieyes.language")
+        let previousAppleLanguages = UserDefaults.standard.persistentDomain(forName: ProcessInfo.processInfo.processName)?["AppleLanguages"]
         defer {
             if let previous { UserDefaults.standard.set(previous, forKey: "aieyes.language") }
             else { UserDefaults.standard.removeObject(forKey: "aieyes.language") }
+            UserDefaults.standard.set(previousAppleLanguages, forKey: "AppleLanguages")
         }
         precondition(AieyesLocale.normalize(nil) == "zh-CN")
         precondition(AieyesLocale.normalize("fr") == "zh-CN")
+        precondition(AieyesLocale.fromSystemLocale("zh-Hans-CN") == "zh-CN")
+        precondition(AieyesLocale.fromSystemLocale("zh-Hant-TW") == "zh-CN")
+        precondition(AieyesLocale.fromSystemLocale("ja-JP") == "en")
+        precondition(AieyesLocale.fromSystemLocale(nil) == "en")
+        UserDefaults.standard.removeObject(forKey: "aieyes.language")
+        let startLanguage = AieyesLocale.fromSystemLocale(Locale.preferredLanguages.first)
+        precondition(AieyesLocale.language == startLanguage)
+        AieyesLocale.apply(nil)
+        precondition(AieyesLocale.language == startLanguage)
+        precondition(UserDefaults.standard.string(forKey: "aieyes.language") == nil)
         AieyesLocale.apply("zh-CN")
         precondition(L("剩余 {0}", "42%") == "剩余 42%")
         precondition(AieyesLocale.month(10) == "10月")
         AieyesLocale.apply("en")
+        AieyesLocale.apply(nil)
         precondition(L("剩余 {0}", "42%") == "42% remaining")
         precondition(L("读取失败") == "Read failed")
         precondition(L("剩余 {0}", "用户 {1}") == "用户 {1} remaining")

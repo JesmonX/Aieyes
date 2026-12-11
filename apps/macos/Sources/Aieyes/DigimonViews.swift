@@ -48,11 +48,25 @@ struct DigimonStageSummary: Decodable, Equatable, Identifiable {
 }
 
 struct DigimonLineSummary: Decodable, Equatable, Identifiable {
+    enum State: String, Decodable {
+        case inProgress, completed, available, locked
+
+        var label: String {
+            switch self {
+            case .inProgress: L("培养中")
+            case .completed: L("已完成")
+            case .available: L("可开启")
+            case .locked: L("未解锁")
+            }
+        }
+    }
+
     var id: String
     var name: String
     var nameEn: String
     var description: String = ""
     var descriptionEn: String = ""
+    var state: State?
 
     func localizedName(_ lang: String) -> String { lang == "en" ? nameEn : name }
     func localizedDescription(_ lang: String) -> String { lang == "en" ? descriptionEn : description }
@@ -767,7 +781,7 @@ struct DigimonIntroView: View {
         .init(id: "greymon", name: "暴龙兽", nameEn: "Greymon", level: "成熟期", levelEn: "Champion", accent: "#EA580C"),
         .init(id: "metalgreymon", name: "机械暴龙兽", nameEn: "MetalGreymon", level: "完全体", levelEn: "Ultimate", accent: "#8B5CF6"),
         .init(id: "wargreymon", name: "战斗暴龙兽", nameEn: "WarGreymon", level: "究极体", levelEn: "Mega", accent: "#EAB308"),
-        .init(id: "wargreymon-x", name: "战斗暴龙兽X", nameEn: "WarGreymon X", level: "究极体·X", levelEn: "Mega X", accent: "#0EA5E9"),
+        .init(id: "wargreymon-x", name: "战斗暴龙兽X", nameEn: "WarGreymon X", level: "究极体", levelEn: "Mega", accent: "#0EA5E9"),
     ]
 
     var body: some View {
@@ -794,7 +808,7 @@ struct DigimonIntroView: View {
                 }
                 Text(L("数码兽进化桌宠登场"))
                     .font(.system(size: 20, weight: .bold))
-                Text(L("伴随你的 AI 编程 Token 消耗一路成长，从幼年期Ⅰ黑球兽逐步进化至究极体·X 战斗暴龙兽X。"))
+                Text(L("随 AI 编程 Token 消耗，从幼年期Ⅰ黑球兽成长为究极体战斗暴龙兽，再解锁 X 抗体形态。"))
                     .font(AppFont.secondary)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -972,7 +986,7 @@ struct DigimonSettingsSection: View {
                 .disabled(model.digimonBusy)
                 HelpNote(
                     title: L("数码兽桌宠"),
-                    text: L("将桌宠替换为可随 Token 消耗进化的数码兽（亚古兽进化系，从启用时起累计 Token 逐步解锁各进化阶段，累计 15B Token 达成究极体·X 战斗暴龙兽X）。达到阈值后点击进化即可播放进化动画，关闭后可随时恢复其他桌宠。")
+                    text: L("每条进化线独立累计 Token。确认进化至 15B Token 对应的 X 抗体形态后，可选择下一条进化线。关闭后可恢复原桌宠。")
                 )
             }
 
@@ -996,39 +1010,7 @@ struct DigimonSettingsSection: View {
                 let accent = DigimonVisual.accentColor(status.accentHex)
                 VStack(alignment: .leading, spacing: 8) {
                     if let lines = status.availableLines, lines.count > 1 {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 8) {
-                                Text(L("数码兽版本"))
-                                    .font(.system(size: 12, weight: .medium))
-                                Spacer()
-                                Picker(
-                                    L("数码兽版本"),
-                                    selection: Binding(
-                                        get: { status.lineId },
-                                        set: { next in
-                                            guard next != status.lineId else { return }
-                                            Task { await model.configureDigimon(lineId: next) }
-                                        }
-                                    )
-                                ) {
-                                    ForEach(lines) { line in
-                                        Text(line.localizedName(lang)).tag(line.id)
-                                    }
-                                }
-                                .labelsHidden()
-                                .pickerStyle(.segmented)
-                                .frame(maxWidth: 200)
-                                .disabled(model.digimonBusy)
-                            }
-                            if let currentLine = lines.first(where: { $0.id == status.lineId }) {
-                                let desc = currentLine.localizedDescription(lang)
-                                if !desc.isEmpty {
-                                    Text(desc)
-                                        .font(AppFont.secondary)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
+                        lineTasks(lines, currentLineId: status.lineId, language: lang)
                         Divider().padding(.vertical, 1)
                     }
 
@@ -1278,5 +1260,63 @@ struct DigimonSettingsSection: View {
             }
         }
         .task { await model.loadDigimonStatus() }
+    }
+
+    private func lineTasks(_ lines: [DigimonLineSummary], currentLineId: String, language: String) -> some View {
+        let canStartLine = lines.contains { $0.state == .available }
+        let description = lines.first { $0.id == currentLineId }?.localizedDescription(language) ?? ""
+
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(canStartLine ? L("选择下一个数码兽") : L("数码兽进化任务"))
+                .font(.system(size: 12, weight: .medium))
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 115), spacing: 6)], spacing: 6) {
+                ForEach(lines) { line in
+                    let isActive = line.id == currentLineId
+                    let canStart = line.state == .available
+                    Button {
+                        guard !isActive else { return }
+                        Task {
+                            if canStart {
+                                await model.configureDigimon(startLineId: line.id)
+                            } else {
+                                await model.configureDigimon(lineId: line.id)
+                            }
+                        }
+                    } label: {
+                        VStack(spacing: 2) {
+                            Text(line.localizedName(language))
+                                .fontWeight(isActive ? .semibold : .regular)
+                            if let state = line.state {
+                                Text(state.label)
+                                    .font(AppFont.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(isActive || canStart ? Palette.accent : Color.secondary)
+                    .accessibilityAddTraits(isActive ? .isSelected : [])
+                    .disabled(line.state == .locked || model.digimonBusy || model.live.digimonEvolutionSequence != nil)
+                }
+            }
+
+            if canStartLine {
+                Text(L("选择一条进化线，从幼年期重新累计 Token。"))
+                    .font(AppFont.secondary)
+                    .foregroundStyle(.secondary)
+            } else if lines.contains(where: { $0.state == .locked }) {
+                Text(L("进化至当前任务的最终形态后，可选择下一条进化线。"))
+                    .font(AppFont.secondary)
+                    .foregroundStyle(.secondary)
+            }
+
+            if !description.isEmpty {
+                Text(description)
+                    .font(AppFont.secondary)
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 }

@@ -11,6 +11,19 @@
   // elsewhere they keep their keyframe entrance and close at once (controls.css).
   if(window.CSSStartingStyleRule&&CSS.supports?.('transition-behavior','allow-discrete'))root.dataset.overlayMotion='transition';
   const duration=(name,fallback)=>parseFloat(getComputedStyle(root).getPropertyValue('--motion-'+name))||fallback;
+  // Interface styles (style-*.css) retune the measured motion through --motion-* properties on :root;
+  // without them every value below falls back to the default motion.
+  const token=(name,fallback)=>getComputedStyle(root).getPropertyValue('--motion-'+name).trim()||fallback;
+  const time=(name,fallback)=>{const value=token(name,'');const number=parseFloat(value);return Number.isFinite(number)?(/[^m]s$/.test(value)?number*1000:number):fallback;};
+  // A section's entrance: opacity may list several stops (a flicker), transform and clip-path start
+  // from the given value and end at rest.
+  function entrance(){
+    const stops=token('cascade-opacity','0').split(',').map(Number).filter(Number.isFinite),transform=token('cascade-transform','translateY(10px)'),clip=token('cascade-clip','none');
+    const frames=[...(stops.length?stops:[0]),1].map((opacity,i,all)=>({opacity,offset:i/(all.length-1)}));
+    if(transform!=='none'){frames[0].transform=transform;frames.at(-1).transform='none';}
+    if(clip!=='none'){frames[0].clipPath=clip;frames.at(-1).clipPath='inset(0 0 0 0)';}
+    return frames;
+  }
   // Live refreshes replace #content. Bars and headline numbers are matched by a stable key (card,
   // label, occurrence) and glide from the previous reading; the DOM already holds the final text.
   const BARS='.resource-bar > span,.track > span',NUMBERS='.stat-value,.usage-inline strong,.quota-window .between > strong,.token-breakdown strong',RINGS='path.ring-fill';
@@ -32,13 +45,13 @@
     for(const [key,{el,value}] of after.bars){
       const old=before.bars.get(key);
       if(!old||old.el===el||!(value>0)||!Number.isFinite(old.value)||Math.abs(old.value-value)<.5)continue;
-      run(el,[{transform:`scaleX(${Math.max(0,old.value/value)})`},{transform:'none'}],{duration:duration('slow',320),easing:'cubic-bezier(.33,1,.68,1)',id:'value'});
+      run(el,[{transform:`scaleX(${Math.max(0,old.value/value)})`},{transform:'none'}],{duration:time('bar-duration',duration('slow',320)),easing:token('bar-easing','cubic-bezier(.33,1,.68,1)'),id:'value'});
     }
     for(const [key,{el,text}] of after.numbers){
       const old=before.numbers.get(key);if(!old||old.el===el||old.text===text)continue;
-      if(roll(el,old.text,text))continue;
-      const direction=Math.sign(numeric(text)-numeric(old.text))||0;
-      run(el,[{opacity:.2,transform:`translateY(${direction*5}px)`},{opacity:1,transform:'none'}],{duration:duration('base',200),easing:'cubic-bezier(.22,.61,.36,1)',id:'value'});
+      if(token('value-roll','1')!=='0'&&roll(el,old.text,text))continue;
+      const direction=Math.sign(numeric(text)-numeric(old.text))||0,distance=parseFloat(token('value-distance','5'))||0;
+      run(el,[{opacity:+token('value-opacity','.2'),transform:`translateY(${direction*distance}px)`},{opacity:1,transform:'none'}],{duration:time('value-duration',duration('base',200)),easing:token('value-easing','cubic-bezier(.22,.61,.36,1)'),id:'value'});
     }
     // A quota ring whose reading changed sweeps from the old arc to the new one, and its tile or card
     // brightens once so a refreshed account is easy to spot.
@@ -52,7 +65,7 @@
       sweep(el,old.length,length);
       const owner=el.closest('.quota-tile,[data-ring-detail],.quota-card');if(owner)refreshed.add(owner);
     }
-    for(const owner of refreshed)run(owner,[{boxShadow:'0 0 0 2px color-mix(in srgb,var(--accent) 38%,transparent)'},{boxShadow:'0 0 0 2px transparent'}],{duration:duration('slow',320)*2.5,easing:'ease-out',id:'refresh'});
+    for(const owner of refreshed)run(owner,[{boxShadow:token('refresh-glow','0 0 0 2px color-mix(in srgb,var(--accent) 38%,transparent)')},{boxShadow:'0 0 0 2px transparent'}],{duration:duration('slow',320)*2.5,easing:'ease-out',id:'refresh'});
   }
   // Arcs are drawn from their start angle, so a dash of the old length on the new path is the old arc.
   function arcLength(el) {try{return el.getTotalLength();}catch(_){return 0;}}
@@ -104,8 +117,32 @@
     animation.finished.then(finish,finish);return animation;
   }
   function enter(element,kind='page') {
+    if((kind==='page'||kind==='panel')&&(root.dataset.style??'default')!=='default')return run(element,entrance(),{duration:kind==='page'?Math.min(cascadeDuration(),260):240,easing:token('cascade-easing',spring),id:kind});
     const distance=kind==='menu'?4:8;
     return run(element,[{opacity:0,transform:`translateY(${distance}px)`},{opacity:1,transform:'none'}],{duration:kind==='page'?220:240,id:kind});
+  }
+  // A page change brings its visible top-level sections in one after another. Off-screen sections
+  // and anything past the eighth appear at once, so the cascade never exceeds ~0.5s. Data that
+  // arrives mid-cascade replaces those sections; the replacements continue from the same moment.
+  const CASCADE_LIMIT=8,cascadeStep=()=>time('cascade-step',30),cascadeDuration=()=>time('cascade-duration',300);
+  let cascading=null;
+  function cascade(target,elapsed=0) {
+    if(!target||root.dataset.surface==='panel'){cascading=null;return enter(target,'page');}
+    const items=[...target.children].filter(el=>{const rect=el.getBoundingClientRect();return rect.height>0&&rect.top<innerHeight;}).slice(0,CASCADE_LIMIT);
+    if(!elapsed&&items.length<2){cascading=null;return enter(target,'page');}
+    if(!elapsed)cascading={target,started:performance.now()};
+    const frames=entrance(),step=cascadeStep(),span=cascadeDuration(),easing=token('cascade-easing','cubic-bezier(.2,.8,.2,1)');
+    items.forEach((el,i)=>{
+      if(animations.get(el)?.id==='page')return;
+      const animation=run(el,frames,{duration:span,delay:i*step,fill:'backwards',easing,id:'page'});
+      if(animation&&elapsed)animation.currentTime=elapsed;
+    });
+  }
+  function continueCascade(target) {
+    if(!cascading)return;
+    const elapsed=performance.now()-cascading.started;
+    if(cascading.target!==target||elapsed>=cascadeDuration()+CASCADE_LIMIT*cascadeStep()){cascading=null;return;}
+    cascade(target,Math.max(1,elapsed));
   }
   const groups=['aside > nav','.settings-tabs','.panel-tabs','.metric-picker'];
   function selected() {
@@ -168,7 +205,8 @@
       selections.set(current.button,setTimeout(()=>clearSelection(current.button),280));
     }
     // The native panel's open event supplies its initial entrance separately.
-    if(changed&&!(initial&&root.dataset.surface==='panel'))enter(target,'page');
+    if(changed&&!(initial&&root.dataset.surface==='panel'))cascade(target);
+    else if(!changed)continueCascade(target);
   }
   function nextFrame(callback) {
     const id=requestAnimationFrame(()=>{frames.delete(id);if(enabled())callback();});frames.add(id);return id;

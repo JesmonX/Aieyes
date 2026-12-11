@@ -576,6 +576,8 @@ pub struct Appearance {
     pub accent: String,
     pub chart_palette: String,
     pub chart_contrast: String,
+    /// Desktop (Windows) interface style: "default", "glass", "hud", "console" or "vitals".
+    pub style: String,
     pub settings_agent_ids: Option<Vec<String>>,
 }
 impl Default for Appearance {
@@ -586,6 +588,7 @@ impl Default for Appearance {
             accent: "system".into(),
             chart_palette: "classic".into(),
             chart_contrast: "high".into(),
+            style: "default".into(),
             settings_agent_ids: None,
         }
     }

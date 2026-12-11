@@ -23,7 +23,7 @@ const output = path.resolve(__dirname, '../.local/ui-previews');
   let browser;
   try {
     browser = await chromium.launch({headless:true, args:['--no-sandbox']});
-    const page = await browser.newPage({viewport:{width:1120,height:800}});
+    const page = await browser.newPage({locale:'zh-CN',viewport:{width:1120,height:800}});
     const errors=[]; page.on('pageerror', error=>errors.push(String(error)));
     await page.addInitScript(fixture);
     await page.goto(`http://127.0.0.1:${server.address().port}`);
@@ -137,7 +137,7 @@ const output = path.resolve(__dirname, '../.local/ui-previews');
     await page.emulateMedia({forcedColors:'active'});
     assert.equal(await page.locator('body').evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(0, 0, 0)');
     for(const scale of [1.5,2]) {
-      const scaled=await browser.newPage({viewport:{width:840,height:600},deviceScaleFactor:scale});
+      const scaled=await browser.newPage({locale:'zh-CN',viewport:{width:840,height:600},deviceScaleFactor:scale});
       await scaled.addInitScript(fixture);
       await scaled.goto(`http://127.0.0.1:${server.address().port}`);
       await scaled.evaluate(()=>AieyesApp.ready);await scaled.locator('[data-page=analysis]').click();await scaled.locator('.stat-value').first().waitFor();
@@ -310,7 +310,7 @@ const output = path.resolve(__dirname, '../.local/ui-previews');
     }
 
     // Startup queries configured accounts without any manual action.
-    const quotaPage=await browser.newPage({viewport:{width:1120,height:800}});
+    const quotaPage=await browser.newPage({locale:'zh-CN',viewport:{width:1120,height:800}});
     quotaPage.on('pageerror',error=>errors.push(String(error)));
     await quotaPage.addInitScript(fixture);
     await quotaPage.addInitScript(()=>{
@@ -333,7 +333,7 @@ const output = path.resolve(__dirname, '../.local/ui-previews');
     await quotaPage.close();
 
     // The floating window expands into the compact panel and mirrors the menu bar layout.
-    const floating=await browser.newPage({viewport:{width:420,height:640}});
+    const floating=await browser.newPage({locale:'zh-CN',viewport:{width:420,height:640}});
     floating.on('pageerror',error=>errors.push(String(error)));
     await floating.addInitScript(fixture);
     await floating.addInitScript(()=>{

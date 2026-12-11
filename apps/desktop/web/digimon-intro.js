@@ -12,7 +12,7 @@
     { id: 'greymon', name: '暴龙兽', nameEn: 'Greymon', level: '成熟期', levelEn: 'Champion', accent: '#EA580C' },
     { id: 'metalgreymon', name: '机械暴龙兽', nameEn: 'MetalGreymon', level: '完全体', levelEn: 'Ultimate', accent: '#8B5CF6' },
     { id: 'wargreymon', name: '战斗暴龙兽', nameEn: 'WarGreymon', level: '究极体', levelEn: 'Mega', accent: '#EAB308' },
-    { id: 'wargreymon-x', name: '战斗暴龙兽X', nameEn: 'WarGreymon X', level: '究极体·X', levelEn: 'Mega X', accent: '#0EA5E9' },
+    { id: 'wargreymon-x', name: '战斗暴龙兽X', nameEn: 'WarGreymon X', level: '究极体', levelEn: 'Mega', accent: '#0EA5E9' },
   ];
 
   let status = null;
@@ -43,7 +43,7 @@
   }
 
   function render() {
-    const en = AieyesI18n.locale === 'en';
+    const en = AieyesI18n.language === 'en';
     const enabled = !!status?.enabled;
     document.title = AieyesI18n.t("数码兽桌宠");
     const strip = SHOWCASE.map((s, idx) => {
@@ -69,7 +69,7 @@
           ${isPreview ? '<span class="digimon-preview-chip">DEV</span>' : ''}
         </div>
         <h1>${AieyesI18n.t("数码兽进化桌宠登场")}</h1>
-        <p class="muted">${AieyesI18n.t("伴随你的 AI 编程 Token 消耗一路成长，从幼年期Ⅰ黑球兽逐步进化至究极体·X 战斗暴龙兽X。")}</p>
+        <p class="muted">${AieyesI18n.t("随 AI 编程 Token 消耗，从幼年期Ⅰ黑球兽成长为究极体战斗暴龙兽，再解锁 X 抗体形态。")}</p>
       </header>
       <section class="digimon-intro-strip" aria-label="${AieyesI18n.t("进化路线")}">${strip}</section>
       <ul class="digimon-intro-points">

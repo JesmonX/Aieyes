@@ -1,0 +1,521 @@
+/* Interface style "任务指挥中心 HUD" (Windows). Appearance only: every rule is scoped to
+   :root[data-style=hud] and changes no size, spacing, font-size or line-height. style-motion is in
+   styles.js; data-style-* attributes are written by styles.js. */
+/* ==========================================================================
+   任务指挥中心 Mission Control HUD · Aieyes 外观皮肤
+   只改外观：颜色 / 材质 / 字体 / 描边 / 圆角 / 阴影 / 进度条画法 / 动效。
+   不改任何 display / 间距 / 尺寸 / 字号 / 行高。
+   ========================================================================== */
+@font-face { font-family:"HUD Mono"; src:url("fonts/styles/JetBrainsMono-Regular.ttf") format("truetype"); font-weight:400; font-display:block; }
+@font-face { font-family:"HUD Mono"; src:url("fonts/styles/JetBrainsMono-Medium.ttf") format("truetype"); font-weight:500; font-display:block; }
+@font-face { font-family:"HUD Mono"; src:url("fonts/styles/JetBrainsMono-SemiBold.ttf") format("truetype"); font-weight:600; font-display:block; }
+@font-face { font-family:"HUD Mono"; src:url("fonts/styles/JetBrainsMono-Bold.ttf") format("truetype"); font-weight:700 900; font-display:block; }
+@font-face { font-family:"HUD Num"; src:url("fonts/styles/JetBrainsMono-Regular.ttf") format("truetype"); font-weight:400; font-display:block; unicode-range:U+0024-0025,U+002B-003A; }
+@font-face { font-family:"HUD Num"; src:url("fonts/styles/JetBrainsMono-Medium.ttf") format("truetype"); font-weight:500; font-display:block; unicode-range:U+0024-0025,U+002B-003A; }
+@font-face { font-family:"HUD Num"; src:url("fonts/styles/JetBrainsMono-SemiBold.ttf") format("truetype"); font-weight:600; font-display:block; unicode-range:U+0024-0025,U+002B-003A; }
+@font-face { font-family:"HUD Num"; src:url("fonts/styles/JetBrainsMono-Bold.ttf") format("truetype"); font-weight:700 900; font-display:block; unicode-range:U+0024-0025,U+002B-003A; }
+@keyframes hud-cursor { 50% { opacity:0; } }
+@keyframes hud-breathe { 50% { opacity:.35; } }
+/* Motion: the scan line's position on a hovered panel. */
+@property --hud-scan { syntax: "<percentage>"; inherits: false; initial-value: -20%; }
+@layer styles {
+
+:root[data-style=hud] {--style-radius-1: 1px;--style-radius-2: 2px;--style-radius-3: 3px;--style-radius-4: 4px; }
+
+/* ---------- 字体 ----------------------------------------------------------
+   HUD Mono：JetBrains Mono（OFL），用于数字和英文小标签。
+   HUD Num ：同一套文件，但 unicode-range 只含数字和数值标点，放在 --font-ui 最前面，
+             于是全界面的数字自动变成等宽字，中文和英文字母仍走 HarmonyOS Sans SC。
+             它不含空格 U+0020，所以不会成为"首个可用字体"，行盒度量仍由 HarmonyOS 决定。 */
+
+/* ---------- 色板 ---------------------------------------------------------- */
+:root[data-style=hud][data-platform] {
+  --font-ui:"HUD Num","Aieyes HarmonyOS Sans SC","Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif;
+  --font-display:var(--font-ui);
+  --font-code:"HUD Mono","Cascadia Mono",Consolas,monospace;
+  --hud-mono:"HUD Mono","Aieyes HarmonyOS Sans SC",monospace;
+
+  /* 日间模式：纸灰控制台 */
+  --hud-bg:#e4e8ec;
+  --hud-chrome:#f3f5f7;
+  --hud-panel:#f7f8fa;
+  --hud-panel-2:#eef1f4;
+  --hud-line:#c5ccd5;
+  --hud-line-2:#aab4c0;
+  --hud-grid:rgba(40,60,90,.045);
+  --hud-cyan:#00668e;
+  --hud-green:#036f4c;
+  --hud-amber:#8a5000;
+  --hud-red:#b8231a;
+  --hud-violet:#6a4fc4;
+  --hud-led-off:rgba(30,45,65,.13);
+  --hud-glow:0;               /* 日间关闭辉光 */
+  --hud-key-top:#ffffff;
+  --hud-key-bottom:#e9edf1;
+  --hud-key-depth:rgba(30,45,65,.20);
+
+  --ink:#0d1218; --muted:#3d4855; --faint:#56616f;
+  --accent:var(--hud-cyan); --accent-deep:var(--hud-cyan); --accent-text:var(--hud-cyan); --accent-ink:#ffffff;
+  --ok:var(--hud-green); --warn:var(--hud-amber); --danger:var(--hud-red);
+  --resource-warn:var(--hud-amber); --resource-high:var(--hud-red);
+  --border:var(--hud-line);
+  --card-stroke:var(--hud-line);
+  --card-border:var(--hud-line);
+  --hairline-strong:var(--hud-line-2);
+  --card-fill:var(--hud-panel);
+  --settings-card-fill:var(--hud-panel);
+  --settings-card-opaque:var(--hud-panel);
+  --detail-window:var(--hud-bg);
+  --detail-card:var(--hud-panel);
+  --window-base:var(--hud-bg);
+  --panel:var(--hud-panel);
+  --solid:var(--hud-panel);
+  --form-surface:var(--hud-panel-2);
+  --surface-strong:var(--hud-panel-2);
+  --surface-soft:transparent;
+  --surface-sunken:color-mix(in srgb,var(--ink) 4%,transparent);
+  --soft:color-mix(in srgb,var(--hud-cyan) 10%,transparent);
+  --count-badge:color-mix(in srgb,var(--hud-cyan) 12%,transparent);
+  --control-fill:transparent;
+  --field-fill:color-mix(in srgb,var(--ink) 3%,var(--hud-panel));
+  --control-stroke:var(--hud-line-2);
+  --control-bottom-stroke:var(--hud-line-2);
+  --control-hover:color-mix(in srgb,var(--hud-cyan) 7%,transparent);
+  --control-pressed:color-mix(in srgb,var(--hud-cyan) 12%,transparent);
+  --control-tint:color-mix(in srgb,var(--hud-cyan) 12%,transparent);
+  --control-tint-hover:color-mix(in srgb,var(--hud-cyan) 18%,transparent);
+  --control-mark:var(--hud-cyan);
+  --control-selected:color-mix(in srgb,var(--hud-cyan) 12%,transparent);
+  --progress-track:var(--hud-led-off);
+  --win-pill-track:transparent;
+  --win-pill-border:var(--hud-line-2);
+  --win-pill-hover:color-mix(in srgb,var(--hud-cyan) 7%,transparent);
+  --win-pill-thumb:color-mix(in srgb,var(--hud-cyan) 13%,transparent);
+  --win-pill-thumb-shadow:inset 0 0 0 1px color-mix(in srgb,var(--hud-cyan) 55%,transparent);
+  --win-overlay-fill:var(--hud-panel);
+  --win-edge:var(--hud-line);
+  --window-edge:var(--hud-line-2);
+  --account-sub-bg:color-mix(in srgb,var(--ink) 2.5%,transparent);
+  --account-sub-quiet-bg:transparent;
+  --account-sub-foot-bg:transparent;
+  --account-sub-border:var(--hud-line);
+  --account-sub-divider:var(--hud-line);
+  --shadow-xs:none; --shadow:none; --shadow-lift:none;
+
+  /* 状态色：进行中青、完成绿、等你琥珀、失败红 */
+  --phase-working:var(--hud-cyan);
+  --phase-tool:var(--hud-cyan);
+  --phase-thinking:var(--hud-violet);
+  --phase-complete:var(--hud-green);
+  --phase-needsInput:var(--hud-amber);
+  --phase-failed:var(--hud-red);
+
+  /* 品牌分类色降饱和，只用于小色点和卡片左侧标记 */
+  --category-codex:var(--hud-cyan);
+  --category-claude:#c9825f;
+  --category-antigravity:var(--hud-violet);
+  --category-deepseek:#5f84e6;
+  --category-cpu:var(--hud-cyan);
+  --category-memory:var(--hud-green);
+  --category-gpu:var(--hud-violet);
+  --category-storage:#7d8fa3;
+  --category-network:var(--hud-cyan);
+
+  /* 圆角：数据元素近乎直角 */
+  --radius-card:3px; --radius-control:3px; --radius-nav:2px; --radius-sub:2px;
+  --radius-overlay:4px; --radius-dialog:4px; --radius-badge:2px; --radius-account-switch:3px;
+  --radius-mark:1px; --radius-chart:1px; --window-radius:6px;
+
+  --motion-fast:90ms; --motion-base:160ms; --motion-slow:260ms;
+  --win-spring:cubic-bezier(.2,.8,.2,1);
+  --hud-ease:cubic-bezier(.2,.8,.2,1);
+
+  /* 取景角标：卡片左上 / 右下各一个 L 形，用背景渐变画，不占位 */
+  --hud-tick:color-mix(in srgb,var(--hud-cyan) 70%,transparent);
+  --hud-corners:var(--hud-corners-base);
+  --hud-corners-base:
+    linear-gradient(var(--hud-tick),var(--hud-tick)) left top / 9px 1px no-repeat,
+    linear-gradient(var(--hud-tick),var(--hud-tick)) left top / 1px 9px no-repeat,
+    linear-gradient(var(--hud-line-2),var(--hud-line-2)) right bottom / 9px 1px no-repeat,
+    linear-gradient(var(--hud-line-2),var(--hud-line-2)) right bottom / 1px 9px no-repeat;
+  --hud-led-mask:repeating-linear-gradient(90deg,#000 0 calc(5% - 2px),transparent calc(5% - 2px) 5%);
+  --hud-led-mask-fine:repeating-linear-gradient(90deg,#000 0 calc(10% - 1.5px),transparent calc(10% - 1.5px) 10%);
+}
+:root[data-style=hud][data-platform][data-theme=dark] {
+  /* 夜间模式：近黑蓝灰作战台 */
+  --hud-bg:#05070a;
+  --hud-chrome:#07090d;
+  --hud-panel:#0a0d12;
+  --hud-panel-2:#0e1218;
+  --hud-line:#1b222c;
+  --hud-line-2:#2a3442;
+  --hud-grid:rgba(120,170,220,.045);
+  --hud-cyan:#45d0f5;
+  --hud-green:#35e0a1;
+  --hud-amber:#ffb224;
+  --hud-red:#ff5b4f;
+  --hud-violet:#b69cff;
+  --hud-led-off:rgba(150,185,220,.10);
+  --hud-glow:1;
+  --hud-key-top:#121821;
+  --hud-key-bottom:#0b0f15;
+  --hud-key-depth:rgba(0,0,0,.65);
+
+  --ink:#e7edf4; --muted:#a3afbe; --faint:#7d8b9c;
+  --accent-ink:#021219; --hud-tick:color-mix(in srgb,var(--hud-cyan) 80%,transparent); }
+
+/* ---------- 窗口底：细网格 + 中心微光 -------------------------------------- */
+html[data-style=hud] { background:var(--hud-bg); }
+:root[data-style=hud] body::before {
+  background-color:var(--hud-bg);
+  background-image:
+    radial-gradient(120% 80% at 60% 0%,color-mix(in srgb,var(--hud-cyan) calc(var(--hud-glow) * 5%),transparent),transparent 60%),
+    linear-gradient(var(--hud-grid) 1px,transparent 1px),
+    linear-gradient(90deg,var(--hud-grid) 1px,transparent 1px);
+  background-size:100% 100%,24px 24px,24px 24px;
+  box-shadow:inset 0 0 0 1px var(--hud-line-2);
+}
+:root[data-style=hud] ::selection { background:color-mix(in srgb,var(--hud-cyan) 30%,transparent); }
+:root[data-style=hud] * { scrollbar-color:var(--hud-line-2) transparent; }
+
+/* 数字一律等宽对齐 */
+:root[data-style=hud] body { font-variant-numeric:tabular-nums; font-feature-settings:"zero" 0; }
+
+/* ---------- 标题栏 --------------------------------------------------------- */
+:root[data-style=hud] #titlebar { background:var(--hud-chrome); border-bottom-color:var(--hud-line); }
+:root[data-style=hud] .titlebar-title { font-family:var(--hud-mono); text-transform:uppercase; letter-spacing:.24em; font-weight:600; color:var(--muted); }
+:root[data-style=hud] .titlebar-mark { filter:saturate(0) brightness(1.4) drop-shadow(0 0 3px color-mix(in srgb,var(--hud-cyan) calc(var(--hud-glow) * 60%),transparent)); }
+:root[data-style=hud][data-theme=light] .titlebar-mark { filter:saturate(0) brightness(.5); }
+:root[data-style=hud] .window-controls button { color:var(--muted); }
+:root[data-style=hud] .window-controls button:is(:hover,.hover) { background:color-mix(in srgb,var(--hud-cyan) 8%,transparent); color:var(--ink); }
+html[data-style=hud][data-platform] .window-controls #window-close:is(:hover,.hover) { background:var(--hud-red); color:#fff; }
+
+/* ---------- 侧栏 ----------------------------------------------------------- */
+html[data-style=hud][data-platform] aside {
+  background:var(--hud-chrome);
+  background-image:linear-gradient(180deg,color-mix(in srgb,var(--hud-cyan) calc(var(--hud-glow) * 3%),transparent),transparent 40%);
+  border-right-color:var(--hud-line);
+}
+:root[data-style=hud] .brand > div { font-family:var(--hud-mono); text-transform:uppercase; letter-spacing:.2em; font-weight:700; color:var(--ink); }
+:root[data-style=hud] .brand .brand-art { filter:drop-shadow(0 0 6px color-mix(in srgb,var(--hud-cyan) calc(var(--hud-glow) * 45%),transparent)); }
+:root[data-style=hud] .nav-group-label {
+  font-family:var(--hud-mono); letter-spacing:.32em; font-weight:600; color:var(--faint);
+  background:linear-gradient(90deg,transparent 0 58px,var(--hud-line) 58px) left calc(100% - 10px) / 100% 1px no-repeat;
+}
+html[data-style=hud][data-platform] aside nav button { color:var(--muted); border-radius:var(--style-radius-2); }
+html[data-style=hud][data-platform] aside nav button svg { color:var(--faint); }
+html[data-style=hud][data-platform] aside nav button:not(.active):hover { background:color-mix(in srgb,var(--ink) 4%,transparent); color:var(--ink); }
+html[data-style=hud][data-platform] aside nav button:not(.active):hover svg { color:var(--muted); }
+/* 选中：内凹条 + 左侧亮标 */
+html[data-style=hud][data-platform] aside nav button.active { color:var(--ink); background:transparent; }
+html[data-style=hud][data-platform] aside nav button.active svg { color:var(--hud-cyan); transform:none; }
+html[data-style=hud][data-platform] aside nav button.active::before {
+  background:linear-gradient(90deg,color-mix(in srgb,var(--hud-cyan) 16%,transparent),color-mix(in srgb,var(--hud-cyan) 3%,transparent) 85%);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--hud-cyan) 22%,transparent),inset 0 2px 6px rgb(0 0 0 / calc(var(--hud-glow) * .45));
+  border-radius:var(--style-radius-2);
+}
+html[data-style=hud][data-platform] aside nav button.active::after {
+  content:""; position:absolute; left:0; top:7px; bottom:7px; width:3px; pointer-events:none;
+  background:var(--hud-cyan);
+  box-shadow:0 0 8px color-mix(in srgb,var(--hud-cyan) calc(var(--hud-glow) * 90%),transparent),0 0 2px var(--hud-cyan);
+}
+:root[data-style=hud] .aside-foot { color:var(--faint); }
+
+
+/* 状态灯：一律发光 */
+:root[data-style=hud] #activity[data-status]::before { box-shadow:0 0 6px color-mix(in srgb,currentColor 0%,var(--ok)); }
+:root[data-style=hud] #activity[data-status=success]::before { background:var(--hud-green); box-shadow:0 0 calc(var(--hud-glow) * 8px) var(--hud-green); }
+:root[data-style=hud] #activity[data-status=error]::before { background:var(--hud-red); box-shadow:0 0 calc(var(--hud-glow) * 8px) var(--hud-red); }
+:root[data-style=hud] #activity[data-status=busy]::before { background:var(--hud-cyan); box-shadow:0 0 calc(var(--hud-glow) * 8px) var(--hud-cyan); }
+:root[data-style=hud] .dot { box-shadow:0 0 calc(var(--hud-glow) * 7px) var(--ok); }
+
+/* ---------- 页头 ----------------------------------------------------------- */
+:root[data-style=hud] #title { position:relative; letter-spacing:.03em; }
+:root[data-style=hud] #title::after {
+  content:""; position:absolute; left:calc(100% + 8px); bottom:5px; width:9px; height:2px;
+  background:var(--hud-cyan); box-shadow:0 0 calc(var(--hud-glow) * 6px) var(--hud-cyan);
+  animation:hud-cursor 1.06s steps(1) infinite;
+}
+/* 页头按钮：描边键帽 */
+html[data-style=hud][data-platform] main > header :is(button,summary),html[data-style=hud][data-platform] .panel-head #panel-refresh {
+  border:1px solid var(--hud-line-2); border-bottom-color:color-mix(in srgb,var(--hud-line-2) 60%,var(--ink) 10%);
+  border-radius:var(--style-radius-3);
+  background:linear-gradient(180deg,var(--hud-key-top),var(--hud-key-bottom));
+  box-shadow:inset 0 -2px 0 var(--hud-key-depth),inset 0 1px 0 color-mix(in srgb,#fff calc((1 - var(--hud-glow)) * 80% + 4%),transparent);
+  color:var(--muted);
+  font-family:var(--font-ui); letter-spacing:.08em;
+}
+html[data-style=hud][data-platform] main > header :is(button,summary):hover,html[data-style=hud][data-platform] .panel-head #panel-refresh:hover {
+  border-color:color-mix(in srgb,var(--hud-cyan) 60%,transparent); color:var(--hud-cyan);
+  background:linear-gradient(180deg,var(--hud-key-top),var(--hud-key-bottom));
+}
+html[data-style=hud][data-platform] main > header :is(button,summary) svg { color:inherit; }
+
+/* ---------- 通用控件 ------------------------------------------------------- */
+html[data-style=hud][data-platform] button { border-radius:var(--style-radius-3); }
+html[data-style=hud][data-platform] button:not(.primary):not(.danger):not(.tinted):enabled:hover { border-color:color-mix(in srgb,var(--hud-cyan) 50%,var(--hud-line-2)); }
+html[data-style=hud][data-platform] button.tinted,html[data-style=hud][data-platform] .tinted {
+  background:color-mix(in srgb,var(--hud-cyan) 8%,transparent); color:var(--hud-cyan);
+  border-color:color-mix(in srgb,var(--hud-cyan) 55%,transparent);
+  box-shadow:inset 0 0 12px color-mix(in srgb,var(--hud-cyan) calc(var(--hud-glow) * 10%),transparent);
+}
+html[data-style=hud][data-platform] button.primary { background:var(--hud-cyan); color:var(--accent-ink); border-color:var(--hud-cyan); box-shadow:0 0 calc(var(--hud-glow) * 10px) color-mix(in srgb,var(--hud-cyan) 40%,transparent); }
+html[data-style=hud][data-platform] :is(input:not([type=checkbox]):not([type=range]),textarea,select) {
+  background-color:var(--field-fill); border-color:var(--hud-line-2); border-radius:var(--style-radius-3);
+}
+html[data-style=hud][data-platform] :is(input:not([type=checkbox]):not([type=range]),textarea):focus-visible { border-color:var(--hud-cyan); box-shadow:0 0 0 1px color-mix(in srgb,var(--hud-cyan) 35%,transparent); }
+html[data-style=hud][data-platform] .win-select-trigger { background:var(--field-fill); border-color:var(--hud-line-2); border-radius:var(--style-radius-3); }
+html[data-style=hud][data-platform] .win-select-trigger:enabled:hover { border-color:color-mix(in srgb,var(--hud-cyan) 55%,var(--hud-line-2)); background:var(--field-fill); }
+:root[data-style=hud] :focus-visible { outline-color:var(--hud-cyan); }
+
+/* 开关：直角拨杆 */
+html[data-style=hud][data-platform] input[type=checkbox][role=switch] { border-radius:var(--style-radius-2); background:color-mix(in srgb,var(--ink) 5%,transparent); border-color:var(--hud-line-2); box-shadow:inset 0 1px 3px rgb(0 0 0 / calc(var(--hud-glow) * .5)); }
+html[data-style=hud][data-platform] input[type=checkbox][role=switch]::after { border-radius:var(--style-radius-1); background:var(--faint); box-shadow:none; }
+html[data-style=hud][data-platform] input[type=checkbox][role=switch]:checked { background:color-mix(in srgb,var(--hud-cyan) 16%,transparent); border-color:color-mix(in srgb,var(--hud-cyan) 70%,transparent); }
+html[data-style=hud][data-platform] input[type=checkbox][role=switch]:checked::after { background:var(--hud-cyan); box-shadow:0 0 calc(var(--hud-glow) * 8px) var(--hud-cyan); }
+html[data-style=hud][data-platform] input[type=checkbox]:not([role=switch]) { border-radius:var(--style-radius-2); }
+
+/* 分段控件 / 筛选胶囊 → 平铺标签条 */
+html[data-style=hud][data-platform] :is(.agent-selector,.segmented,.metric-picker,.panel-tabs) {
+  border-radius:var(--style-radius-3); background:color-mix(in srgb,var(--ink) 2%,transparent); border-color:var(--hud-line-2);
+}
+html[data-style=hud][data-platform] .agent-selector > [data-scroll-tabs] { border-radius:var(--style-radius-2); }
+html[data-style=hud][data-platform] :is(.agent-selector button:not([data-scroll-tabs]),.segmented > button,.metric-picker > button,.panel-tabs > button) {
+  border-radius:var(--style-radius-2); color:var(--muted);
+}
+html[data-style=hud][data-platform] :is(.agent-selector button[aria-pressed=true],.segmented > button[aria-pressed=true]) {
+  background:var(--win-pill-thumb); color:var(--ink); box-shadow:var(--win-pill-thumb-shadow),inset 0 -2px 0 var(--hud-cyan);
+}
+html[data-style=hud][data-platform] .agent-selector button[aria-pressed=true][data-provider] { color:var(--ink); }
+html[data-style=hud][data-platform] :is(.agent-selector button.active,.metric-picker > button[aria-pressed=true],.panel-tabs > button.active) { color:var(--ink); }
+html[data-style=hud][data-platform] :is(.agent-selector button.active,.metric-picker > button[aria-pressed=true],.panel-tabs > button.active)::before {
+  border-radius:var(--style-radius-2); box-shadow:var(--win-pill-thumb-shadow),inset 0 -2px 0 var(--hud-cyan);
+}
+:root[data-style=hud] .panel-tabs > button { font-family:var(--hud-mono); text-transform:uppercase; letter-spacing:.08em; }
+:root[data-style=hud] .agent-selector .count,:root[data-style=hud] .server-selector .count { border-radius:var(--style-radius-2); }
+:root[data-style=hud] .server-view-divider { background:var(--hud-line-2); }
+
+/* 设置分类 */
+html[data-style=hud][data-platform] .settings-categories button { border-radius:var(--style-radius-2); color:var(--muted); }
+html[data-style=hud][data-platform] .settings-categories button.active {
+  color:var(--ink); background:color-mix(in srgb,var(--hud-cyan) 12%,transparent);
+  border-color:color-mix(in srgb,var(--hud-cyan) 55%,transparent);
+  box-shadow:inset 0 -2px 0 var(--hud-cyan);
+}
+
+/* ---------- 面板（卡片）：细线分隔，不靠填充 ------------------------------ */
+html[data-style=hud][data-platform] :is(.card,.stat) { border-color:var(--hud-line); border-radius:var(--style-radius-3); box-shadow:none; }
+html[data-style=hud][data-platform] :is(.card,.stat):not(.card .card) { background:var(--hud-corners),var(--hud-panel); }
+html[data-style=hud][data-platform] #live-sessions { border-color:var(--hud-line); border-radius:var(--style-radius-3); box-shadow:none; background:var(--hud-corners),var(--hud-panel); }
+html[data-style=hud][data-platform] .settings-block .card .card,
+html[data-style=hud][data-platform] .card .card { background:transparent; border-color:var(--hud-line); }
+html[data-style=hud][data-platform] :is(.overview-usage,.quota-card,.quota-placeholder,.resource-block,.server-gpu,.server-filesystems,.server-network-rates) {
+  background:var(--hud-corners),var(--hud-panel); border-color:var(--hud-line); border-radius:var(--style-radius-3); box-shadow:none;
+}
+/* 卡片里的子区块：再浅一级的细线框，透明底 */
+html[data-style=hud][data-platform] .card :is(.resource-block,.server-gpu,.server-filesystems,.server-network-rates) {
+  background:linear-gradient(90deg,color-mix(in srgb,var(--category) 5%,transparent),transparent 60%);
+  border-color:var(--hud-line); border-radius:var(--style-radius-2);
+}
+html[data-style=hud][data-platform] .quotas .quota-card:hover { border-color:color-mix(in srgb,var(--hud-cyan) 45%,var(--hud-line)); box-shadow:none; }
+html[data-style=hud][data-platform][data-theme=dark] .quotas .quota-card:hover { box-shadow:none; }
+
+/* 额度卡左侧标记：细 LED 竖条，按品牌色；告警时变红并发光 */
+:root[data-style=hud] .quota-card::before { top:12px; bottom:12px; width:2px; border-radius:0; opacity:.9; background:var(--category); }
+:root[data-style=hud] .quota-card[data-style-level=warn]::before { background:var(--hud-amber); box-shadow:0 0 calc(var(--hud-glow) * 8px) var(--hud-amber); }
+html[data-style=hud][data-platform] .card.quota-card.quota-card[data-style-level=danger] {
+  border-color:color-mix(in srgb,var(--hud-red) 50%,var(--hud-line));
+  background:
+    var(--hud-corners),
+    repeating-linear-gradient(135deg,color-mix(in srgb,var(--hud-red) 7%,transparent) 0 6px,transparent 6px 12px) left top / 4px 100% no-repeat,
+    linear-gradient(90deg,color-mix(in srgb,var(--hud-red) 9%,transparent),transparent 55%),
+    var(--hud-panel);
+  --hud-tick:var(--hud-red);
+}
+:root[data-style=hud] .quota-card[data-style-level=danger]::before { top:0; bottom:0; width:2px; background:var(--hud-red); opacity:1; box-shadow:0 0 calc(var(--hud-glow) * 10px) var(--hud-red),0 0 2px var(--hud-red); }
+
+/* 分组标题、色点 */
+:root[data-style=hud] .quota-group-heading strong { letter-spacing:.03em; }
+:root[data-style=hud] .quota-group-heading > .muted { font-family:var(--hud-mono); color:var(--faint); }
+:root[data-style=hud] .category-dot { border-radius:var(--style-radius-1); box-shadow:0 0 calc(var(--hud-glow) * 6px) var(--category); }
+:root[data-style=hud] .subscription-badge {
+  font-family:var(--hud-mono); text-transform:uppercase; letter-spacing:.1em; font-weight:600;
+  border-radius:var(--style-radius-2); background:transparent; color:var(--hud-cyan);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--hud-cyan) 45%,transparent);
+}
+:root[data-style=hud] .credit-balance strong { font-family:var(--hud-mono); font-weight:500; }
+
+/* 额度窗口：小号大写等宽标签 + 等宽读数 */
+:root[data-style=hud] .quota-window > .between > span:first-child,
+:root[data-style=hud] .agy-windows .quota-window > .between > span:first-child {
+  font-family:var(--hud-mono); text-transform:uppercase; letter-spacing:.12em; font-weight:600; color:var(--faint);
+}
+html[data-style=hud][data-platform] .quota-window > .between > strong { color:var(--ink) !important; font-weight:500; letter-spacing:.01em; }
+html[data-style=hud][data-platform] .quota-window[data-style-level=warn] > .between > strong { color:var(--hud-amber) !important; }
+html[data-style=hud][data-platform] .quota-window[data-style-level=danger] > .between > strong {
+  color:var(--hud-red) !important; font-weight:600;
+  text-shadow:0 0 calc(var(--hud-glow) * 10px) color-mix(in srgb,var(--hud-red) 70%,transparent);
+}
+:root[data-style=hud] .quota-reset { color:var(--faint); }
+:root[data-style=hud] .quota-window[data-style-level=danger] .quota-reset { color:color-mix(in srgb,var(--hud-red) 55%,var(--muted)); }
+
+/* ---------- 进度条：20 格分段 LED ----------------------------------------- */
+html[data-style=hud][data-platform] :is(.resource-bar,.track) {
+  border-radius:0; background:var(--hud-led-off);
+  -webkit-mask:var(--hud-led-mask); mask:var(--hud-led-mask);
+}
+html[data-style=hud][data-platform] :is(.resource-bar,.track)[data-style-seg=fine] { -webkit-mask:var(--hud-led-mask-fine); mask:var(--hud-led-mask-fine); }
+html[data-style=hud][data-platform] :is(.resource-bar,.track) > span {
+  border-radius:0;
+  background-image:linear-gradient(180deg,rgb(255 255 255 / calc(var(--hud-glow) * .28)),transparent 70%);
+}
+html[data-style=hud][data-platform] .quota-window .resource-bar > span { background-color:var(--hud-green) !important; }
+html[data-style=hud][data-platform] .quota-window[data-style-level=warn] .resource-bar > span { background-color:var(--hud-amber) !important; }
+html[data-style=hud][data-platform] .quota-window[data-style-level=danger] .resource-bar > span { background-color:var(--hud-red) !important; }
+html[data-style=hud][data-platform] .quota-window[data-style-level=danger] .resource-bar { background:color-mix(in srgb,var(--hud-red) 16%,transparent); }
+
+/* ---------- 今日用量条 ----------------------------------------------------- */
+:root[data-style=hud] .overview-usage .usage-title { font-family:var(--font-ui); letter-spacing:.16em; color:var(--faint); }
+html[data-style=hud][data-platform] #token-summary { background:transparent; border-color:transparent; font-family:var(--hud-mono); text-transform:uppercase; letter-spacing:.02em; color:var(--faint); }
+html[data-style=hud][data-platform] #token-summary:hover { border-color:var(--hud-line-2); background:transparent; }
+:root[data-style=hud] .overview-usage .usage-inline strong { font-family:var(--hud-mono); font-weight:600; letter-spacing:-.01em; color:var(--ink); }
+:root[data-style=hud] .overview-usage .usage-inline > span { color:var(--faint); letter-spacing:.04em; }
+:root[data-style=hud] .overview-usage .usage-inline > span > strong { color:var(--hud-cyan); text-shadow:0 0 calc(var(--hud-glow) * 14px) color-mix(in srgb,var(--hud-cyan) 45%,transparent); }
+html[data-style=hud][data-platform] .overview-usage .analysis-link { border-radius:var(--style-radius-2); border-color:var(--hud-line-2); background:transparent; color:var(--muted); }
+html[data-style=hud][data-platform] .overview-usage .analysis-link:hover { color:var(--hud-cyan); }
+
+/* ---------- 会话条 --------------------------------------------------------- */
+html[data-style=hud][data-platform] #live-sessions:has(.session-counts [data-attention=true]) {
+  border-color:color-mix(in srgb,var(--hud-amber) 26%,var(--hud-line));
+  background:
+    linear-gradient(90deg,color-mix(in srgb,var(--hud-amber) 9%,transparent),transparent 45%),
+    var(--hud-panel);
+  box-shadow:inset 2px 0 0 var(--hud-amber);
+}
+:root[data-style=hud] #session-summary { letter-spacing:.03em; }
+:root[data-style=hud] .session-counts { color:var(--muted); }
+:root[data-style=hud] .session-counts .phase-dot { box-shadow:0 0 calc(var(--hud-glow) * 7px) var(--phase-color); }
+:root[data-style=hud] .session-counts [data-phase=needsInput] .phase-dot { animation:hud-breathe 1.4s ease-in-out infinite; }
+html[data-style=hud][data-platform] .phase-mark { border-radius:var(--style-radius-3); background:color-mix(in srgb,currentColor 9%,transparent); box-shadow:inset 0 0 0 1px color-mix(in srgb,currentColor 30%,transparent); }
+html[data-style=hud][data-platform] .phase-mark[data-phase=needsInput] { box-shadow:inset 0 0 0 1px color-mix(in srgb,currentColor 55%,transparent),0 0 calc(var(--hud-glow) * 10px) color-mix(in srgb,currentColor 35%,transparent); }
+:root[data-style=hud] .live-row { border-bottom-color:var(--hud-line); }
+:root[data-style=hud] .live-row small { color:var(--faint); }
+:root[data-style=hud] .session-phase-label[data-phase] { font-weight:600; letter-spacing:.04em; }
+:root[data-style=hud] .session-phase-label[data-phase=needsInput] { color:var(--hud-amber); }
+:root[data-style=hud] .session-phase-label[data-phase=working] { color:var(--hud-cyan); }
+:root[data-style=hud] .session-phase-label[data-phase=complete] { color:var(--hud-green); }
+:root[data-style=hud] .session-timing { font-family:var(--font-ui); }
+
+/* ---------- 标题、计数 ----------------------------------------------------- */
+:root[data-style=hud] .section-head h2,:root[data-style=hud] .card > h2,:root[data-style=hud] .settings-block h2 { letter-spacing:.04em; }
+:root[data-style=hud] .quota-heading h2,:root[data-style=hud] .section-head > h2 { position:relative; }
+:root[data-style=hud] .quota-heading h2::before,:root[data-style=hud] .section-head > h2::before {
+  content:""; position:absolute; left:-11px; top:50%; width:3px; height:12px; margin-top:-6px;
+  background:var(--hud-cyan); box-shadow:0 0 calc(var(--hud-glow) * 6px) var(--hud-cyan);
+}
+:root[data-style=hud] .count { border-radius:var(--style-radius-2); font-family:var(--hud-mono); background:var(--count-badge); color:var(--hud-cyan); }
+:root[data-style=hud] .quota-heading .count { background:transparent; }
+:root[data-style=hud][data-surface=panel] :is(.quota-heading h2,.section-head > h2)::before { left:-8px; width:2px; }
+:root[data-style=hud] .heading-refresh { color:var(--faint); }
+
+/* ---------- 统计块 --------------------------------------------------------- */
+:root[data-style=hud] .stat-label { letter-spacing:.12em; color:var(--faint); }
+html[data-style=hud][data-platform]:not([data-surface=panel]) #content .stat-label b {
+  border-radius:var(--style-radius-2); color:var(--hud-cyan);
+  background:color-mix(in srgb,var(--hud-cyan) 8%,transparent);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--hud-cyan) 30%,transparent);
+}
+:root[data-style=hud] .stat-value { font-family:var(--hud-mono); font-weight:600; letter-spacing:-.01em; }
+:root[data-style=hud] .stats:not(.session-stats) > .stat:first-child .stat-value,:root[data-style=hud] .stat[data-session-tile=running] .stat-value { color:var(--hud-cyan); text-shadow:0 0 calc(var(--hud-glow) * 14px) color-mix(in srgb,var(--hud-cyan) 40%,transparent); }
+:root[data-style=hud] .stat[data-session-tile=waiting] .stat-value { color:var(--hud-amber); text-shadow:0 0 calc(var(--hud-glow) * 14px) color-mix(in srgb,var(--hud-amber) 40%,transparent); }
+html[data-style=hud][data-platform]:not([data-surface=panel]) #content .stat[data-session-tile=waiting] .stat-label b { color:var(--hud-amber); background:color-mix(in srgb,var(--hud-amber) 9%,transparent); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--hud-amber) 40%,transparent); }
+html[data-style=hud][data-platform] .stat[data-session-tile=waiting] { box-shadow:inset 2px 0 0 var(--hud-amber); }
+
+/* ---------- 图表 ----------------------------------------------------------- */
+:root[data-style=hud] #trend { filter:saturate(1.25) contrast(1.05); }
+:root[data-style=hud] .donut > svg { filter:saturate(1.25) contrast(1.05) drop-shadow(0 0 calc(var(--hud-glow) * 6px) color-mix(in srgb,var(--hud-cyan) 35%,transparent)); }
+:root[data-style=hud] .donut-inner { font-family:var(--hud-mono); font-weight:600; }
+:root[data-style=hud] .donut-inner small { font-family:var(--font-ui); letter-spacing:.14em; color:var(--faint); }
+:root[data-style=hud] .model-key i,:root[data-style=hud] .day-model i,:root[data-style=hud] .legend .color { border-radius:var(--style-radius-1); }
+:root[data-style=hud] .legend strong { color:var(--faint); }
+:root[data-style=hud] .chart-row .card { background:
+  var(--hud-corners),
+  linear-gradient(color-mix(in srgb,var(--ink) 2.5%,transparent) 1px,transparent 1px) 0 0 / 100% 8px,
+  var(--hud-panel); }
+:root[data-style=hud] .day > summary { border-bottom-color:var(--hud-line); }
+:root[data-style=hud] .heatmap button,:root[data-style=hud] .heatmap > span,:root[data-style=hud] .heat-legend i { border-radius:var(--style-radius-1); }
+
+/* ---------- 服务器 --------------------------------------------------------- */
+:root[data-style=hud] .resource-block > strong { font-family:var(--hud-mono); font-weight:600; text-shadow:0 0 calc(var(--hud-glow) * 12px) color-mix(in srgb,var(--category) 45%,transparent); }
+:root[data-style=hud] .resource-block > .between > span,:root[data-style=hud] .server-gpu-title > strong,:root[data-style=hud] .server-filesystems > .muted,:root[data-style=hud] .host-trend-row > span {
+  letter-spacing:.1em;
+}
+:root[data-style=hud] .server-gpu-title > strong { font-family:var(--hud-mono); text-transform:uppercase; color:var(--hud-violet); }
+:root[data-style=hud] .resource-strip-heading > strong { font-family:var(--font-ui); color:var(--ink); }
+:root[data-style=hud] .server-heading .sub { font-family:var(--hud-mono); color:var(--faint); letter-spacing:.02em; }
+html[data-style=hud][data-platform] .host-status { border-radius:var(--style-radius-2); }
+:root[data-style=hud] .host-status i { border-radius:50%; box-shadow:0 0 calc(var(--hud-glow) * 8px) var(--resource-warn); }
+:root[data-style=hud] .host-status[data-status=ok] i { background:var(--hud-green); box-shadow:0 0 calc(var(--hud-glow) * 8px) var(--hud-green); }
+:root[data-style=hud] .host-status[data-status=ok] { color:var(--hud-green); }
+:root[data-style=hud] .host-trend { filter:drop-shadow(0 0 calc(var(--hud-glow) * 3px) color-mix(in srgb,currentColor 60%,transparent)); }
+
+/* ---------- 设置 ----------------------------------------------------------- */
+:root[data-style=hud] .settings-subpage .form-row { border-color:var(--hud-line); }
+:root[data-style=hud] .form-row > label { color:var(--ink); }
+:root[data-style=hud] .form-row small,:root[data-style=hud] .material-actual { color:var(--faint); }
+
+/* ---------- 采样提示条 ----------------------------------------------------- */
+html[data-style=hud][data-platform] .sampling-banner {
+  background:linear-gradient(90deg,color-mix(in srgb,var(--hud-cyan) 8%,transparent),transparent 70%),var(--hud-panel);
+  box-shadow:inset 0 0 0 1px var(--hud-line),inset 2px 0 0 var(--hud-cyan);
+  border-radius:var(--style-radius-3);
+}
+:root[data-style=hud] .sampling-status .status-dot { box-shadow:0 0 calc(var(--hud-glow) * 7px) currentColor; }
+html[data-style=hud][data-platform] .sampling-manage { color:var(--hud-cyan); background:transparent; border-color:transparent; }
+
+/* ---------- 浮层 ----------------------------------------------------------- */
+html[data-style=hud][data-platform] :where(dialog,.multi-panel,.win-select-menu,.panel-menu,.panel-more-menu,.refresh-menu,.machine-menu-body,.wake-more-menu,.workspace-help-menu,.theme-menu-body,#token-popover,#refresh-status-popover,#quota-failures-popover,.hint) {
+  background-color:var(--hud-panel); border-color:var(--hud-line-2); border-radius:var(--style-radius-4);
+  box-shadow:0 0 0 1px rgb(0 0 0 / .2),0 18px 40px -12px rgb(0 0 0 / calc(.25 + var(--hud-glow) * .4));
+}
+:root[data-style=hud] .win-select-option { border-radius:var(--style-radius-2); }
+
+/* ---------- 悬浮面板 ------------------------------------------------------- */
+html[data-style=hud][data-platform] :is(.panel-head,.panel-foot) { background:var(--hud-chrome); border-color:var(--hud-line); }
+:root[data-style=hud] .panel-mark .brand-art { filter:drop-shadow(0 0 6px color-mix(in srgb,var(--hud-cyan) calc(var(--hud-glow) * 45%),transparent)); }
+html[data-style=hud][data-platform] :is(.panel-actions > button,.panel-more > summary,.panel-actions .theme-menu > summary) { border-radius:var(--style-radius-3); color:var(--muted); }
+html[data-style=hud][data-platform] :is(.panel-actions > button,.panel-more > summary,.panel-actions .theme-menu > summary):hover { color:var(--hud-cyan); background:color-mix(in srgb,var(--hud-cyan) 8%,transparent); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--hud-cyan) 40%,transparent); }
+:root[data-style=hud] .panel-foot #activity { color:var(--faint); }
+
+/* ---------- 动效：只动颜色 / 透明度 --------------------------------------- */
+@media (prefers-reduced-motion:no-preference) {
+  html[data-style=hud][data-platform] :is(.card,.quota-card,.stat,#live-sessions) { transition:border-color .18s var(--hud-ease),background-color .18s var(--hud-ease); }
+  html[data-style=hud][data-platform] aside nav button.active::after { animation:hud-marker .22s var(--hud-ease) backwards; }
+  @keyframes hud-marker { from { opacity:0; } }
+  :root[data-style=hud] .quota-card[data-style-level=danger]::before { animation:hud-breathe 1.4s ease-in-out infinite; }
+}
+
+/* 侧栏底栏保持系统字体：它按文字宽度决定是否折行，换字体会让导航上下移动 24px */
+:root[data-style=hud] .aside-foot, :root[data-style=hud] .aside-foot #activity, :root[data-style=hud] .aside-foot small, :root[data-style=hud] .aside-foot #app-version { font-family:"Aieyes HarmonyOS Sans SC","Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif; letter-spacing:0; } /* ---------- Motion: boot sequence --------------------------------------------
+   Sections boot in with a top-down wipe and a short flicker, LED bars count up in steps, values
+   tick, a scan line passes over a hovered panel, and switching into this style scans the new look
+   in from the top. Only clip-path, opacity and paint change. */
+@media (prefers-reduced-motion:no-preference) {
+  :root[data-style=hud] {
+    --motion-fast:110ms; --motion-base:160ms; --motion-slow:260ms;
+    --motion-cascade-opacity:0,.85,.15,.7,.35; --motion-cascade-transform:none; --motion-cascade-clip:inset(0 0 100% 0);
+    --motion-cascade-duration:380ms; --motion-cascade-step:42ms; --motion-cascade-easing:linear;
+    --motion-bar-duration:480ms; --motion-bar-easing:steps(12,end);
+    --motion-value-distance:0; --motion-value-opacity:.1; --motion-value-easing:steps(4,end);
+    --motion-refresh-glow:0 0 0 1px color-mix(in srgb,var(--hud-cyan) 90%,transparent),0 0 20px color-mix(in srgb,var(--hud-cyan) 45%,transparent);
+  }
+  :root[data-style=hud] :is(.card,.stat,#live-sessions) {
+    --hud-corners:linear-gradient(180deg,transparent calc(var(--hud-scan) - 16%),color-mix(in srgb,var(--hud-cyan) 6%,transparent) calc(var(--hud-scan) - 1px),color-mix(in srgb,var(--hud-cyan) 50%,transparent) var(--hud-scan),transparent calc(var(--hud-scan) + 1px)) 0 0 / 100% 100% no-repeat,var(--hud-corners-base);
+  }
+  :root[data-style=hud] :is(.card,.stat,#live-sessions):hover { animation:hud-scan .9s cubic-bezier(.45,0,.55,1) 1; }
+  @keyframes hud-scan { from { --hud-scan:-20%; } to { --hud-scan:120%; } }
+  :root[data-style=hud]::view-transition-old(root) { animation:none; }
+  :root[data-style=hud]::view-transition-new(root) { animation:hud-switch-in .52s cubic-bezier(.6,.05,.3,1) both; }
+  @keyframes hud-switch-in { from { clip-path:inset(0 0 100% 0); filter:brightness(1.8) saturate(1.4); } 60% { filter:brightness(1.15); } to { clip-path:inset(0); } }
+}
+}

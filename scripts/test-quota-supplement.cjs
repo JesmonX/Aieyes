@@ -27,7 +27,7 @@ function fixture(){
  const root=path.resolve(__dirname,'../apps/desktop/web'),server=http.createServer(require('./ui-test-helpers.cjs').serveWebRoot(root));
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const browser=await chromium.launch({headless:true});
  try { for(const surface of ['index.html','floating.html']) for(const width of [320,450,1120]) for(const style of ['dial','tile']) {
- const page=await browser.newPage({viewport:{width,height:900}}),errors=[];page.on('pageerror',e=>errors.push(String(e)));await page.addInitScript(fixture);
+ const page=await browser.newPage({locale:'zh-CN',viewport:{width,height:900}}),errors=[];page.on('pageerror',e=>errors.push(String(e)));await page.addInitScript(fixture);
  await page.goto(`http://127.0.0.1:${server.address().port}/${surface}`);await page.evaluate(()=>AieyesApp.ready);
  await page.evaluate(style=>{AieyesQuotaRings.setStyle(document.querySelector('#panel')?'panel':'detail',style);render();},style);
  const tiles=page.locator('button[data-quota-account="antigravity:legacy-shared"]');await tiles.first().waitFor();

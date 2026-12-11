@@ -737,6 +737,74 @@ class ObserverTests(unittest.TestCase):
             source=dict(id='s',provider='antigravity',path=temp)
             result=m.collect(source,{str(path):m.read_db(path)})
             self.assertIsNotNone(result['files'][0]['steps'])
+    def test_agy_empty_wal_lifecycle_preserves_activity_and_database_cache(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / 'session.db'
+            with contextlib.closing(sqlite3.connect(path)) as db:
+                db.executescript("PRAGMA journal_mode=WAL;CREATE TABLE trajectory_meta(cascade_id TEXT);INSERT INTO trajectory_meta VALUES('session');CREATE TABLE steps(idx INTEGER,step_type INTEGER,status INTEGER);INSERT INTO steps VALUES(0,14,3);")
+            activity = int(m.time.time()) - 60
+            os.utime(path, (activity, activity))
+            signature = m.database_fingerprint(path)
+            first = m.read_db(path)
+            self.assertEqual(first['modified'], activity)
+            self.assertEqual(first['signature'], signature)
+            for size in (0, 32):
+                pathlib.Path(str(path) + '-wal').write_bytes(bytes(size))
+                with patch.object(sqlite3, 'connect', side_effect=AssertionError('Empty WAL reopened database')):
+                    cached = m.read_db(path, first)
+                self.assertIsNone(cached['steps'])
+                self.assertEqual(cached['modified'], activity)
+                self.assertEqual(cached['signature'], signature)
+
+    def test_agy_empty_wal_history_does_not_exhaust_recent_session_limit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            directory = root / 'conversations'
+            directory.mkdir()
+            template = root / 'template.db'
+            with contextlib.closing(sqlite3.connect(template)) as db:
+                db.executescript("PRAGMA journal_mode=WAL;CREATE TABLE trajectory_meta(cascade_id TEXT);INSERT INTO trajectory_meta VALUES('session');CREATE TABLE steps(idx INTEGER,step_type INTEGER,status INTEGER);INSERT INTO steps VALUES(0,14,3);")
+            old = m.time.time() - 2 * 86400
+            data = template.read_bytes()
+            for index in range(300):
+                path = directory / ('old-%d.db' % index)
+                path.write_bytes(data)
+                os.utime(path, (old, old))
+                pathlib.Path(str(path) + '-wal').write_bytes(bytes((index % 2) * 32))
+            live = directory / 'live.db'
+            live.write_bytes(data)
+            with contextlib.closing(sqlite3.connect(live)) as db:
+                db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+                os.utime(live, (old, old))
+                db.execute('INSERT INTO steps VALUES(1,138,9)')
+                db.commit()
+                try:
+                    result = m.collect_native(dict(id='s', provider='antigravity', path=temp), {}, True)
+                    self.assertIsNone(result['error'])
+                    self.assertEqual(result['overflow'], 0)
+                    self.assertEqual(len(result['files']), 1)
+                    self.assertEqual(result['files'][0]['key'], str(live))
+                    self.assertEqual(result['files'][0]['steps'][-1], (1, 138, 9))
+                finally:
+                    for discovery in m._DISCOVERY.values(): discovery.watch.close()
+                    m._DISCOVERY.clear()
+
+    def test_agy_discovery_drops_removed_databases_with_orphan_wal(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            path = root / 'session.db'
+            path.write_bytes(b'fixture')
+            pathlib.Path(str(path) + '-wal').write_bytes(bytes(64))
+            discovery = m.SessionDiscovery('antigravity', [(root, False)])
+            try:
+                discovery.update(path, False, m.time.time())
+                self.assertIn(path, discovery.files)
+                path.unlink()
+                discovery.update(path, False, m.time.time())
+                self.assertNotIn(path, discovery.files)
+            finally:
+                discovery.watch.close()
+
     def test_agy_database_activity_comes_from_metadata_not_file_touches(self):
         with tempfile.TemporaryDirectory() as temp:
             path=pathlib.Path(temp)/'s.db';db=sqlite3.connect(path)
@@ -840,6 +908,30 @@ class WorkForkTests(unittest.TestCase):
             batch = m.read_db(db_path)
             self.assertEqual(batch['agyTermination'], [1, 365])
             self.assertEqual(batch['parentSession'], parent_id)
+
+            def field(tag, value):
+                return bytes([(tag << 3) | 2, len(value)]) + value
+
+            def tool_source(caller_id, tool):
+                call = field(2, tool) + field(3, b'PRIVATE_ARGUMENTS')
+                return field(12, field(1, field(1, caller_id) + field(3, call)))
+
+            root_id = b'00000000-0000-7000-8000-000000000020'
+            root_blob = field(6, root_id)
+            workflow = tool_source(parent_id.encode('ascii'), b'run_workflow')
+            for blob, expected in (
+                (root_blob + workflow, parent_id),
+                (parent_blob + tool_source(root_id, b'run_workflow'), parent_id),
+                (root_blob + tool_source(root_id, b'other_tool'), ''),
+                (root_blob + tool_source(b'invalid', b'run_workflow'), ''),
+                (root_blob + tool_source(sub_id.encode('ascii'), b'run_workflow'), ''),
+                (root_blob + bytes([0x62, 0x03, 0x0a]), ''),
+            ):
+                with contextlib.closing(sqlite3.connect(db_path)) as db, db:
+                    db.execute("UPDATE trajectory_metadata_blob SET data=? WHERE id='main'", (blob,))
+                batch = m.read_db(db_path)
+                self.assertEqual(batch['parentSession'], expected)
+                self.assertNotIn('PRIVATE_ARGUMENTS', json.dumps(batch))
 
             if os.name == 'nt':
                 return  # SSH hook helper uses POSIX file locks.

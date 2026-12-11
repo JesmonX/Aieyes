@@ -218,6 +218,20 @@ impl Store {
         // Keep the configuration and its revision in one snapshot. An external
         // commit between those reads must not label old settings as current.
         let transaction = if self.db.is_autocommit() {
+            // First launch can have several readers. Serialize creation before opening
+            // a read snapshot so a background worker cannot race the initial save.
+            if self.settings_memory.borrow().is_none()
+                && !self.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM kv WHERE key='settings')",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )?
+            {
+                let writer = self.write_transaction()?;
+                let settings = self.settings()?;
+                writer.commit()?;
+                return Ok(settings);
+            }
             Some(self.db.unchecked_transaction()?)
         } else {
             None
@@ -301,6 +315,7 @@ impl Store {
             }
             None => {
                 let mut settings = Settings::default();
+                settings.appearance.language = crate::localization::initial_language().into();
                 for entry in crate::contracts::PROVIDERS
                     .iter()
                     .filter(|p| p.discover_local)
@@ -391,6 +406,10 @@ impl Store {
         anyhow::ensure!(
             ["high", "low"].contains(&s.appearance.chart_contrast.as_str()),
             "无效的图表对比度"
+        );
+        anyhow::ensure!(
+            ["default", "glass", "hud", "console", "vitals"].contains(&s.appearance.style.as_str()),
+            "无效的界面风格"
         );
         crate::webhooks::validate(&s.webhooks)?;
         crate::host_history::validate(&s.server_alerts)?;

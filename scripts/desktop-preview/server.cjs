@@ -10,7 +10,7 @@ const scenarios = ['workspace', 'empty', 'single', 'multi', 'long', 'failure', '
 const platforms = ['windows', 'linux'];
 const contract = JSON.parse(fs.readFileSync(path.join(root, 'docs/core-contracts.json')));
 const version = JSON.parse(fs.readFileSync(path.join(web, '../src-tauri/tauri.conf.json'))).version;
-const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml', '.ttf': 'font/ttf', '.txt': 'text/plain; charset=utf-8' };
+const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml', '.ttf': 'font/ttf', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' };
 const csp = JSON.parse(fs.readFileSync(path.join(web, '../src-tauri/tauri.conf.json'))).app.security.csp + "; frame-src 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'self'";
 
 function seed(scenario, platform) {
@@ -21,7 +21,7 @@ function seed(scenario, platform) {
   if (generated.error || generated.status !== 0) throw new Error(`Synthetic fixture generation failed: ${generated.error?.message || generated.stderr}`);
   const data = JSON.parse(generated.stdout);
   data.platform = platform;data.scenario = scenario;data.version = version;data.stamp = Math.floor(Date.now() / 1000);
-  data.settings.appearance = { language: 'zh-CN', theme: 'light', accent: 'indigo', chartPalette: 'classic', chartContrast: 'high' };
+  data.settings.appearance = { language: 'zh-CN', theme: 'light', accent: 'indigo', chartPalette: 'classic', chartContrast: 'high', style: 'default' };
   data.settings.sources.forEach(s => {s.path = s.hostId || platform === 'linux' ? `/home/preview/.${s.provider}` : `C:\\Users\\Preview\\.${s.provider}`;});
   data.settings.agents = [...new Set(data.settings.sources.map(s => s.provider))].map(provider => ({ provider, enabled: true, machineIds: [...new Set(data.settings.sources.filter(s => s.provider === provider).map(s => s.hostId || 'local'))] }));
   if (scenario === 'empty') {data.settings.hosts = [];data.hosts = [];data.wakeups = [];}

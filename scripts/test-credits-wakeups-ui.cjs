@@ -34,7 +34,7 @@ function fixture(){
  await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser;
  try{browser=await chromium.launch({headless:true});
  for(const surface of ['index.html','floating.html']){
-  const page=await browser.newPage({viewport:{width:surface==='index.html'?1120:450,height:850}}),errors=[];page.on('pageerror',e=>errors.push(String(e)));await page.addInitScript(fixture);await page.goto(`http://127.0.0.1:${server.address().port}/${surface}`);await page.waitForFunction(()=>typeof state!=='undefined'&&state.dashboard&&!state.busy);
+  const page=await browser.newPage({locale:'zh-CN',viewport:{width:surface==='index.html'?1120:450,height:850}}),errors=[];page.on('pageerror',e=>errors.push(String(e)));await page.addInitScript(fixture);await page.goto(`http://127.0.0.1:${server.address().port}/${surface}`);await page.waitForFunction(()=>typeof state!=='undefined'&&state.dashboard&&!state.busy);
   assert.equal(await page.getByText('1234.13 credits',{exact:true}).count(),1);assert.equal(await page.locator('.bank .bank-count').filter({hasText:'2 次可用'}).count(),1);
   const card=()=>page.locator('#content .quota-card');
   await card().locator('.quota-title').click();

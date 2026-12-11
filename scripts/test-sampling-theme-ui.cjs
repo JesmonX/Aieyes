@@ -32,7 +32,7 @@ function fixture(){
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const browser=await chromium.launch({headless:true});
  try{
  for(const surface of ['index.html','floating.html']){
-  const page=await browser.newPage({viewport:{width:surface==='floating.html'?450:1120,height:760}}),errors=[];page.on('pageerror',e=>{errors.push(String(e));console.error('Page error:',e);});await page.addInitScript(fixture);await page.goto(`http://127.0.0.1:${server.address().port}/${surface}`);await page.evaluate(()=>AieyesApp.ready);if(!await page.locator('[data-quota]').count())console.log(surface,await page.locator('body').innerText(),errors);
+  const page=await browser.newPage({locale:'zh-CN',viewport:{width:surface==='floating.html'?450:1120,height:760}}),errors=[];page.on('pageerror',e=>{errors.push(String(e));console.error('Page error:',e);});await page.addInitScript(fixture);await page.goto(`http://127.0.0.1:${server.address().port}/${surface}`);await page.evaluate(()=>AieyesApp.ready);if(!await page.locator('[data-quota]').count())console.log(surface,await page.locator('body').innerText(),errors);
   const card=page.locator('[data-quota="codex:a"]');await card.waitFor();
   {
    const disclosure=card.locator('.quota-disclosure');
@@ -68,7 +68,7 @@ function fixture(){
    await page.waitForFunction(()=>!state.generalSavePending&&!state.settingsSaving&&!state.settingsCommitting&&samplingFixture.settings.appearance?.theme==='light');
    await page.locator('[name=appearanceAccent]').selectOption('teal');
    await page.waitForFunction(()=>!state.generalSavePending&&!state.settingsSaving&&!state.settingsCommitting&&samplingFixture.settings.appearance?.accent==='teal');
-   assert.deepEqual(await page.evaluate(()=>samplingFixture.settings.appearance),{theme:'light',accent:'teal',chartPalette:'classic',chartContrast:'high',language:'zh-CN'});assert.equal(await page.locator('html').getAttribute('data-theme'),'light');
+   assert.deepEqual(await page.evaluate(()=>samplingFixture.settings.appearance),{theme:'light',accent:'teal',chartPalette:'classic',chartContrast:'high',style:'default',language:'zh-CN'});assert.equal(await page.locator('html').getAttribute('data-theme'),'light');
    await page.screenshot({path:path.join(out,'settings-theme.png')});
   }
   assert.deepEqual(errors,[]);await page.close();

@@ -2,8 +2,9 @@
 (() => {
   const messages = globalThis.AieyesMessages || {};
   const normalize = value => value === 'en' ? 'en' : 'zh-CN';
-  let language = 'zh-CN';
-  try { language = normalize(localStorage.getItem('aieyes.language')); } catch (_) {}
+  const systemLocale = globalThis.navigator?.languages?.[0] || globalThis.navigator?.language || '';
+  let language = /^zh(?:[-_]|$)/i.test(systemLocale) ? 'zh-CN' : 'en';
+  try { language = normalize(localStorage.getItem('aieyes.language') ?? language); } catch (_) {}
   const missing = new Set(), cache = new Map(), staticText = [], staticAttributes = [], builtinText = [];
   const han = /[\u3400-\u9fff]/;
   const substitute = (text, values) => text.replace(/\{(\d+)\}/g, (match, key) => key in values ? String(values[key] ?? '') : match);

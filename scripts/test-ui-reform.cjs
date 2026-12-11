@@ -50,7 +50,7 @@ function fixture(){
  try{
   browser=await chromium.launch({headless:true});const errors=[];
   for(const surface of ['index.html','floating.html']){
-   const panel=surface==='floating.html';const page=await browser.newPage({viewport:panel?{width:450,height:540}:{width:1120,height:800}});page.on('pageerror',e=>errors.push(String(e)));await page.addInitScript(fixture);await page.goto(`http://127.0.0.1:${server.address().port}/${surface}`);await page.evaluate(()=>AieyesApp.ready);await page.waitForFunction(()=>!state.busy);
+   const panel=surface==='floating.html';const page=await browser.newPage({locale:'zh-CN',viewport:panel?{width:450,height:540}:{width:1120,height:800}});page.on('pageerror',e=>errors.push(String(e)));await page.addInitScript(fixture);await page.goto(`http://127.0.0.1:${server.address().port}/${surface}`);await page.evaluate(()=>AieyesApp.ready);await page.waitForFunction(()=>!state.busy);
    const trigger=panel?'#panel-refresh':'#refresh',menu=panel?'#panel-menu':'#refresh-menu';
    await page.locator(trigger).focus();await page.keyboard.press('ArrowDown');assert.equal(await page.locator(menu+' [data-refresh]').count(),4);await page.keyboard.press('End');assert.equal(await page.locator(menu+' [data-refresh=hosts]').evaluate(el=>el===document.activeElement),true);await page.keyboard.press('Escape');assert.equal(await page.locator(trigger).evaluate(el=>el===document.activeElement),true);
    const initial=await page.locator('#activity').textContent();assert.match(initial,/记录/);
@@ -140,7 +140,7 @@ function fixture(){
   }
   // Real deviceScaleFactor contexts exercise rendering at 150% and 200% DPI.
   for(const scale of [1.5,2])for(const theme of ['light','dark']){
-   const context=await browser.newContext({deviceScaleFactor:scale,colorScheme:theme,viewport:{width:1120,height:800}});const page=await context.newPage();page.on('pageerror',e=>errors.push(String(e)));await page.addInitScript(fixture);await page.goto(`http://127.0.0.1:${server.address().port}`);await page.evaluate(()=>AieyesApp.ready);await page.screenshot({animations:'disabled',path:path.join(output,`detail-dpi-${scale}-${theme}.png`)});await context.close();
+   const context=await browser.newContext({locale:'zh-CN',deviceScaleFactor:scale,colorScheme:theme,viewport:{width:1120,height:800}});const page=await context.newPage();page.on('pageerror',e=>errors.push(String(e)));await page.addInitScript(fixture);await page.goto(`http://127.0.0.1:${server.address().port}`);await page.evaluate(()=>AieyesApp.ready);await page.screenshot({animations:'disabled',path:path.join(output,`detail-dpi-${scale}-${theme}.png`)});await context.close();
   }
   assert.deepEqual(errors,[]);console.log('10-06 refresh states, data time, targeted retries, empty/filter recovery, destructive focus, saves, shortcuts and 28 screenshot checks passed');
  }finally{await browser?.close();await new Promise(resolve=>server.close(resolve));}

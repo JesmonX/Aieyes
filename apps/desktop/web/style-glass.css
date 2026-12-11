@@ -1,0 +1,508 @@
+/* Interface style "液态玻璃 Liquid Glass" (Windows). Appearance only: every rule is scoped to
+   :root[data-style=glass] and changes no size, spacing, font-size or line-height. style-motion is in
+   styles.js; data-style-* attributes are written by styles.js. */
+/* ==========================================================================
+   液态玻璃 Liquid Glass — appearance-only skin for Aieyes.
+   Wallpaper gradient window, frosted-glass cards with specular top-left edge,
+   concentric larger radii, raised glass pills, luminous quota bars.
+   Layout tokens (sizes, spacing, font-size, line-height) are never touched.
+   ========================================================================== */
+
+@font-face {
+  font-family: "Glass Nunito";
+  src: url("fonts/styles/Nunito-Variable.ttf") format("truetype");
+  font-weight: 200 1000; font-style: normal; font-display: block;
+}
+
+/* Motion: the glint strength on the card under the pointer (animated on hover). */
+@property --g-glint { syntax: "<number>"; inherits: false; initial-value: 0; }
+@layer styles {
+
+:root[data-style=glass] {--style-radius-10: 10px;--style-radius-999: 999px;
+  }
+
+/* ---------- Tokens: light ---------------------------------------------- */
+:root[data-style=glass], :root[data-style=glass][data-platform=windows] {
+  --font-display: var(--font-ui);
+  --font-num: "Glass Nunito", "Aieyes HarmonyOS Sans SC", sans-serif;
+
+  --ink: #141a3c;
+  --muted: #39416a;
+  --faint: #4e5680;
+  --accent: #5b5cf0;
+  --accent-deep: #3a3bc8;
+  --accent-text: #3a3bc8;
+  --accent-ink: #ffffff;
+  --ok: #08766e;
+  --warn: #9a5200;
+  --danger: #c0300f;
+
+  --category-codex: #1d86d6;
+  --category-claude: #ee6a3c;
+  --category-antigravity: #8358f0;
+  --category-deepseek: #4466f2;
+  --category-cpu: #2f7ff0;
+  --category-memory: #12a08e;
+  --category-gpu: #9555ee;
+  --category-storage: #b07a4e;
+  --category-network: #1f9cc6;
+
+  --phase-needsInput: #b04600;
+
+  /* Glass recipe */
+  --g-fill: rgb(255 255 255 / .56);
+  --g-fill-strong: rgb(255 255 255 / .72);
+  --g-inner: rgb(255 255 255 / .42);
+  --g-edge: rgb(255 255 255 / .62);
+  --g-edge-tl: rgb(255 255 255 / .96);
+  --g-edge-br: rgb(255 255 255 / .42);
+  --g-spec: rgb(255 255 255 / .95);
+  --g-spec-low: rgb(255 255 255 / .38);
+  --g-sheen: var(--g-sheen-base);
+  --g-sheen-base: linear-gradient(148deg, rgb(255 255 255 / .55) 0%, rgb(255 255 255 / .12) 34%, rgb(255 255 255 / 0) 60%);
+  --g-drop: 0 1px 2px rgb(38 46 120 / .06), 0 18px 40px -20px rgb(38 46 120 / .38);
+  --g-blur: blur(24px) saturate(180%);
+  --g-shadow: inset 1px 1px 0 var(--g-spec), inset -1px -1px 0 var(--g-spec-low), var(--g-drop);
+
+  --card-fill: var(--g-fill);
+  --settings-card-fill: var(--g-fill);
+  --settings-card-opaque: #eef0fb;
+  --detail-card: var(--g-fill);
+  --panel: var(--g-fill);
+  --solid: #f3f4fd;
+  --window-base: #e7eafc;
+  --detail-window: #e7eafc;
+  --card-stroke: #ffffff;
+  --card-border: var(--g-edge);
+  --border: rgb(48 58 130 / .13);
+  --hairline-strong: rgb(48 58 130 / .2);
+  --surface-soft: rgb(255 255 255 / .35);
+  --surface-sunken: rgb(48 58 130 / .06);
+  --control-fill: rgb(255 255 255 / .55);
+  --field-fill: rgb(255 255 255 / .6);
+  --control-stroke: rgb(255 255 255 / .85);
+  --control-bottom-stroke: rgb(170 178 230 / .55);
+  --control-shadow: inset 0 1px 0 rgb(255 255 255 / .9), 0 1px 2px rgb(38 46 120 / .08), 0 4px 10px -6px rgb(38 46 120 / .25);
+  --control-hover: rgb(255 255 255 / .72);
+  --control-pressed: rgb(255 255 255 / .45);
+  --control-tint: rgb(91 92 240 / .14);
+  --control-tint-hover: rgb(91 92 240 / .2);
+  --soft: rgb(91 92 240 / .12);
+  --count-badge: rgb(91 92 240 / .14);
+  --progress-track: rgb(40 50 120 / .09);
+  --account-sub-bg: rgb(255 255 255 / .42);
+  --account-sub-quiet-bg: rgb(255 255 255 / .22);
+  --account-sub-foot-bg: rgb(255 255 255 / .22);
+  --account-sub-border: rgb(255 255 255 / .7);
+  --account-sub-divider: rgb(48 58 130 / .1);
+
+  --win-pill-track: rgb(255 255 255 / .3);
+  --win-pill-border: rgb(255 255 255 / .7);
+  --win-pill-hover: rgb(255 255 255 / .4);
+  --win-pill-thumb: linear-gradient(180deg, rgb(255 255 255 / .98), rgb(255 255 255 / .8));
+  --win-pill-thumb-shadow: inset 0 1px 0 #fff, inset 0 -1px 0 rgb(200 206 245 / .6), 0 1px 2px rgb(38 46 120 / .12), 0 6px 14px -6px rgb(38 46 120 / .35);
+  --win-overlay-fill: rgb(246 247 255 / .92);
+
+  /* Concentric radii: card 22 → sub-block 14 → control 12 → pill */
+  --radius-card: 22px;
+  --radius-overlay: 18px;
+  --radius-dialog: 24px;
+  --radius-sub: 14px;
+  --radius-control: 12px;
+  --radius-account-switch: 12px;
+  --radius-nav: 999px;
+  --radius-badge: 8px;
+
+  --wallpaper:
+    radial-gradient(48% 52% at 6% 4%, #ffc6a6 0%, rgb(255 198 166 / 0) 100%),
+    radial-gradient(46% 56% at 96% 6%, #9cc4ff 0%, rgb(156 196 255 / 0) 100%),
+    radial-gradient(52% 58% at 92% 98%, #94e6d6 0%, rgb(148 230 214 / 0) 100%),
+    radial-gradient(56% 60% at 10% 96%, #c8b0ff 0%, rgb(200 176 255 / 0) 100%),
+    radial-gradient(40% 40% at 52% 52%, #f2d4ff 0%, rgb(242 212 255 / 0) 100%),
+    linear-gradient(160deg, #f6e4f4 0%, #e2e4ff 46%, #d9efff 100%);
+  --glow-warm: 0 0 0 1px rgb(255 150 80 / .55), 0 0 22px -2px rgb(255 128 48 / .5);
+}
+
+/* ---------- Tokens: dark ----------------------------------------------- */
+:root[data-style=glass][data-theme=dark], :root[data-style=glass][data-platform=windows][data-theme=dark] {
+  --ink: #f4f6ff;
+  --muted: #cfd5f2;
+  --faint: #b2badf;
+  --accent: #9ea9ff;
+  --accent-deep: #b9c1ff;
+  --accent-text: #b9c1ff;
+  --accent-ink: #11133a;
+  --ok: #62e3d2;
+  --warn: #ffc562;
+  --danger: #ff9b80;
+
+  --category-codex: #64c4ff;
+  --category-claude: #ffa27c;
+  --category-antigravity: #bb9dff;
+  --category-deepseek: #95adff;
+  --category-cpu: #7fb6ff;
+  --category-memory: #5fe0c8;
+  --category-gpu: #c79cff;
+  --category-storage: #e0b48c;
+  --category-network: #6fd2f0;
+
+  --phase-needsInput: #ffa45c;
+
+  --g-fill: rgb(26 28 70 / .56);
+  --g-fill-strong: rgb(34 36 84 / .7);
+  --g-inner: rgb(255 255 255 / .06);
+  --g-edge: rgb(255 255 255 / .12);
+  --g-edge-tl: rgb(255 255 255 / .26);
+  --g-edge-br: rgb(255 255 255 / .07);
+  --g-spec: rgb(255 255 255 / .3);
+  --g-spec-low: rgb(255 255 255 / .06);
+  --g-sheen: var(--g-sheen-base);
+  --g-sheen-base: linear-gradient(148deg, rgb(255 255 255 / .12) 0%, rgb(255 255 255 / .03) 34%, rgb(255 255 255 / 0) 60%);
+  --g-drop: 0 1px 2px rgb(0 0 10 / .3), 0 20px 44px -20px rgb(0 0 12 / .7);
+
+  --settings-card-opaque: #1c1e48;
+  --solid: #1b1d46;
+  --window-base: #0c0b26;
+  --detail-window: #0c0b26;
+  --card-stroke: #ffffff;
+  --border: rgb(255 255 255 / .1);
+  --hairline-strong: rgb(255 255 255 / .16);
+  --surface-soft: rgb(255 255 255 / .05);
+  --surface-sunken: rgb(0 0 0 / .18);
+  --control-fill: rgb(255 255 255 / .08);
+  --field-fill: rgb(255 255 255 / .07);
+  --control-stroke: rgb(255 255 255 / .16);
+  --control-bottom-stroke: rgb(255 255 255 / .08);
+  --control-shadow: inset 0 1px 0 rgb(255 255 255 / .14), 0 1px 2px rgb(0 0 10 / .3), 0 6px 14px -8px rgb(0 0 10 / .6);
+  --control-hover: rgb(255 255 255 / .14);
+  --control-pressed: rgb(255 255 255 / .05);
+  --control-tint: rgb(158 169 255 / .2);
+  --control-tint-hover: rgb(158 169 255 / .28);
+  --soft: rgb(158 169 255 / .16);
+  --count-badge: rgb(158 169 255 / .2);
+  --progress-track: rgb(255 255 255 / .1);
+  --account-sub-bg: rgb(255 255 255 / .05);
+  --account-sub-quiet-bg: rgb(255 255 255 / .03);
+  --account-sub-foot-bg: rgb(255 255 255 / .03);
+  --account-sub-border: rgb(255 255 255 / .1);
+  --account-sub-divider: rgb(255 255 255 / .08);
+
+  --win-pill-track: rgb(255 255 255 / .06);
+  --win-pill-border: rgb(255 255 255 / .12);
+  --win-pill-hover: rgb(255 255 255 / .08);
+  --win-pill-thumb: linear-gradient(180deg, rgb(255 255 255 / .24), rgb(255 255 255 / .12));
+  --win-pill-thumb-shadow: inset 0 1px 0 rgb(255 255 255 / .35), 0 1px 2px rgb(0 0 10 / .4), 0 6px 16px -6px rgb(0 0 10 / .7);
+  --win-overlay-fill: rgb(30 32 76 / .94);
+
+  --wallpaper:
+    radial-gradient(48% 52% at 4% 2%, rgb(150 60 210 / .5) 0%, rgb(150 60 210 / 0) 100%),
+    radial-gradient(50% 60% at 98% 4%, rgb(60 86 255 / .75) 0%, rgb(60 86 255 / 0) 100%),
+    radial-gradient(56% 60% at 94% 100%, rgb(14 160 150 / .5) 0%, rgb(14 160 150 / 0) 100%),
+    radial-gradient(60% 62% at 8% 98%, rgb(118 40 230 / .58) 0%, rgb(118 40 230 / 0) 100%),
+    radial-gradient(40% 40% at 50% 50%, rgb(80 50 200 / .35) 0%, rgb(80 50 200 / 0) 100%),
+    linear-gradient(160deg, #150d38 0%, #0d0c2c 50%, #071226 100%);
+  --glow-warm: 0 0 0 1px rgb(255 160 90 / .6), 0 0 26px -2px rgb(255 130 50 / .55);
+}
+
+/* ---------- Window: wallpaper ------------------------------------------ */
+html[data-style=glass], html[data-style=glass]:has(body[data-platform=windows]) { background: var(--window-base); }
+:root[data-style=glass] body::before, :root[data-style=glass] body[data-platform=windows]::before {
+  background: var(--wallpaper);
+  background-color: var(--window-base);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / .55);
+}
+:root[data-style=glass][data-theme=dark] body::before { box-shadow: inset 0 0 0 1px rgb(255 255 255 / .1); }
+
+/* Title bar: a thin clear strip over the wallpaper */
+:root[data-style=glass] #titlebar {
+  background: linear-gradient(180deg, rgb(255 255 255 / .34), rgb(255 255 255 / .14));
+  border-bottom-color: rgb(255 255 255 / .55);
+  backdrop-filter: blur(18px) saturate(170%);
+  box-shadow: 0 1px 0 rgb(48 58 130 / .06);
+}
+:root[data-style=glass][data-theme=dark] #titlebar { background: linear-gradient(180deg, rgb(255 255 255 / .07), rgb(255 255 255 / .02)); border-bottom-color: rgb(255 255 255 / .08); box-shadow: none; }
+:root[data-style=glass] .titlebar-drag { color: var(--ink); }
+:root[data-style=glass] .window-controls button { background: transparent; }
+:root[data-style=glass] .window-controls button:hover { background: rgb(255 255 255 / .4); }
+:root[data-style=glass][data-theme=dark] .window-controls button:hover { background: rgb(255 255 255 / .1); }
+:root[data-style=glass] .window-controls #window-close:hover { background: #e5484d; color: #fff; }
+
+/* ---------- Sidebar: one glass pane ------------------------------------ */
+:root[data-style=glass] aside {
+  background: linear-gradient(180deg, rgb(255 255 255 / .46), rgb(255 255 255 / .26) 60%, rgb(255 255 255 / .32));
+  border-right-color: rgb(255 255 255 / .7);
+  box-shadow: inset -1px 0 0 rgb(255 255 255 / .35), 10px 0 34px -24px rgb(38 46 120 / .45);
+  backdrop-filter: blur(30px) saturate(170%);
+}
+:root[data-style=glass][data-theme=dark] aside {
+  background: linear-gradient(180deg, rgb(255 255 255 / .07), rgb(16 14 52 / .28) 60%, rgb(16 14 52 / .4));
+  border-right-color: rgb(255 255 255 / .1);
+  box-shadow: inset -1px 0 0 rgb(255 255 255 / .04), 10px 0 34px -24px rgb(0 0 10 / .8);
+}
+:root[data-style=glass] .brand { letter-spacing: -.2px; }
+:root[data-style=glass] .brand > div { font-family: "Glass Nunito", var(--font-ui); font-weight: 800; }
+:root[data-style=glass] .nav-group-label { color: var(--faint); letter-spacing: .08em; }
+:root[data-style=glass] aside nav button { color: var(--muted); }
+:root[data-style=glass] aside nav button:not(.active):hover { background: rgb(255 255 255 / .34); color: var(--ink); }
+:root[data-style=glass][data-theme=dark] aside nav button:not(.active):hover { background: rgb(255 255 255 / .07); }
+:root[data-style=glass] aside nav button [data-ui-icon] { color: var(--faint); }
+
+/* Active item: a raised glass pill */
+html[data-style=glass][data-platform=windows] aside nav button.active { --win-selected: var(--win-pill-thumb); color: var(--accent-deep); font-weight: 700; }
+html[data-style=glass][data-platform=windows] aside nav button.active [data-ui-icon] { color: var(--accent); }
+html[data-style=glass][data-platform=windows] aside nav button.active::before { box-shadow: var(--win-pill-thumb-shadow); }
+:root[data-style=glass][data-theme=dark] aside nav button.active { color: #fff; }
+:root[data-style=glass][data-theme=dark] aside nav button.active [data-ui-icon] { color: var(--accent-deep); }
+:root[data-style=glass] .aside-foot { color: var(--faint); }
+
+/* ---------- Page header ------------------------------------------------ */
+:root[data-style=glass] #title {
+  background: linear-gradient(100deg, var(--ink) 0%, #3b3ab8 140%);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+  letter-spacing: -.01em;
+}
+:root[data-style=glass][data-theme=dark] #title { background-image: linear-gradient(100deg, #ffffff 0%, #c9cfff 100%); }
+
+/* ---------- Buttons & fields: glass ------------------------------------- */
+:root[data-style=glass] button.tinted, :root[data-style=glass] .tinted {
+  background: linear-gradient(180deg, rgb(120 122 255 / .2), rgb(91 92 240 / .12)), rgb(255 255 255 / .55);
+  border-color: rgb(91 92 240 / .3);
+  color: var(--accent-deep);
+}
+:root[data-style=glass] button.primary {
+  background: linear-gradient(180deg, #7576ff, #4d4ee6);
+  border-color: rgb(60 60 200 / .6);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / .45), 0 6px 16px -6px rgb(77 78 230 / .65);
+}
+:root[data-style=glass][data-theme=dark] button.primary { background: linear-gradient(180deg, #b6beff, #8d99ff); color: #11133a; }
+:root[data-style=glass] input:not([type=checkbox]):not([type=range]), :root[data-style=glass] textarea, :root[data-style=glass] select, :root[data-style=glass] .win-select-trigger {
+  background-color: var(--field-fill);
+  border-color: var(--control-stroke);
+  box-shadow: inset 0 1px 2px rgb(38 46 120 / .07), inset 0 -1px 0 rgb(255 255 255 / .6);
+}
+:root[data-style=glass][data-theme=dark] :is(input:not([type=checkbox]):not([type=range]), textarea, select, .win-select-trigger) { box-shadow: inset 0 1px 2px rgb(0 0 10 / .35), inset 0 -1px 0 rgb(255 255 255 / .05); }
+
+/* Switch: luminous track when on */
+:root[data-style=glass] input[type=checkbox][role=switch] { background: rgb(40 50 120 / .1); border-color: rgb(255 255 255 / .8); box-shadow: inset 0 1px 2px rgb(38 46 120 / .15); }
+:root[data-style=glass][data-theme=dark] input[type=checkbox][role=switch] { background: rgb(255 255 255 / .08); border-color: rgb(255 255 255 / .16); }
+:root[data-style=glass] input[type=checkbox][role=switch]:checked {
+  background: linear-gradient(90deg, #8a8bff, #5b5cf0); border-color: rgb(255 255 255 / .5);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / .35), 0 0 12px -2px rgb(91 92 240 / .6);
+}
+:root[data-style=glass] input[type=checkbox][role=switch]::after, :root[data-style=glass] input[type=checkbox][role=switch]:checked::after { background: linear-gradient(180deg, #fff, #eef0ff); box-shadow: 0 1px 3px rgb(20 24 80 / .35); }
+:root[data-style=glass][data-theme=dark] input[type=checkbox][role=switch]:checked { background: linear-gradient(90deg, #b6beff, #7e8cff); }
+
+/* ---------- Segmented controls: glass track + raised pill --------------- */
+html[data-style=glass][data-platform=windows] :is(.agent-selector, .segmented, .metric-picker, .panel-tabs) {
+  background: var(--win-pill-track); border-color: var(--win-pill-border);
+  box-shadow: inset 0 1px 3px rgb(38 46 120 / .1), inset 0 -1px 0 rgb(255 255 255 / .55), 0 8px 22px -16px rgb(38 46 120 / .4);
+  backdrop-filter: blur(20px) saturate(170%);
+}
+:root[data-style=glass][data-theme=dark] :is(.agent-selector, .segmented, .metric-picker, .panel-tabs) { box-shadow: inset 0 1px 3px rgb(0 0 10 / .4), inset 0 -1px 0 rgb(255 255 255 / .05); }
+html[data-style=glass][data-platform=windows] :is(.agent-selector button[aria-pressed=true], .segmented > button[aria-pressed=true]) { box-shadow: var(--win-pill-thumb-shadow); color: var(--ink); font-weight: 700; }
+html[data-style=glass][data-platform=windows] .settings-categories button { color: var(--muted); }
+html[data-style=glass][data-platform=windows] .settings-categories button.active { color: var(--accent-deep); font-weight: 700; }
+html[data-style=glass][data-platform=windows] .settings-categories button.active::before { background: var(--win-pill-thumb); box-shadow: var(--win-pill-thumb-shadow); }
+:root[data-style=glass][data-theme=dark] .settings-categories button.active { color: #fff; }
+
+/* ---------- Glass cards ------------------------------------------------- */
+/* Zero specificity on purpose: unlayered already beats the app; tints below must beat this. */
+:root[data-style=glass] :where(.card, .stat, #live-sessions):not(:where(.card .card, .card .stat, .settings-disclosure .card, .settings-section-body > .card, .account-settings-group > .card, #token-popover *)) {
+  background-color: var(--g-fill);
+  background-image: var(--g-sheen);
+  border-color: var(--g-edge-tl) var(--g-edge-br) var(--g-edge-br) var(--g-edge-tl);
+  box-shadow: var(--g-shadow);
+  backdrop-filter: var(--g-blur);
+}
+/* Category tint: still glass, only the hue shifts */
+:root[data-style=glass] :is(.overview-usage, .quotas .quota-card, .quota-placeholder):not(.card .card) {
+  background-color: rgb(from color-mix(in srgb, var(--category, var(--accent)) 10%, #fff) r g b / .58);
+}
+:root[data-style=glass][data-theme=dark] :is(.overview-usage, .quotas .quota-card, .quota-placeholder):not(.card .card) {
+  background-color: rgb(from color-mix(in srgb, var(--category, var(--accent)) 12%, #1c1e48) r g b / .55);
+}
+:root[data-style=glass] .quota-card::before {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--category) 40%, #fff), var(--category));
+  box-shadow: 0 0 10px color-mix(in srgb, var(--category) 70%, transparent);
+  opacity: .9;
+}
+/* Interactive lift keeps the glass */
+html[data-style=glass][data-platform=windows]:not([data-surface=panel]) .quotas .quota-card:hover {
+  border-color: rgb(255 255 255 / .9);
+  box-shadow: inset 1px 1px 0 var(--g-spec), inset -1px -1px 0 var(--g-spec-low), 0 2px 4px rgb(38 46 120 / .08), 0 24px 48px -20px rgb(38 46 120 / .5);
+}
+html[data-style=glass][data-platform=windows][data-theme=dark]:not([data-surface=panel]) .quotas .quota-card:hover { border-color: rgb(255 255 255 / .22); }
+
+/* Inner blocks: brighter inner glass (visionOS layering) */
+html[data-style=glass]:is([data-platform=windows]) .card :is(.resource-block, .server-gpu, .server-filesystems, .server-network-rates) {
+  background-color: color-mix(in srgb, var(--category) 9%, var(--g-inner));
+  background-image: linear-gradient(150deg, rgb(255 255 255 / .35), rgb(255 255 255 / 0) 55%);
+  border-color: rgb(255 255 255 / .6);
+  box-shadow: inset 1px 1px 0 rgb(255 255 255 / .8), 0 6px 16px -12px rgb(38 46 120 / .35);
+}
+:root[data-style=glass][data-theme=dark] .card :is(.resource-block, .server-gpu, .server-filesystems, .server-network-rates) {
+  background-image: linear-gradient(150deg, rgb(255 255 255 / .07), rgb(255 255 255 / 0) 55%);
+  border-color: rgb(255 255 255 / .1);
+  box-shadow: inset 1px 1px 0 rgb(255 255 255 / .14), 0 6px 16px -12px rgb(0 0 10 / .6);
+}
+
+:root[data-style=glass][data-theme=dark] :is(button.tinted, .tinted) { color: #dde1ff; background: linear-gradient(180deg, rgb(158 169 255 / .26), rgb(158 169 255 / .14)); border-color: rgb(158 169 255 / .35); }
+/* Server resource readouts: category hue, deepened for AA on light glass */
+:root[data-style=glass] .resource-block > strong:not(.high-load) { color: color-mix(in srgb, var(--category) 62%, #0a1030); font-family: var(--font-num); font-weight: 800; }
+:root[data-style=glass][data-theme=dark] .resource-block > strong:not(.high-load) { color: var(--category); }
+
+/* Small tinted chips */
+:root[data-style=glass] .subscription-badge {
+  background: rgb(255 255 255 / .6); color: var(--muted);
+  box-shadow: inset 0 1px 0 #fff, 0 0 0 1px rgb(48 58 130 / .08);
+}
+:root[data-style=glass][data-theme=dark] .subscription-badge { background: rgb(255 255 255 / .1); box-shadow: inset 0 1px 0 rgb(255 255 255 / .14); }
+
+/* Stat glyph tile becomes a little glass lozenge */
+html[data-style=glass][data-platform=windows]:not([data-surface=panel]) #content .stat-label b {
+  border-radius: var(--style-radius-10);
+  background: linear-gradient(160deg, rgb(255 255 255 / .85), color-mix(in srgb, currentColor 14%, rgb(255 255 255 / .4)));
+  box-shadow: inset 0 1px 0 #fff, 0 3px 8px -4px color-mix(in srgb, currentColor 60%, transparent);
+}
+:root[data-style=glass][data-theme=dark] #content .stat-label b { background: linear-gradient(160deg, rgb(255 255 255 / .16), color-mix(in srgb, currentColor 20%, transparent)) !important; box-shadow: inset 0 1px 0 rgb(255 255 255 / .2) !important; }
+
+/* ---------- Headline numerals: rounded bold Nunito ---------------------- */
+:root[data-style=glass] .stat-value, :root[data-style=glass] #token-summary > strong, :root[data-style=glass] .overview-usage .usage-inline > :not(.token-summary) strong, :root[data-style=glass] .panel-body .stat-value {
+  font-family: var(--font-num);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.01em;
+}
+
+/* ---------- Quota bars: luminous gradient fills ------------------------- */
+:root[data-style=glass] .resource-bar {
+  background: var(--progress-track);
+  box-shadow: inset 0 1px 1px rgb(38 46 120 / .1);
+  overflow: visible;
+}
+:root[data-style=glass][data-theme=dark] .resource-bar { box-shadow: inset 0 1px 1px rgb(0 0 10 / .4); }
+:root[data-style=glass] .resource-bar > span {
+  background-image: linear-gradient(90deg, rgb(255 255 255 / .5), rgb(255 255 255 / .12) 70%, rgb(255 255 255 / 0)) !important;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / .45), 0 0 9px -1px color-mix(in srgb, var(--category, var(--accent)) 75%, transparent);
+}
+:root[data-style=glass][data-theme=dark] .resource-bar > span { background-image: linear-gradient(90deg, rgb(255 255 255 / .35), rgb(255 255 255 / 0)) !important; }
+
+/* ---------- Most urgent quota: warm red glass --------------------------- */
+:root[data-style=glass] .quota-card[data-style-level=danger] { --category: #ef4b2f; }
+:root[data-style=glass][data-theme=dark] .quota-card[data-style-level=danger] { --category: #ff7a5c; }
+:root[data-style=glass] .quotas .quota-card[data-style-level=danger]:not(.card .card) {
+  background-color: rgb(255 226 214 / .7);
+  background-image: linear-gradient(148deg, rgb(255 255 255 / .6) 0%, rgb(255 190 170 / .25) 45%, rgb(255 150 130 / .18) 100%);
+  border-color: rgb(255 175 150 / .85);
+  box-shadow: inset 1px 1px 0 #fff, inset -1px -1px 0 rgb(255 190 170 / .6), 0 0 0 1px rgb(240 90 60 / .18), 0 18px 40px -18px rgb(214 64 36 / .55);
+}
+:root[data-style=glass][data-theme=dark] .quotas .quota-card[data-style-level=danger]:not(.card .card) {
+  background-color: rgb(110 30 40 / .5);
+  background-image: linear-gradient(148deg, rgb(255 140 110 / .22) 0%, rgb(255 100 80 / .06) 50%, rgb(255 80 60 / .1) 100%);
+  border-color: rgb(255 140 110 / .38);
+  box-shadow: inset 1px 1px 0 rgb(255 190 170 / .4), 0 0 0 1px rgb(255 110 80 / .15), 0 20px 44px -20px rgb(255 70 40 / .5);
+}
+:root[data-style=glass] .quota-window[data-style-level=danger] .resource-bar > span {
+  background-color: #ef4b2f !important;
+  background-image: linear-gradient(90deg, #ffb36b, #ff6a3d 55%, #e5352a) !important;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / .5), 0 0 12px rgb(240 70 40 / .7);
+}
+:root[data-style=glass] .quota-window[data-style-level=danger] .between > strong { color: #a5230a !important; font-weight: 700; }
+:root[data-style=glass][data-theme=dark] .quota-window[data-style-level=danger] .between > strong { color: #ffb29c !important; }
+
+/* ---------- Waiting for input: warm glow -------------------------------- */
+:root[data-style=glass] .session-counts [data-phase=needsInput][data-attention=true] {
+  border-radius: var(--style-radius-999);
+  background: rgb(255 160 90 / .2);
+  box-shadow: 0 0 0 3px rgb(255 160 90 / .2), 0 0 14px rgb(255 130 50 / .45);
+  font-weight: 700;
+  color: #a03e00;
+}
+:root[data-style=glass][data-theme=dark] .session-counts [data-phase=needsInput][data-attention=true] { color: #ffc690; background: rgb(255 150 70 / .16); }
+:root[data-style=glass] #live-sessions:has(.session-counts [data-phase=needsInput][data-attention=true]):not(.card .card) {
+  background-image: linear-gradient(100deg, rgb(255 190 140 / .4) 0%, rgb(255 210 170 / .12) 40%, rgb(255 255 255 / 0) 70%), var(--g-sheen);
+  border-color: rgb(255 190 150 / .9);
+  box-shadow: inset 1px 1px 0 var(--g-spec), var(--glow-warm), var(--g-drop);
+}
+:root[data-style=glass][data-theme=dark] #live-sessions:has(.session-counts [data-phase=needsInput][data-attention=true]) {
+  background-image: linear-gradient(100deg, rgb(255 140 60 / .22) 0%, rgb(255 140 60 / .05) 45%, rgb(255 255 255 / 0) 70%), var(--g-sheen);
+  border-color: rgb(255 170 110 / .45);
+}
+:root[data-style=glass] .live-row[data-phase=needsInput] {
+  border-radius: var(--radius-sub);
+  background: linear-gradient(100deg, rgb(255 180 120 / .38), rgb(255 200 160 / .12) 60%, rgb(255 255 255 / 0));
+  box-shadow: inset 3px 0 0 var(--phase-needsInput), 0 0 0 1px rgb(255 170 110 / .5), 0 0 20px -4px rgb(255 130 50 / .45);
+}
+:root[data-style=glass][data-theme=dark] .live-row[data-phase=needsInput] { background: linear-gradient(100deg, rgb(255 140 60 / .22), rgb(255 140 60 / .05) 60%, rgb(255 255 255 / 0)); }
+:root[data-style=glass] .session-phase-label[data-phase=needsInput] { color: var(--phase-needsInput); font-weight: 700; text-shadow: 0 0 12px rgb(255 140 60 / .45); }
+:root[data-style=glass] .stat[data-session-tile=waiting]:not(.card .stat) {
+  background-color: rgb(255 232 214 / .66);
+  background-image: linear-gradient(148deg, rgb(255 255 255 / .6), rgb(255 190 140 / .2) 60%);
+  border-color: rgb(255 190 150 / .9);
+  box-shadow: inset 1px 1px 0 #fff, var(--glow-warm), var(--g-drop);
+}
+:root[data-style=glass][data-theme=dark] .stat[data-session-tile=waiting]:not(.card .stat) {
+  background-color: rgb(110 52 30 / .45);
+  background-image: linear-gradient(148deg, rgb(255 170 110 / .2), rgb(255 140 60 / .04) 60%);
+  border-color: rgb(255 170 110 / .45);
+  box-shadow: inset 1px 1px 0 rgb(255 200 160 / .35), var(--glow-warm), var(--g-drop);
+}
+:root[data-style=glass] .stat[data-session-tile=waiting] .stat-label b { color: var(--phase-needsInput); }
+
+/* ---------- Charts: keep palette hues (user setting), make them luminous ---------- */
+:root[data-style=glass] #trend, :root[data-style=glass] .donut > svg, :root[data-style=glass] .model-key i, :root[data-style=glass] .legend .color, :root[data-style=glass] .day-model i { filter: saturate(1.35) brightness(1.06); }
+:root[data-style=glass] .donut > svg { filter: saturate(1.35) brightness(1.06) drop-shadow(0 6px 12px rgb(38 46 120 / .25)); }
+:root[data-style=glass][data-theme=dark] .donut > svg { filter: saturate(1.35) brightness(1.1) drop-shadow(0 6px 14px rgb(0 0 10 / .6)); }
+:root[data-style=glass] .donut-inner { font-family: var(--font-num); font-weight: 800; }
+
+/* ---------- Overlays ---------------------------------------------------- */
+:root[data-style=glass] :where(dialog, .hint, #token-popover, #refresh-status-popover, #quota-failures-popover) {
+  backdrop-filter: blur(28px) saturate(180%);
+}
+
+/* ---------- Floating panel --------------------------------------------- */
+:root[data-style=glass][data-surface=panel] :is(.panel-head, .panel-foot) {
+  background: linear-gradient(180deg, rgb(255 255 255 / .44), rgb(255 255 255 / .22));
+  border-color: rgb(255 255 255 / .65);
+  backdrop-filter: blur(24px) saturate(170%);
+}
+:root[data-style=glass][data-surface=panel] .panel-head { box-shadow: 0 8px 20px -18px rgb(38 46 120 / .5); }
+:root[data-style=glass][data-surface=panel] .panel-foot { box-shadow: inset 0 1px 0 rgb(255 255 255 / .6); }
+:root[data-style=glass][data-surface=panel][data-theme=dark] :is(.panel-head, .panel-foot) { background: linear-gradient(180deg, rgb(255 255 255 / .08), rgb(255 255 255 / .03)); border-color: rgb(255 255 255 / .1); }
+:root[data-style=glass][data-surface=panel][data-theme=dark] .panel-foot { box-shadow: inset 0 1px 0 rgb(255 255 255 / .06); }
+:root[data-style=glass][data-surface=panel][data-theme=light] #content > .card:not(.overview-usage):not([data-style-level=danger]) { background-color: var(--g-fill-strong); }
+
+/* ---------- Motion (transform / opacity / colour only) ------------------ */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-style=glass] .session-counts [data-phase=needsInput][data-attention=true] { animation: glass-warm 2s ease-out infinite; }
+  @keyframes glass-warm { 0%, 100% { box-shadow: 0 0 0 3px rgb(255 160 90 / .2), 0 0 8px rgb(255 130 50 / .3); } 50% { box-shadow: 0 0 0 3px rgb(255 160 90 / .3), 0 0 18px rgb(255 130 50 / .6); } }
+}
+/* ---------- Motion: liquid -------------------------------------------------
+   Sections settle with a slight overshoot, bars pour in, values bounce once, the card under the
+   pointer catches a glint that follows it (styles.js writes --g-mx/--g-my), and switching into
+   this style dissolves the old look through a blur. Only transform, opacity and paint change. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-style=glass] {
+    --motion-fast: 160ms; --motion-base: 240ms; --motion-slow: 380ms;
+    --motion-cascade-transform: translateY(14px); --motion-cascade-duration: 560ms; --motion-cascade-step: 45ms;
+    --motion-cascade-easing: cubic-bezier(.16, 1.16, .3, 1);
+    --motion-bar-duration: 720ms; --motion-bar-easing: cubic-bezier(.22, 1.25, .36, 1);
+    --motion-value-distance: 7; --motion-value-duration: 300ms; --motion-value-easing: cubic-bezier(.2, 1.3, .4, 1);
+    --motion-refresh-glow: 0 0 0 3px rgb(124 125 255 / .35), 0 0 26px rgb(124 125 255 / .4);
+    --g-glint-on: .55;
+  }
+  :root[data-style=glass][data-theme=dark] { --g-glint-on: .22; }
+  :root[data-style=glass] :is(.card, .stat, #live-sessions) {
+    --g-sheen: radial-gradient(240px circle at var(--g-mx, 50%) var(--g-my, -50%), rgb(255 255 255 / var(--g-glint)), rgb(255 255 255 / 0) 70%), var(--g-sheen-base);
+    transition: --g-glint .45s cubic-bezier(.2, .8, .2, 1), translate .45s cubic-bezier(.2, 1.3, .4, 1), box-shadow .35s ease, border-color .35s ease, background-color .35s ease;
+  }
+  :root[data-style=glass] :is(.card, .stat, #live-sessions):hover { --g-glint: var(--g-glint-on); }
+  html[data-style=glass]:not([data-surface=panel]) .quotas .quota-card:hover { translate: 0 -2px; }
+  :root[data-style=glass] :is(button, summary) { transition: translate .18s cubic-bezier(.2, 1.3, .4, 1), background-color var(--motion-base) ease, border-color var(--motion-base) ease, box-shadow var(--motion-base) ease, color var(--motion-base) ease; }
+  :root[data-style=glass] :is(button, summary):active { translate: 0 1px; }
+  :root[data-style=glass]::view-transition-old(root) { animation: glass-switch-out .5s cubic-bezier(.4, 0, .2, 1) both; }
+  :root[data-style=glass]::view-transition-new(root) { animation: glass-switch-in .64s cubic-bezier(.16, 1, .3, 1) both; }
+  @keyframes glass-switch-out { to { opacity: 0; filter: blur(10px); } }
+  @keyframes glass-switch-in { from { opacity: 0; filter: blur(18px) saturate(1.8); } }
+}
+}

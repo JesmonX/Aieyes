@@ -196,7 +196,7 @@ data["digimonStatus"] = {
         },
         {
             "index": 6, "stageId": "wargreymon-x", "name": "战斗暴龙兽X", "nameEn": "WarGreymon X",
-            "level": "究极体·X", "levelEn": "Mega X", "threshold": 15_000_000_000, "accentHex": "#0EA5E9",
+            "level": "究极体", "levelEn": "Mega", "threshold": 15_000_000_000, "accentHex": "#0EA5E9",
             "unlocked": False, "active": False,
             "skills": {"working": "盖亚能量炮 ZERO", "workingEn": "Gaia Force ZERO", "workingAlt": "波塞冬能量炮", "workingAltEn": "Poseidon Force", "workingAll": ["盖亚能量炮 ZERO", "波塞冬能量炮", "后爆发"], "workingAllEn": ["Gaia Force ZERO", "Poseidon Force", "Afterburst"], "tool": "战斗龙卷风", "toolEn": "Brave Tornado", "thinking": "", "thinkingEn": ""},
         },

@@ -29,7 +29,7 @@ function fixture(){
  const server=http.createServer(require('./ui-test-helpers.cjs').serveWebRoot(root));
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const browser=await chromium.launch({headless:true});
  try{for(const surface of ['index.html','floating.html']){
-  const panel=surface==='floating.html',page=await browser.newPage({viewport:{width:panel?450:1120,height:850}}),errors=[];page.on('pageerror',e=>errors.push(String(e)));await page.addInitScript(fixture);await page.goto(`http://127.0.0.1:${server.address().port}/${surface}`);await page.evaluate(()=>AieyesApp.ready);
+  const panel=surface==='floating.html',page=await browser.newPage({locale:'zh-CN',viewport:{width:panel?450:1120,height:850}}),errors=[];page.on('pageerror',e=>errors.push(String(e)));await page.addInitScript(fixture);await page.goto(`http://127.0.0.1:${server.address().port}/${surface}`);await page.evaluate(()=>AieyesApp.ready);
   const card=page.locator('[data-quota="antigravity:legacy-shared"]');await card.waitFor();
   assert.deepEqual(await card.locator('.agy-group-head strong').allTextContents(),['Gemini Models','Claude and GPT Models','Future Models','Gemini 4 Argon'],'Gemini is first even when cached windows start with Claude/GPT');
   assert.equal(await card.locator('.subscription-badge').textContent(),'Google AI Ultra');

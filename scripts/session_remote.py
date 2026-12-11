@@ -1066,13 +1066,24 @@ def read_file(path, provider, hook, cursor):
         alive=(not start or p[2]==start) if p else (None if pathlib.Path('/proc/%d'%pid).exists() else False)
     return dict(key=str(path),identity=identity,signature=signature,anchor=anchor,size=size,modified=modified,offset=offset,reset=reset,events=rows,hook=hook,alive=alive)
 
-def database_fingerprint(path):
-    def stamp(p):
-        try:
-            stat=p.stat()
-            return (stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
+def database_stats(path):
+    def stat(p):
+        try:return p.stat()
         except FileNotFoundError:return None
-    return 'db:'+hashlib.sha256(repr((stamp(path),stamp(pathlib.Path(str(path)+'-wal')))).encode()).hexdigest()
+    wal = stat(pathlib.Path(str(path) + '-wal'))
+    # SQLite may create/touch an empty WAL during a read or checkpoint. Only
+    # WALs with frames (beyond the 32-byte header) can contain session changes.
+    return stat(path), wal if wal and wal.st_size > 32 else None
+
+def database_modified(path):
+    database, wal = database_stats(path)
+    if database is None: raise FileNotFoundError(str(path))
+    return max(database.st_mtime, wal.st_mtime if wal else 0)
+
+def database_fingerprint(path):
+    stamps = tuple((s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns) if s else None
+                   for s in database_stats(path))
+    return 'db:' + hashlib.sha256(repr(stamps).encode()).hexdigest()
 
 def _agy_pb_fields(raw):
     # Narrow protobuf projection matching core/antigravity.rs. Values other
@@ -1115,19 +1126,28 @@ def agy_executor_termination(raw):
 
 def agy_parent_conversation_id(raw):
     try:
-        for key,value in _agy_pb_fields(raw):
-            if key==5 and isinstance(value,bytes) and 0<len(value)<=128:
-                cid=value.decode('ascii')
-                if all(c.isalnum() or c in '-_' for c in cid):return cid
-    except (IndexError,ValueError,TypeError,UnicodeDecodeError):pass
+        meta = dict(_agy_pb_fields(raw))
+        parent = meta.get(5)
+        if isinstance(parent, bytes) and re.fullmatch(rb'[a-zA-Z0-9_-]{1,128}', parent):
+            return parent.decode('ascii')
+        # run_workflow stores its caller in SourceMetadata.tool (12 → 1).
+        source = dict(_agy_pb_fields(meta.get(12, b'')))
+        caller = dict(_agy_pb_fields(source.get(1, b'')))
+        call = dict(_agy_pb_fields(caller.get(3, b'')))
+        parent = caller.get(1)
+        if (call.get(2) == b'run_workflow' and isinstance(parent, bytes)
+                and re.fullmatch(rb'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}', parent)):
+            return parent.decode('ascii')
+    except (IndexError, ValueError, TypeError):
+        pass
     return ''
 
 def read_db(path,cursor=None):
     import sqlite3
     from contextlib import closing
-    stat=path.stat(); wal=pathlib.Path(str(path)+'-wal')
+    stat=path.stat()
     signature=database_fingerprint(path)
-    modified=int(max(stat.st_mtime, wal.stat().st_mtime if wal.exists() else 0))
+    modified=int(database_modified(path))
     metadata=dict(key=str(path),identity=str(stat.st_ino),signature=signature,size=0,offset=0,modified=modified,events=[],hook=False,database=True)
     if cursor and cursor.get('signature')==signature:
         return dict(metadata,reset=False,steps=None)
@@ -1244,10 +1264,7 @@ class SessionDiscovery:
         self.files.pop(path, None)
         if not self.candidate(path, hook) or path.is_symlink(): return
         try:
-            stamp = path.stat().st_mtime
-            if not hook and self.provider == 'antigravity':
-                try: stamp = max(stamp, pathlib.Path(str(path)+'-wal').stat().st_mtime)
-                except FileNotFoundError: pass
+            stamp = database_modified(path) if not hook and self.provider == 'antigravity' else path.stat().st_mtime
             self.watch.add(path, False)
             if now - stamp < 86400: self.files[path] = (stamp, hook)
         except FileNotFoundError: pass
