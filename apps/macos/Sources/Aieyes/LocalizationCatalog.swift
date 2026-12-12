@@ -5108,7 +5108,12 @@ enum LocalizationCatalog {
   "解除配对？": "Unpair this account?",
   "待处理指令 {0} 条。解除后须重新配对，未执行指令会取消，待发消息将清除，已提交指令需核对。": "Pending commands: {0}. You will need to pair again. Unsent messages will be removed, queued commands cancelled and submitted commands marked for review.",
   "待处理指令 {0} 条。更改配置会取消未执行指令，清除待发消息。": "Pending commands: {0}. Changing this configuration cancels queued commands and removes unsent messages.",
-  "使用率达到阈值并持续所选时间后通知一次；回落后再次升高会重新通知。Webhook 的服务器告警使用同样的阈值，检查按服务器刷新间隔进行。": "Notifies once when usage stays at or above the threshold for the chosen time, and again after it drops and rises. Webhook server alerts use the same thresholds; checks run at the server refresh interval."
+  "使用率达到阈值并持续所选时间后通知一次；回落后再次升高会重新通知。Webhook 的服务器告警使用同样的阈值，检查按服务器刷新间隔进行。": "Notifies once when usage stays at or above the threshold for the chosen time, and again after it drops and rises. Webhook server alerts use the same thresholds; checks run at the server refresh interval.",
+  "显示更多": "Show more",
+  "模型价格有未保存的映射": "Unsaved mapping in Model prices",
+  "常规设置有未保存输入": "Unsaved changes in General settings",
+  "返回草稿": "Return to draft",
+  "会话状态可能不完整，正在自动重试": "Session status may be incomplete. Retrying automatically."
 }
 """#.utf8))) ?? [:]
 }

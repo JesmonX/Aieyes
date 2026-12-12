@@ -243,7 +243,7 @@ pub(super) fn session(db: &Connection, epoch: &str, key: &str) -> Result<Option<
 pub(super) fn session_list(store: &Store) -> Result<Value> {
     let c = configuration(&store.db)?;
     let settings = store.settings()?;
-    let mut query = store.db.prepare("SELECT payload FROM channel_sessions WHERE epoch=?1 AND observed_at>?2 ORDER BY observed_at DESC LIMIT 100")?;
+    let mut query = store.db.prepare("SELECT payload FROM channel_sessions WHERE epoch=?1 AND observed_at>?2 ORDER BY observed_at DESC, rowid DESC")?;
     let mut rows = Vec::new();
     for raw in query.query_map(params![c.epoch, now() - RETENTION], |r| {
         r.get::<_, String>(0)
@@ -296,26 +296,46 @@ fn query_commands(
     // Apply ordering before the limit so new arrivals cannot hide older pending work.
     let order = if oldest_first { "ASC" } else { "DESC" };
     let mut query = db.prepare(&format!("SELECT id,session_id,expected,body,reply_to,at,status,reason,attempted_at,receipt FROM channel_commands WHERE (?1='' OR epoch=?1) AND (?2 IS NULL OR status=?2) ORDER BY at {order},rowid {order} LIMIT 100"))?;
-    let rows = query.query_map(params![epoch, status], |r| {
-        Ok(Command {
-            id: r.get(0)?,
-            session_id: r.get(1)?,
-            expected: r.get(2)?,
-            body: r.get(3)?,
-            reply_to: r.get(4)?,
-            at: r.get(5)?,
-            status: r.get(6)?,
-            reason: r.get(7)?,
-            attempted_at: r.get(8)?,
-            receipt: serde_json::from_str(&r.get::<_, String>(9)?).unwrap_or(Value::Null),
-        })
-    })?;
+    let rows = query.query_map(params![epoch, status], read_command)?;
     rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
 }
 
-pub(super) fn command_list(store: &Store) -> Result<Value> {
-    // Local review keeps prior configuration results visible; Feishu only sees its bound epoch.
-    Ok(json!({"commands":command_rows(&store.db,"",None)?}))
+fn read_command(r: &rusqlite::Row<'_>) -> rusqlite::Result<Command> {
+    Ok(Command {
+        id: r.get(0)?,
+        session_id: r.get(1)?,
+        expected: r.get(2)?,
+        body: r.get(3)?,
+        reply_to: r.get(4)?,
+        at: r.get(5)?,
+        status: r.get(6)?,
+        reason: r.get(7)?,
+        attempted_at: r.get(8)?,
+        receipt: serde_json::from_str(&r.get::<_, String>(9)?).unwrap_or(Value::Null),
+    })
+}
+
+// Only the desktop reviews prior epochs. Never let the history window hide actionable work.
+pub(super) fn command_list(store: &Store, options: &Value) -> Result<Value> {
+    let limit = options["limit"].as_i64().unwrap_or(100).max(1);
+    let fields = "SELECT id,session_id,expected,body,reply_to,at,status,reason,attempted_at,receipt FROM channel_commands";
+    let pending = "status IN ('queued','blocked','automation')";
+    let mut query = store.db.prepare(&format!(
+        "{fields} WHERE {pending} ORDER BY at DESC,rowid DESC"
+    ))?;
+    let mut commands = query
+        .query_map([], read_command)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let total: i64 = store
+        .db
+        .query_row("SELECT count(*) FROM channel_commands", [], |r| r.get(0))?;
+    let mut history = store.db.prepare(&format!(
+        "{fields} WHERE NOT ({pending}) ORDER BY at DESC,rowid DESC LIMIT ?1"
+    ))?;
+    for row in history.query_map([limit], read_command)? {
+        commands.push(row?);
+    }
+    Ok(json!({"commands": commands, "total":total}))
 }
 
 pub(super) fn cancel(store: &Store, params: &Value) -> Result<Value> {
@@ -330,17 +350,19 @@ pub(super) fn retry(store: &Store, params: &Value) -> Result<Value> {
     let c = configuration(&store.db)?;
     ensure!(c.enabled && c.owner.is_some(), "飞书渠道尚未启用或配对");
     let id = params["id"].as_str().context("缺少渠道指令标识")?;
-    let row = command_rows(&store.db, &c.epoch, Some("blocked"))?
-        .into_iter()
-        .find(|r| r.id == id)
+    let (session_id, expected): (String, String) = store.db.query_row(
+        "SELECT session_id, expected FROM channel_commands WHERE epoch=?1 AND id=?2 AND status='blocked'",
+        params![c.epoch, id], |r| Ok((r.get(0)?, r.get(1)?))
+    ).optional()?
         .context("只有尚未提交的指令可以重试")?;
     let target =
-        session(&store.db, &c.epoch, &row.session_id)?.context("原会话已不可用，请重新选择会话")?;
+        session(&store.db, &c.epoch, &session_id)?.context("原会话已不可用，请重新选择会话")?;
     ensure!(
-        target.state_key == row.expected,
+        target.state_key == expected,
         "会话已进入其他轮次，请发送新指令"
     );
-    store.db.execute("UPDATE channel_commands SET status='queued',reason='' WHERE epoch=?1 AND id=?2 AND status='blocked'", params![c.epoch,id])?;
+    let changed = store.db.execute("UPDATE channel_commands SET status='queued',reason='' WHERE epoch=?1 AND id=?2 AND status='blocked'", params![c.epoch,id])?;
+    ensure!(changed == 1, "只有尚未提交的指令可以重试");
     crate::runtime::signal(&store.root).wake();
     Ok(json!({"queued":true}))
 }

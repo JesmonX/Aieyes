@@ -1606,6 +1606,9 @@ enum PetPreviewVisibility {
 }
 
 struct PetLibraryView: View {
+    @State private var importing = false
+    @FocusState private var inputFocused: Bool
+    @FocusState private var libraryFocused: Bool
     @ObservedObject var model: AppModel
     @State private var input = ""
     @Environment(\.surfaceActive) private var active
@@ -1626,8 +1629,8 @@ struct PetLibraryView: View {
             if let error = model.petImportError { ErrorNotice(message: error) }
             if let error = model.petLibraryError { HStack { ErrorNotice(message: error).foregroundStyle(Palette.warn); Button(L("重试读取")) { Task { await model.loadPetLibrary() } } }.font(AppFont.secondary) }
             ForEach(model.petLibraryWarnings) { warning in ErrorNotice(message: warning.path + "：" + warning.error).font(AppFont.secondary).foregroundStyle(Palette.warn).textSelection(.enabled) }
-            DisclosureGroup(L("导入桌宠")) {
-            TextField(L("桌宠资源"), text: $input, prompt: Text(L("粘贴资源链接、npx 命令或 npm 包名")), axis: .vertical).labelsHidden().textFieldStyle(.aieyes).lineLimit(2...4)
+            DisclosureGroup(L("导入桌宠"), isExpanded: $importing) {
+            TextField(L("桌宠资源"), text: $input, prompt: Text(L("粘贴资源链接、npx 命令或 npm 包名")), axis: .vertical).labelsHidden().textFieldStyle(.aieyes).lineLimit(2...4).focused($inputFocused)
             HStack {
                 Button(model.petImportBusy ? L("导入中…") : L("导入并使用")) { let value = input; Task { await model.importPet(input: value); if model.petImportError == nil && input == value { input = "" } } }.disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.petImportBusy || model.petSelectionBusy != nil)
                 Button(L("选择本地文件…")) {
@@ -1639,6 +1642,14 @@ struct PetLibraryView: View {
                 if model.petImportBusy || (model.petLibraryBusy && model.petLibrary.isEmpty) { ProgressView().controlSize(.small) }
             }
             }
+        }.focusable().focused($libraryFocused).accessibilityLabel(L("我的桌宠"))
+        .task(id: model.petSettingsTarget) {
+            guard let target = model.petSettingsTarget, target == "pet-library" || target == "pet-import" else { return }
+            if target == "pet-import" { importing = true }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            if target == "pet-import" { inputFocused = true } else { libraryFocused = true }
+            model.petSettingsTarget = nil
         }.task { await model.loadPetLibrary() }
     }
 }

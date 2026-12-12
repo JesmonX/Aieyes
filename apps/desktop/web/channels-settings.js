@@ -24,13 +24,25 @@
     if (!pairing || pairing.expiresAt * 1000 <= Date.now() || status?.paired) return '';
     return `<div class="channel-pairing"><p>${t("在飞书中私聊机器人，发送以下指令；配对码 10 分钟内有效。")}</p><code data-user-text>${escape(pairing.message)}</code><button type="button" data-channel-copy>${t("复制配对指令")}</button></div>`;
   }
+  let historyLimit = 20, sessionLimit = 30, commandTotal = 0;
+  const actionable = (command) => ['blocked', 'queued', 'automation'].includes(command.status);
+  function acceptCommands(result) {
+    const rows = result?.commands ?? [];
+    commands = [...rows.filter(actionable), ...rows.filter(row => !actionable(row))];
+    commandTotal = result?.total ?? rows.length;
+  }
+  function more(kind, shown, total) {
+    return `<div class="actions"><span class="muted">${shown} / ${total}</span>${shown < total ? `<button type="button" data-channel-more="${kind}">${t("显示更多")}</button>` : ''}</div>`;
+  }
   function commandsHTML() {
     if (!commands.length) return `<p class="muted">${t("暂无渠道指令")}</p>`;
-    return commands.slice(0, 20).map((command) => `<div class="channel-command" data-channel-command="${escape(command.id)}"><div class="between"><code>${escape(command.id)}</code><span>${t(statuses[command.status] ?? "未知状态")}</span></div><p class="channel-message" data-user-text>${escape(command.body)}</p>${command.reason ? `<p class="muted tiny">${escape(t(command.reason))}</p>` : ''}<div class="actions">${command.status === 'blocked' ? `<button type="button" data-channel-retry>${t("重试")}</button>` : ''}${['blocked', 'queued', 'automation'].includes(command.status) ? `<button type="button" data-channel-cancel>${t("取消")}</button>` : ''}</div></div>`).join('');
+    const rows = commands.slice(0, commands.filter(actionable).length + historyLimit);
+    return rows.map((command) => `<div class="channel-command" data-channel-command="${escape(command.id)}"><div class="between"><code>${escape(command.id)}</code><span>${t(statuses[command.status] ?? "未知状态")}</span></div><p class="channel-message" data-user-text>${escape(command.body)}</p>${command.reason ? `<p class="muted tiny">${escape(t(command.reason))}</p>` : ''}<div class="actions">${command.status === 'blocked' ? `<button type="button" data-channel-retry>${t("重试")}</button>` : ''}${actionable(command) ? `<button type="button" data-channel-cancel>${t("取消")}</button>` : ''}</div></div>`).join('') + more('commands', rows.length, commandTotal);
   }
   function sessionsHTML() {
     if (!sessions.length) return `<p class="muted">${t("启用渠道后，这里显示已监测的会话。")}</p>`;
-    return sessions.slice(0, 30).map((session) => `<div class="setting-row"><span class="channel-session-title" data-user-text>${escape(session.title)}</span><small class="muted">${escape(t(session.control))}</small></div>`).join('');
+    const rows = sessions.slice(0, sessionLimit);
+    return rows.map((session) => `<div class="setting-row"><span class="channel-session-title" data-user-text>${escape(session.title)}</span><small class="muted">${escape(t(session.control))}</small></div>`).join('') + more('sessions', rows.length, sessions.length);
   }
   function feedback() {
     return [error, ...readErrors].filter(Boolean).join(' · ');
@@ -76,14 +88,14 @@
     loading = true;
     const version = generation;
     try {
-      const results = await Promise.allSettled([api('channels.status'), api('channels.commands'), api('channels.sessions')]);
+      const results = await Promise.allSettled([api('channels.status'), api('channels.commands', { limit: historyLimit }), api('channels.sessions')]);
       if (version !== generation) return;
       const labels = [t("连接状态"), t("渠道指令"), t("可关联会话")];
       results.forEach((result, i) => {
         readErrors[i] = result.status === 'rejected' ? labels[i] + ' · ' + (result.reason?.message ?? String(result.reason)) : '';
       });
       if (results[0].status === 'fulfilled') status = results[0].value;
-      if (results[1].status === 'fulfilled') commands = results[1].value?.commands ?? [];
+      if (results[1].status === 'fulfilled') acceptCommands(results[1].value);
       if (results[2].status === 'fulfilled') sessions = results[2].value?.sessions ?? [];
       if (status?.paired) pairing = null;
     } finally {
@@ -138,11 +150,15 @@
         generation++;pairing = null;error = '';repaint();void refresh();
       }, t("解除配对"));
     };
+    document.querySelectorAll('[data-channel-more]').forEach(button => button.onclick = () => {
+      if (button.dataset.channelMore === 'sessions') {sessionLimit += 30;repaint();return;}
+      historyLimit += 20;generation++;repaint();void refresh();
+    });
     const copy = document.querySelector('[data-channel-copy]');if (copy) copy.onclick = () => action(copy, async () => {await navigator.clipboard.writeText(pairing.message);notify(t("已复制"));});
     document.querySelectorAll('[data-channel-retry],[data-channel-cancel]').forEach((button) => button.onclick = () => action(button, async () => {
       const id = button.closest('[data-channel-command]').dataset.channelCommand;
       await api(button.hasAttribute('data-channel-retry') ? 'channels.retry' : 'channels.cancel', { id });
-      const next = await api('channels.commands');commands = next.commands ?? [];
+      const next = await api('channels.commands', { limit: historyLimit });acceptCommands(next);
     }));
     for (const selector of pendingActions) {const button = document.querySelector(selector);if (button) button.disabled = true;}
   }

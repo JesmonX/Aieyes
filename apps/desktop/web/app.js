@@ -175,6 +175,7 @@ try {state.serverSelection = localStorage.getItem('aieyes.server.selection.' + (
 state.serverView = null;try {state.serverView = localStorage.getItem('aieyes.server.view.v2.' + (PANEL ? 'panel' : 'detail'));} catch (_) {}
 let renderedViewKey = null;
 function rememberPage() {if (renderedViewKey) viewPreferences.savePosition(renderedViewKey, rememberView());}
+let selectedNavigation;
 function syncNavigation() {
   for (const b of document.querySelectorAll('aside nav button')) {
     const active = b.hasAttribute('data-guide-open') ? state.page === 'setup' : b.dataset.generalPage ? state.page === 'settings' && state.settingsTab === 'general' && b.dataset.generalPage === state.generalTab : b.dataset.settingsTab ? state.page === 'settings' && b.dataset.settingsTab === state.settingsTab : b.dataset.page === state.page;
@@ -182,6 +183,13 @@ function syncNavigation() {
   }
   // One Tab stop for the navigation: the current page, or the first entry on pages outside it.
   const entries = [...document.querySelectorAll('aside nav button')],current = entries.find((b) => b.classList.contains('active')) ?? entries[0];
+  if (current && selectedNavigation !== current) {
+    selectedNavigation = current;
+    const nav = current.closest('nav'),bounds = nav.getBoundingClientRect(),item = current.getBoundingClientRect();
+    const bottom = bounds.bottom - (nav.scrollHeight > nav.clientHeight ? 18 : 0);
+    if (item.top < bounds.top) nav.scrollTop += item.top - bounds.top;
+    else if (item.bottom > bottom) nav.scrollTop += item.bottom - bottom;
+  }
   if (!entries.includes(document.activeElement)) entries.forEach((b) => b.tabIndex = b === current ? 0 : -1);
 }
 async function navigatePage(page, context) {
@@ -346,7 +354,7 @@ function updateActivity() {
   const enabledHosts = monitoredHosts().filter((h) => h.enabled),updatedHosts = enabledHosts.filter((h) => hostStatus(h, state.hosts.find((r) => r.id === h.id)) === 'ok').length;
   // Background host monitoring samples every few seconds; only an explicit refresh counts as busy.
   const running = Object.entries(state.refreshState).filter(([k, v]) => v.busy && !(k === 'hosts' && state.hostMonitoring && !hostMonitorRequestBusy)).map(([k]) => refreshLabels[k]);
-  const failed = state.saveError || fresh.failed || Object.values(state.refreshState).some((v) => v.error) || state.hosts.some((h) => h.error);
+  const failed = mappingFailure || state.saveError || fresh.failed || Object.values(state.refreshState).some((v) => v.error) || state.hosts.some((h) => h.error);
   const engineBusy = ['scan', 'rescan', 'prices'].some((key) => state.refreshState[key]?.busy);
   const status = state.busy || running.length ? 'busy' : failed ? 'error' : fresh.delayed ? 'warning' : data ? 'success' : 'info';
   if (el.dataset.status !== status) el.dataset.status = status;
@@ -669,13 +677,15 @@ function renderQueryStatus() {
   el.innerHTML = !state.dashboardPending && !state.dashboardError ? '' : '<p>' + escapeHTML(state.dashboardPending ? AieyesI18n.t("正在更新，仍显示上一结果：") + appliedScope() : AieyesI18n.t("更新失败，仍显示上一结果：") + appliedScope() + '。' + state.dashboardError) + '</p>' + (state.dashboardError ? `<button id="query-retry">${AieyesI18n.t("重试")}</button><button id="query-restore">${AieyesI18n.t("恢复已应用筛选")}</button>` : '');
   const banner = $('#analysis-query-error');
   if (banner) {
-    banner.hidden = !state.dashboardError || state.dashboardPending;
+    const pending = state.dashboardPending && dashboardWork && state.appliedFilters && configKey(state.appliedFilters) !== configKey(filterSnapshot());
+    banner.hidden = !state.dashboardError && !pending;
+    banner.setAttribute('role', pending ? 'status' : 'alert');
     banner.replaceChildren();
     if (!banner.hidden) {
       const message = document.createElement('span');
-      message.textContent = AieyesI18n.t("更新失败，仍显示上一结果：") + appliedScope();
+      message.textContent = (pending ? AieyesI18n.t("正在更新，仍显示上一结果：") : AieyesI18n.t("更新失败，仍显示上一结果：")) + appliedScope();
       banner.append(message);
-      for (const [action, label] of [['retry', AieyesI18n.t("重试")], ['restore', AieyesI18n.t("恢复已应用筛选")]]) {
+      if (!pending) for (const [action, label] of [['retry', AieyesI18n.t("重试")], ['restore', AieyesI18n.t("恢复已应用筛选")]]) {
         const button = document.createElement('button');
         button.type = 'button';button.textContent = label;button.dataset.queryAction = action;
         button.onclick = () => changeFilters(action === 'restore' ? state.appliedFilters : {});
@@ -997,12 +1007,40 @@ function settingsChangeCount() {
   if (JSON.stringify(draft.modelMappings) !== JSON.stringify(state.settings.modelMappings) || mapping?.mappingModel?.trim() || mapping?.mappingId?.trim()) changed.add('mappings');
   return changed.size;
 }
+function mappingDirty() {
+  const values = settingsForms.get('mapping-form')?.values;
+  return Boolean(values?.mappingModel?.trim() || values?.mappingId?.trim());
+}
+function dirtyGeneralPage() {
+  return [...settingsForms].find(([key, form]) => key.startsWith('general-form:') && configKey(form.values) !== configKey(form.baseline))?.[0].split(':')[1];
+}
+async function revealDraft(section) {
+  if (section === 'prices') {
+    await openSettings({ category: 'prices' });
+    const details = $('#model-mapping-section');if (details) details.open = true;
+    $('#field-mappingModel')?.focus();
+  } else {
+    await openSettings({ category: 'general', section });
+    $('#general-form [aria-invalid=true],#general-form input:not([type=hidden])')?.focus();
+  }
+}
 function updateSettingsSaveBar() {
   const count = settingsChangeCount(),bar = $('#settings-save-bar');if (!bar) return;
-  bar.dataset.dirty = String(count > 0);bar.dataset.status = state.saveError ? 'error' : state.settingsCommitting ? 'saving' : 'saved';bar.querySelector('.settings-draft-label').textContent = state.saveError ? AieyesI18n.t("保存失败：") + state.saveError : state.settingsCommitting ? AieyesI18n.t("正在保存…") : count ? AieyesI18n.t("当前表单有未保存输入") : state.savedAt ? AieyesI18n.t("已保存 · ") + timeLabel(state.savedAt) : '';
-  if (state.saveError) AieyesUI.showError(bar.querySelector('.settings-draft-label'), state.saveError, AieyesI18n.t("保存失败，输入已保留"));
-  bar.hidden = !bar.querySelector('.settings-draft-label').textContent;
-  const retry = bar.querySelector('#settings-retry-save');if (retry) {retry.hidden = !state.saveError;retry.disabled = state.settingsCommitting;}
+  const prices = state.settingsTab === 'prices',general = dirtyGeneralPage();
+  const currentGeneral = state.settingsTab === 'general' && state.generalTab === general;
+  const failure = prices ? mappingFailure?.message : currentGeneral || !general ? state.saveError : '';
+  const mapping = mappingDirty() || mappingFailure;
+  const destination = !prices && mapping && !currentGeneral ? 'prices' : !currentGeneral && !(prices && mapping) ? general : null;
+  const label = bar.querySelector('.settings-draft-label');
+  bar.dataset.dirty = String(count > 0);bar.dataset.status = failure ? 'error' : state.settingsCommitting ? 'saving' : 'saved';
+  label.textContent = state.settingsCommitting ? AieyesI18n.t("正在保存…") : destination === 'prices' ? AieyesI18n.t("模型价格有未保存的映射") : destination ? AieyesI18n.t("常规设置有未保存输入") : count ? AieyesI18n.t("当前表单有未保存输入") : state.savedAt ? AieyesI18n.t("已保存 · ") + timeLabel(state.savedAt) : '';
+  if (failure) AieyesUI.showError(label, failure, AieyesI18n.t("保存失败，输入已保留"));
+  bar.hidden = !label.textContent;
+  const back = bar.querySelector('#settings-return-draft');
+  back.hidden = !destination || !!failure;back.onclick = () => revealDraft(destination);
+  const retry = bar.querySelector('#settings-retry-save');
+  retry.hidden = !failure;retry.disabled = state.settingsCommitting || state.busy;
+  retry.onclick = prices ? () => submitMapping(mappingFailure?.reprice) : scheduleGeneralSave;
 }
 function collectGeneralDraft(next, forms) {
   if (!forms) {captureSettingsForms();forms = [...settingsForms].filter(([key]) => key.startsWith('general-form:'));}
@@ -1030,7 +1068,7 @@ function collectGeneralDraft(next, forms) {
     if (changed('proxyTestUrls')) next.proxyTestUrls = values.proxyTestUrls.split(',').map((v) => v.trim()).filter(Boolean);
     for (const [key, min, label] of [['refreshSeconds', 5, AieyesI18n.t("额度查询")], ['historyRefreshSeconds', 10, AieyesI18n.t("Agent 记录")], ['serverForegroundRefreshSeconds', 2, AieyesI18n.t("服务器前台")], ['serverRefreshSeconds', 2, AieyesI18n.t("服务器后台")]]) {
       if (!changed(key)) continue;const value = Number(values[key]);
-      if (!Number.isInteger(value) || value < min || value > 86400) {state.page = 'settings';state.settingsTab = 'general';state.generalTab = formKey.split(':')[1];renderSettings(false);const input = $('#field-' + key);input?.setAttribute('aria-invalid', 'true');input?.focus();const error = new Error(AieyesI18n.t("{0} 刷新间隔范围为 {1}–86400 秒，草稿已保留", label, min));error.field = 'field-' + key;throw error;}
+      if (!Number.isInteger(value) || value < min || value > 86400) {const input = $('#field-' + key);input?.setAttribute('aria-invalid', 'true');if (input && document.activeElement === document.body) input.focus();const error = new Error(AieyesI18n.t("{0} 刷新间隔范围为 {1}–86400 秒，草稿已保留", label, min));error.field = 'field-' + key;throw error;}
       $('#field-' + key)?.removeAttribute('aria-invalid');next[key] = value;
     }
   }
@@ -1039,6 +1077,7 @@ function collectGeneralDraft(next, forms) {
 async function saveAllSettings({ clearForms = true, refresh = true, section = state.settingsTab } = {}) {
   if (state.settingsCommitting) throw new Error(AieyesI18n.t("配置正在保存"));
   captureSettingsForms();
+  const submittedMapping = configKey(settingsForms.get('mapping-form')?.values);
   const generalForms = structuredClone([...settingsForms].filter(([key]) => key.startsWith('general-form:')));
   const next = section === 'prices' ? mappingDraft(structuredClone(state.settings)) : section === 'general' ? collectGeneralDraft(structuredClone(state.settings), generalForms) : structuredClone(draftSettings());
   if (section === 'general' && configKey(next) === configKey(state.settings)) {state.saveError = '';settleGeneralForms(generalForms);updateSettingsSaveBar();return true;}
@@ -1047,9 +1086,9 @@ async function saveAllSettings({ clearForms = true, refresh = true, section = st
     await saveSettings(next, { refresh: false, section, submittedForms: section === 'general' ? generalForms : null });
     captureSettingsForms();
     if (section === 'general') settleGeneralForms(generalForms);else
-    if (clearForms && section === 'prices') settingsForms.delete('mapping-form');
+    if (clearForms && section === 'prices') settleMapping(submittedMapping);
     if (refresh) void loadDashboard().catch((error) => notify(AieyesI18n.t("配置已保存，概览刷新失败：") + String(error), 'error'));
-    if (state.page === 'settings' && section !== 'general') renderSettings(false);
+    if (state.page === 'settings' && state.settingsTab === section && section !== 'general' && clearForms) renderSettings(false);
     return true;
   } finally {state.settingsCommitting = false;scheduleRefreshes();updateSettingsSaveBar();updateRescanStatus();}
 }
@@ -1073,7 +1112,7 @@ function rebaseGeneralForms(saved, submitted = new Map()) {
   }
 }
 function discardAllSettings() {
-  state.settingsDraft = null;state.settingsBaseline = null;settingsForms.clear();state.saveError = '';renderSettings(false);
+  state.settingsDraft = null;state.settingsBaseline = null;settingsForms.clear();mappingFailure = null;state.saveError = '';renderSettings(false);
 }
 function savedFeedback(section) {return `<span class="saved-feedback" data-save-section="${section}" role="status">${state.savedSection === section && state.savedAt ? AieyesI18n.t("已保存 · ") + timeLabel(state.savedAt) : ''}</span>`;}
 function markSaved(section = state.settingsTab) {
@@ -1719,6 +1758,7 @@ function bindPrices() {
   document.querySelectorAll('[data-map-price]').forEach((b) => b.onclick = () => {const input = $('#field-mappingId');$('#model-mapping-section').open = true;input.value = b.dataset.mapPrice;$('#mapping-form').scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });input.focus({ preventScroll: true });});
   document.querySelectorAll('[data-price]').forEach((b) => b.onclick = () => editPrice(state.prices.find((p) => p.id === b.dataset.price)));}
 const settingsForms = new Map();
+let mappingFailure = null;
 const settingsFormKey = (form) => form.dataset.draftKey || form.id;
 let generalSaveTimer,generalSaveVersion = 0;
 function scheduleGeneralSave() {
@@ -1741,7 +1781,7 @@ function bindSettingsDrafts() {
   for (const form of document.querySelectorAll('#general-form,#mapping-form')) {
     const key = settingsFormKey(form),draft = settingsForms.get(key);form.dataset.draftBaseline = JSON.stringify(draft?.baseline ?? AieyesUI.formValues(form));
     if (draft) AieyesUI.restoreForm(form, draft.values);
-    const update = () => {captureSettingsForms();const d = settingsForms.get(key);form.dataset.dirty = String(JSON.stringify(d.values) !== JSON.stringify(d.baseline));const label = form.querySelector('.draft-state');if (label) label.textContent = form.dataset.dirty === 'true' ? AieyesI18n.t("未保存 · 切页保留草稿") : '';updateSettingsSaveBar();};
+    const update = () => {captureSettingsForms();const d = settingsForms.get(key);if (key === 'mapping-form' && mappingFailure && mappingFailure.snapshot !== configKey(d.values)) mappingFailure = null;form.dataset.dirty = String(JSON.stringify(d.values) !== JSON.stringify(d.baseline));const label = form.querySelector('.draft-state');if (label) label.textContent = form.dataset.dirty === 'true' ? AieyesI18n.t("未保存 · 切页保留草稿") : '';updateSettingsSaveBar();};
     const label = document.createElement('p');label.className = 'draft-state';label.setAttribute('role', 'status');form.append(label);
     form.addEventListener('input', update);form.addEventListener('change', () => {
       // Replacing or restoring a focused form may emit a native change event.
@@ -1752,6 +1792,48 @@ function bindSettingsDrafts() {
   }
 }
 function resetSettingsForm(id) {const form = document.getElementById(id);if (form) {const values = AieyesUI.formValues(form);settingsForms.set(settingsFormKey(form), { values, baseline: values });form.dataset.draftBaseline = JSON.stringify(values);form.dataset.dirty = 'false';form.querySelector('.draft-state')?.replaceChildren();} else settingsForms.delete(id);}
+function settleMapping(snapshot) {
+  captureSettingsForms();
+  if (configKey(settingsForms.get('mapping-form')?.values) !== snapshot) return;
+  $('#mapping-form')?.reset();
+  resetSettingsForm('mapping-form');
+  mappingFailure = null;
+}
+function submitMapping(reprice = false) {
+  return job(reprice ? AieyesI18n.t("保存并重算") : AieyesI18n.t("保存模型映射"), async () => {
+    captureSettingsForms();
+    const snapshot = configKey(settingsForms.get('mapping-form')?.values);
+    const button = $('#reprice');
+    mappingFailure = null;state.repricing = reprice;
+    if (button && reprice) {button.disabled = true;button.textContent = AieyesI18n.t("保存并重算中…");}
+    try {
+      if (!reprice && !mappingDirty()) throw new Error(AieyesI18n.t("请输入日志模型名称和 OpenRouter 模型 ID"));
+      await saveAllSettings({ section: 'prices', clearForms: false, refresh: false });
+      if (reprice) await api('prices.recalculate');
+    } catch (error) {
+      captureSettingsForms();
+      const message = error.message ?? String(error);
+      if (snapshot === configKey(settingsForms.get('mapping-form')?.values)) mappingFailure = { snapshot, reprice, message };
+      else notify(message, 'error');
+      return false;
+    } finally {
+      state.repricing = false;
+      const current = $('#reprice');
+      if (current && reprice) {current.disabled = false;current.textContent = AieyesI18n.t("保存并重算");}
+    }
+    settleMapping(snapshot);
+    if (state.page === 'settings' && state.settingsTab === 'prices') renderSettings(false);
+    if (reprice) notify(AieyesI18n.t("已保存并按当前价格重算"));
+    void loadDashboard().catch(error => notify(AieyesI18n.t("配置已保存，概览刷新失败：") + String(error), 'error'));
+  });
+}
+function saveCurrentDraft() {
+  if (!settingsFormsDirty()) return;
+  const back = $('#settings-return-draft');
+  if (back && !back.hidden) {back.click();return;}
+  if (state.settingsTab === 'prices') {submitMapping();return;}
+  job(AieyesI18n.t("保存应用配置"), () => saveAllSettings());
+}
 function mappingDraft(next) {
   captureSettingsForms();const values = settingsForms.get('mapping-form')?.values ?? {};
   const from = (values.mappingModel ?? '').trim(),to = (values.mappingId ?? '').trim();
@@ -1854,7 +1936,7 @@ function renderSettings(capture = true) {
   if (state.settingsTab === 'wakeups') body = window.AieyesWakeups?.html() ?? `<p>${AieyesI18n.t("正在加载…")}</p>`;else
   body = generalSettingsHTML(state.settings);
   $('#title').textContent = state.settingsTab === 'general' ? AieyesI18n.t("设置") : { integrations: AieyesI18n.t("接入与账户"), hosts: AieyesI18n.t("机器与采集"), prices: AieyesI18n.t("模型价格"), wakeups: AieyesI18n.t("定时唤醒") }[state.settingsTab] ?? AieyesI18n.t("设置");
-  $('#content').innerHTML = `${window.AieyesSettingsPages.searchHTML()}${state.settingsTab === 'general' ? settingsCategoriesHTML() : ''}<div class="settings-save-bar" id="settings-save-bar"><div class="settings-draft-label" role="status"></div><button id="settings-retry-save" type="button" hidden>${AieyesI18n.t("重试保存")}</button></div><div id="settings-panel" class="settings-block" aria-label="${escapeHTML($('#title').textContent)}">${body}</div>`;
+  $('#content').innerHTML = `${window.AieyesSettingsPages.searchHTML()}${state.settingsTab === 'general' ? settingsCategoriesHTML() : ''}<div class="settings-save-bar" id="settings-save-bar"><div class="settings-draft-label" role="status"></div><button id="settings-return-draft" type="button" hidden>${AieyesI18n.t("返回草稿")}</button><button id="settings-retry-save" type="button" hidden>${AieyesI18n.t("重试保存")}</button></div><div id="settings-panel" class="settings-block" aria-label="${escapeHTML($('#title').textContent)}">${body}</div>`;
   syncNavigation();
   if (state.settings.configurationIssues?.length) $('#content').insertAdjacentHTML('afterbegin', state.settings.configurationIssues.map((v) => `<div class="error">${escapeHTML(v)}</div>`).join(''));
   const fontLicense = $('#font-license');
@@ -1872,7 +1954,6 @@ function renderSettings(capture = true) {
   if (state.settingsTab === 'integrations') window.AieyesAgentSettings.bind();
   if (state.settingsTab === 'integrations' && state.settingsAgent === 'codex') window.AieyesCodexAPI?.bind();
   bindSettingsSidebar('data-general-page', (page) => {state.generalTab = page;renderSettings();});
-  if ($('#settings-retry-save')) $('#settings-retry-save').onclick = scheduleGeneralSave;
   document.querySelectorAll('#content [data-settings-tab]').forEach((button) => {
     button.onclick = async () => {
       state.settingsTab = button.dataset.settingsTab;renderSettings();
@@ -1932,9 +2013,9 @@ function renderSettings(capture = true) {
   bindPrices();bindPriceViewport();bindExistingMappings();
   if ($('#price-search')) $('#price-search').oninput = (e) => {state.priceSearch = e.target.value;$('.prices-list').scrollTop = 0;$('.prices-list').innerHTML = priceRows();bindPrices();};
   if ($('#field-appMode')) bindProxy('app');
-  if ($('#mapping-form')) $('#mapping-form').onsubmit = (e) => {e.preventDefault();const f = new FormData(e.target);if (!f.get('mappingModel')?.trim() || !f.get('mappingId')?.trim()) {notify(AieyesI18n.t("请输入日志模型名称和 OpenRouter 模型 ID"), 'error');return;}job(AieyesI18n.t("保存模型映射"), async () => {const next = structuredClone(state.settings);mappingDraft(next);await saveSettings(next);$('#mapping-form').reset();resetSettingsForm('mapping-form');renderSettings();});};
+  if ($('#mapping-form')) $('#mapping-form').onsubmit = (event) => {event.preventDefault();submitMapping();};
   document.querySelectorAll('[data-unmap]').forEach((b) => b.onclick = () => job(AieyesI18n.t("移除模型映射"), async () => {const next = structuredClone(state.settings);delete next.modelMappings[b.dataset.unmap];await saveSettings(next);renderSettings(false);}));
-  if ($('#reprice')) $('#reprice').onclick = () => job(AieyesI18n.t("保存并重算"), async () => {const button = $('#reprice');state.repricing = true;button.disabled = true;button.textContent = AieyesI18n.t("保存并重算中…");try {await saveAllSettings({ clearForms: false, refresh: false });await api('prices.recalculate');$('#mapping-form').reset();resetSettingsForm('mapping-form');await loadDashboard();renderSettings();notify(AieyesI18n.t("已保存并按当前价格重算"));} finally {state.repricing = false;const current = $('#reprice');if (current) {current.disabled = false;current.textContent = AieyesI18n.t("保存并重算");}}});
+  if ($('#reprice')) $('#reprice').onclick = () => submitMapping(true);
   restoreView(view);if (state.repricing && $('#reprice')) {$('#reprice').disabled = true;$('#reprice').textContent = AieyesI18n.t("保存并重算中…");}
   window.AieyesMotion?.didRender('settings:' + state.settingsTab + ':' + (state.settingsTab === 'general' ? state.generalTab : state.settingsTab === 'integrations' ? state.settingsAgent : ''), $('#settings-panel'));
   } finally { state.settingsRenderDepth--; }
@@ -2144,7 +2225,7 @@ function bindHostSelectors(item) {
   };
 }
 function editPrice(existing) {const price = structuredClone(existing ?? { id: '', name: '', input: null, output: null, cacheRead: null, cacheWrite: null, fetchedAt: 0 });
-  showEditor(AieyesI18n.t("模型价格 · USD / 百万 Token"), field('id', AieyesI18n.t("模型 ID"), price.id) + field('name', AieyesI18n.t("显示名称"), price.name) + [['input', AieyesI18n.t("输入")], ['output', AieyesI18n.t("输出")], ['cacheRead', AieyesI18n.t("缓存读取")], ['cacheWrite', AieyesI18n.t("缓存写入")]].map(([k, label]) => field(k, label, price[k] == null ? '' : price[k] * 1e6, AieyesI18n.t("待定价"))).join(''), async (f) => {price.id = f.get('id');price.name = f.get('name');for (const k of ['input', 'output', 'cacheRead', 'cacheWrite']) {const v = f.get(k);price[k] = v === '' ? null : Number(v) / 1e6;if (price[k] != null && (!Number.isFinite(price[k]) || price[k] < 0)) throw new Error(AieyesI18n.t("价格需要为非负数"));}await api('prices.save', { prices: [price] });await loadPriceList();await loadDashboard();renderSettings();markSaved();});
+  showEditor(AieyesI18n.t("模型价格 · USD / 百万 Token"), field('id', AieyesI18n.t("模型 ID"), price.id) + field('name', AieyesI18n.t("显示名称"), price.name) + [['input', AieyesI18n.t("输入")], ['output', AieyesI18n.t("输出")], ['cacheRead', AieyesI18n.t("缓存读取")], ['cacheWrite', AieyesI18n.t("缓存写入")]].map(([k, label]) => field(k, label, price[k] == null ? '' : price[k] * 1e6, AieyesI18n.t("待定价"))).join(''), async (f) => {price.id = f.get('id').trim();if (!price.id) throw new Error(AieyesI18n.t("请输入模型 ID"));price.name = f.get('name');for (const k of ['input', 'output', 'cacheRead', 'cacheWrite']) {const v = f.get(k).trim();price[k] = v === '' ? null : Number(v) / 1e6;if (price[k] != null && (!Number.isFinite(price[k]) || price[k] < 0)) throw new Error(AieyesI18n.t("价格需要为非负数"));}await api('prices.save', { prices: [price] });await loadPriceList();await loadDashboard();renderSettings();markSaved();});
   $('#editor').dataset.kind = 'price';
 }
 if (!PANEL) {
@@ -2187,7 +2268,7 @@ document.addEventListener('keydown', (event) => {
   event.preventDefault();buttons.forEach((b, i) => b.tabIndex = i === next ? 0 : -1);buttons[next].focus();buttons[next].scrollIntoView({ block: 'nearest', inline: 'nearest' });
 });
 $('#activity').onclick = activateActivity;$('#activity').onkeydown = (e) => {if (e.key === 'Enter' || e.key === ' ') {e.preventDefault();activateActivity();}};
-document.addEventListener('keydown', (e) => {if ($('#editor')?.open || $('#quota-dialog')?.open) return;const refreshKey = e.key === 'F5' || ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'r');if (refreshKey) {e.preventDefault();if (!e.repeat) userRefresh(state.page === 'servers' ? 'hosts' : 'scan');return;}if (!(e.ctrlKey || e.metaKey)) return;const pageKey = { '1': 'agent', '2': 'analysis', '3': 'servers', '4': 'sessions' }[e.key];if (pageKey && !e.shiftKey && !e.altKey) {e.preventDefault();void navigatePage(pageKey);return;}if (e.key.toLowerCase() === 's' && state.page === 'settings' && !PANEL) {e.preventDefault();if (settingsFormsDirty()) job(AieyesI18n.t("保存应用配置"), () => saveAllSettings());return;}if (e.key === ',') {e.preventDefault();void openSettings({ category: 'general' }).catch((error) => notify(String(error), 'error'));}if (e.shiftKey && e.key.toLowerCase() === 'd') {e.preventDefault();if (PANEL) openDetail();else {void navigatePage('agent');}}});
+document.addEventListener('keydown', (e) => {if ($('#editor')?.open || $('#quota-dialog')?.open) return;const refreshKey = e.key === 'F5' || ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'r');if (refreshKey) {e.preventDefault();if (!e.repeat) userRefresh(state.page === 'servers' ? 'hosts' : 'scan');return;}if (!(e.ctrlKey || e.metaKey)) return;const pageKey = { '1': 'agent', '2': 'analysis', '3': 'servers', '4': 'sessions' }[e.key];if (pageKey && !e.shiftKey && !e.altKey) {e.preventDefault();void navigatePage(pageKey);return;}if (e.key.toLowerCase() === 's' && state.page === 'settings' && !PANEL) {e.preventDefault();saveCurrentDraft();return;}if (e.key === ',') {e.preventDefault();void openSettings({ category: 'general' }).catch((error) => notify(String(error), 'error'));}if (e.shiftKey && e.key.toLowerCase() === 'd') {e.preventDefault();if (PANEL) openDetail();else {void navigatePage('agent');}}});
 // Error text remains selectable; only the explicit close control dismisses it.
 new ResizeObserver(() => {if (state.page === 'analysis') drawTrend();}).observe($('#content'));
 function syncSharedAppearance(appearance) {

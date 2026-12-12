@@ -793,7 +793,7 @@ fn unchanged_channel_save_preserves_revision_pairing_and_queue() {
         &store,
         incoming("queued", &format!("/send {} test", row.key), ""),
     );
-    let before = db::command_list(&store).unwrap();
+    let before = db::command_list(&store, &Value::Null).unwrap();
     assert_eq!(before["commands"].as_array().unwrap().len(), 1);
     let save = json!({"enabled":true,"appId":" cli_fixture ","appSecret":"","allowTerminal":false,"revision":c.revision});
     config::save(&store, &save).unwrap();
@@ -801,7 +801,7 @@ fn unchanged_channel_save_preserves_revision_pairing_and_queue() {
     assert_eq!(after.revision, c.revision);
     assert_eq!(after.epoch, c.epoch);
     assert_eq!(after.owner, c.owner);
-    assert_eq!(db::command_list(&store).unwrap(), before);
+    assert_eq!(db::command_list(&store, &Value::Null).unwrap(), before);
     let (_other_dir, other, _) = fixture();
     enabled(&other, false);
     config::begin_pairing(&other).unwrap();
@@ -838,7 +838,7 @@ fn configuration_invalidation_keeps_uncertain_results_for_local_review() {
         )
         .unwrap();
     config::unpair(&store, &json!({"revision":c.revision})).unwrap();
-    let rows = db::command_list(&store).unwrap();
+    let rows = db::command_list(&store, &Value::Null).unwrap();
     assert_eq!(rows["commands"].as_array().unwrap().len(), 2);
     assert_eq!(rows["commands"][0]["status"], "cancelled");
     assert_eq!(rows["commands"][1]["status"], "uncertain");
@@ -3477,4 +3477,29 @@ fn expired_live_terminal_session_refreshes_observed_at_and_stops_when_exited_or_
         )
         .unwrap();
     assert_eq!(remote_observed, stale_at);
+}
+
+#[test]
+fn desktop_review_keeps_all_pending_commands_and_retries_by_id() {
+    let (_dir, store, source) = fixture();
+    let c = enabled(&store, true);
+    let row = observe(&store, live(&source, Phase::Complete));
+    for index in 0..205 {
+        let status = if index < 102 { "blocked" } else { "confirmed" };
+        store.db.execute("INSERT INTO channel_commands(id,epoch,session_id,expected,body,reply_to,at,status) VALUES(?1,?2,?3,?4,'Review','',?5,?6)",params![format!("cmd{index}"),c.epoch,row.session.id,row.state_key,now()-205+index,status]).unwrap();
+    }
+    let page = db::command_list(&store, &json!({"limit":20})).unwrap();
+    assert_eq!(page["total"], 205);
+    assert_eq!(page["commands"].as_array().unwrap().len(), 122);
+    assert_eq!(page["commands"][101]["id"], "cmd0");
+    assert_eq!(
+        db::command_list(&store, &json!({"limit":120})).unwrap()["commands"]
+            .as_array()
+            .unwrap()
+            .len(),
+        205
+    );
+    db::retry(&store, &json!({"id":"cmd0"})).unwrap();
+    assert!(db::retry(&store, &json!({"id":"cmd0"})).is_err());
+    db::cancel(&store, &json!({"id":"cmd1"})).unwrap();
 }

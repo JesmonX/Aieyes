@@ -38,7 +38,7 @@ struct ChatChannelCommand: Decodable, Identifiable, Equatable {
     var canCancel: Bool { ["queued", "blocked", "automation"].contains(status) }
 }
 struct ChatChannelSession: Decodable, Identifiable, Equatable { var id: String, key: String, title: String, phase: String, control: String }
-private struct ChatChannelCommands: Decodable { var commands: [ChatChannelCommand] }
+private struct ChatChannelCommands: Decodable { var commands: [ChatChannelCommand]; var total: Int? }
 private struct ChatChannelSessions: Decodable { var sessions: [ChatChannelSession] }
 private struct ChatChannelEmpty: Decodable {}
 private struct ChatChannelJob: Decodable { var id: String, lease: String, text: String, session: LiveSession }
@@ -92,6 +92,13 @@ private struct ChatChannelJobResponse: Decodable { var job: ChatChannelJob? }
             }
         }
     }
+    @Published private(set) var commandTotal = 0
+    private var historyLimit = 20
+    func moreCommands() async {
+        historyLimit += 20
+        generation += 1
+        await refresh()
+    }
     func refresh() async {
         guard !refreshing else { return }
         refreshing = true
@@ -115,9 +122,12 @@ private struct ChatChannelJobResponse: Decodable { var job: ChatChannelJob? }
         }
         if settingsVisible {
             do {
-                let rows: ChatChannelCommands = try await client.call("channels.commands")
+                let rows: ChatChannelCommands = try await client.call("channels.commands", params: ["limit": historyLimit])
                 guard version == generation else { return }
-                if rows.commands != commands { commands = rows.commands }
+                let total = rows.total ?? rows.commands.count
+                if commandTotal != total { commandTotal = total }
+                let ordered = rows.commands.filter(\.canCancel) + rows.commands.filter { !$0.canCancel }
+                if ordered != commands { commands = ordered }
             } catch { failures.append(L("渠道指令") + " · " + error.localizedDescription) }
             do {
                 let targets: ChatChannelSessions = try await client.call("channels.sessions")

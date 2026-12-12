@@ -4,6 +4,10 @@ import SwiftUI
 
 @main struct VerifyNativeNavigation {
     @MainActor static func main() async throws {
+        for (term, target) in [("我的桌宠", "pet-library"), ("导入桌宠", "pet-import"), ("导入并使用", "pet-import"), ("数码兽", "digimon"), ("Import and use", "pet-import"), ("Digimon", "digimon")] {
+            let match = SettingsIndex.search(term).first
+            precondition(match?.page == "desktop" && match?.target == target, term)
+        }
         _ = NSApplication.shared
         NSApp.finishLaunching()
         AXUIElementSetAttributeValue(AXUIElementCreateApplication(getpid()), "AXManualAccessibility" as CFString, kCFBooleanTrue)

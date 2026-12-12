@@ -965,6 +965,7 @@ struct DigimonIntroView: View {
 
 /// Digimon Pet controls inside Settings -> General -> Desktop Display.
 struct DigimonSettingsSection: View {
+    @FocusState private var toggleFocused: Bool
     @ObservedObject var model: AppModel
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
 
@@ -984,6 +985,14 @@ struct DigimonSettingsSection: View {
                     )
                 )
                 .disabled(model.digimonBusy)
+                .focused($toggleFocused)
+                .task(id: model.petSettingsTarget) {
+                    guard model.petSettingsTarget == "digimon" else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    toggleFocused = true
+                    model.petSettingsTarget = nil
+                }
                 HelpNote(
                     title: L("数码兽桌宠"),
                     text: L("每条进化线独立累计 Token。确认进化至 15B Token 对应的 X 抗体形态后，可选择下一条进化线。关闭后可恢复原桌宠。")

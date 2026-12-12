@@ -27,12 +27,40 @@
     const ticking = AieyesSessions.elapsed(s, now) != null && !(s.turnEndedAt > 0) && active(s.phase);
     return `<div class="live-row session-row" data-phase="${escape(s.phase)}"><span class="phase-mark" data-phase="${escape(s.phase)}" aria-hidden="true">${uiIcon(AieyesSessions.phaseKey(s.phase))}</span><div class="session-info"><strong title="${escape(s.workspace ?? '')}" data-user-text>${escape(project(s) ?? providerName(s.provider))}</strong><small>${escape(providerName(s.provider))} · <span data-user-text>${escape(s.machine || machineName(s.machineId))}</span>${identity ? ` · <span title="${escape(s.nativeSession)}" data-user-text>#${escape(identity)}</span>` : ''}</small>${AieyesSessions.usageHTML(s)}</div><div class="session-state"><span class="session-phase-label" data-phase="${escape(s.phase)}">${escape(AieyesSessions.phaseLabel(s.phase))}</span><small class="session-timing" data-session-timing="${escape(s.id)}"${ticking ? ' data-ticking' : ''}></small></div>${focusable ? `<button type="button" class="session-focus" data-focus-session="${escape(s.id)}" title="${escape(focus)}" aria-label="${escape(focus)}">${uiIcon('expand')}</button>` : ''}</div>`;
   }
-  const listHTML = (key, title, rows, empty, now) => `<section class="card session-list" data-session-list="${key}"><h2>${escape(title)}${rows.length ? `<span class="count">${rows.length}</span>` : ''}</h2>${rows.length ? rows.map((s) => rowHTML(s, now)).join('') : `<p class="muted">${escape(empty)}</p>`}</section>`;
+  // The shell only changes when headings, counts or source messages change.
+  // Keep row nodes and their keyboard focus across unrelated status updates.
+  let rowCache = new Map();
+  const listHTML = (key, title, rows, empty) => `<section class="card session-list" data-session-list="${key}"><h2 tabindex="-1">${escape(title)}${rows.length ? `<span class="count">${rows.length}</span>` : ''}</h2>${rows.length ? '' : `<p class="muted">${escape(empty)}</p>`}</section>`;
+  function updateRows(body, running, ended, now) {
+    const next = new Map(),locale = AieyesI18n.locale,clock = AieyesI18n.clock.hourCycle;
+    for (const [key, rows] of [['running', running], ['ended', ended]]) {
+      const list = body.querySelector(`[data-session-list="${key}"]`);
+      if (!list || !rows.length) continue;
+      let cursor = list.firstElementChild.nextElementSibling;
+      for (const session of rows) {
+        const signature = JSON.stringify([session, locale, clock, session.machine || machineName(session.machineId)]);
+        let cached = rowCache.get(session.id);
+        if (cached?.signature !== signature) {
+          const template = document.createElement('template');
+          template.innerHTML = rowHTML(session, now);
+          const node = template.content.firstElementChild;
+          node.querySelector('[data-session-timing]').textContent = timing(session, now);
+          if (cached?.node === cursor) cursor = cursor.nextElementSibling;
+          cached?.node.remove();
+          cached = { node, signature };
+        }
+        next.set(session.id, cached);
+        if (cached.node !== cursor) list.insertBefore(cached.node, cursor);
+        else cursor = cursor.nextElementSibling;
+      }
+    }
+    for (const [id, cached] of rowCache) if (!next.has(id)) cached.node.remove();
+    rowCache = next;
+  }
   const tileHTML = (tone, icon, label, value) => `<div class="stat" data-session-tile="${tone}"><div class="stat-label"><span>${escape(label)}</span><b>${uiIcon(icon)}</b></div><div class="stat-value">${value}</div></div>`;
   function fillTimings(now = Date.now()) {
-    const sessions = AieyesSessions.snapshot()?.sessions ?? [];
-    for (const el of root?.querySelectorAll('[data-session-timing]') ?? []) {
-      const s = sessions.find((row) => row.id === el.dataset.sessionTiming),text = s ? timing(s, now) : '';
+    for (const el of root?.querySelectorAll('[data-session-timing][data-ticking]') ?? []) {
+      const s = AieyesSessions.session(el.dataset.sessionTiming),text = s ? timing(s, now) : '';
       if (el.textContent !== text) el.textContent = text;
     }
   }
@@ -89,8 +117,18 @@
     }
     if (processes.length) body += `<section class="card session-list" data-session-list="processes"><h2>${AieyesI18n.t("IDE 运行状态")}</h2>${processes.map((s) => `<div class="live-row" data-process-provider="${escape(s.provider)}" data-process-running="${s.processRunning}"><span class="phase-mark" aria-hidden="true">${uiIcon('computer')}</span><div><strong>${escape(providerName(s.provider))} · <span data-user-text>${escape(machineName(s.machineId))}</span></strong><small>${AieyesI18n.t("对话存储已加密，会话数量未知")}</small></div><span class="muted">${AieyesI18n.t(s.processRunning ? "IDE 正在运行" : "IDE 未运行")}</span></div>`).join('')}</section>`;
     if (failures.length) body += `<section class="card session-list session-failures" data-session-list="failures"><h2>${AieyesI18n.t("{0} 个来源异常", failures.length)}</h2>${failures.map((s) => `<p class="session-failure">${uiIcon('warning')}<span>${escape(providerName(s.provider))} · <span data-user-text>${escape(machineName(s.machineId))}</span>: ${escape(AieyesI18n.message(s.error) || AieyesI18n.t("正在连接"))}</span></p>`).join('')}</section>`;
-    patch(root.querySelector('[data-session-body]'), body);
-    fillTimings(now);scheduleTick();
+    const container = root.querySelector('[data-session-body]'),focused = document.activeElement;
+    const id = container.contains(focused) ? focused.dataset.focusSession : null;
+    const index = id ? [...container.querySelectorAll('[data-focus-session]')].indexOf(focused) : -1;
+    patch(container, body);
+    updateRows(container, running, ended, now);
+    if (id && document.activeElement !== focused) {
+      const buttons = container.querySelectorAll('[data-focus-session]');
+      const target = rowCache.get(id)?.node.querySelector('button') ?? buttons[Math.min(index, buttons.length - 1)] ?? container.querySelector('h2') ?? container;
+      if (target === container || target.matches('h2')) target.tabIndex = -1;
+      target.focus({ preventScroll: true });
+    }
+    scheduleTick();
   }
   window.AieyesSessionsPage = { render, update };
 })();

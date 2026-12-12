@@ -872,6 +872,7 @@ impl Engine {
             "prices.save" => {
                 let mut prices: Vec<ModelPrice> = serde_json::from_value(params["prices"].clone())?;
                 for p in &mut prices {
+                    p.id = p.id.trim().to_owned();
                     anyhow::ensure!(!p.id.is_empty(), "请输入模型 ID");
                     anyhow::ensure!(
                         [p.input, p.output, p.cache_read, p.cache_write]

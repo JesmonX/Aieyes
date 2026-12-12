@@ -52,7 +52,7 @@ struct SetupGuideView: View {
                     }
                     if !observations.errors.isEmpty { Text(L("部分状态读取失败，请重试或打开对应设置。")).font(AppFont.secondary).foregroundStyle(Palette.warn) }
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 340), spacing: 14, alignment: .top)], alignment: .leading, spacing: 14) {
+                GuideCardLayout() {
                     ForEach(SetupGuide.goals.filter { $0.id != "hosts" || scene != "local" }) { goal in goalCard(goal) }
                 }
                 Surface {
@@ -154,5 +154,31 @@ struct SetupGuideView: View {
     }
     private func command(_ text: String) -> some View {
         Text(text).font(.system(size: DesignTokens.fontCaption, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).padding(10).background(Palette.accent.opacity(0.07), in: RoundedRectangle(cornerRadius: DesignTokens.radiusControl))
+    }
+}
+
+/// Keep source and keyboard order while placing the next goal in the shorter column.
+private struct GuideCardLayout: Layout {
+    private func frames(_ width: CGFloat, _ subviews: Subviews) -> [CGRect] {
+        let gap: CGFloat = 14
+        let columns = width >= 694 ? 2 : 1
+        let cardWidth = columns == 1 ? width : (width - gap) / 2
+        var heights = Array(repeating: CGFloat.zero, count: columns)
+        return subviews.map { view in
+            let column = columns == 2 && heights[1] < heights[0] ? 1 : 0
+            let height = view.sizeThatFits(.init(width: cardWidth, height: nil)).height
+            defer { heights[column] += height + gap }
+            return CGRect(x: CGFloat(column) * (cardWidth + gap), y: heights[column], width: cardWidth, height: height)
+        }
+    }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.replacingUnspecifiedDimensions(by: CGSize(width: 340, height: 0)).width
+        let available = width.isFinite ? width : 694
+        return CGSize(width: available, height: frames(available, subviews).map(\.maxY).max() ?? 0)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (view, frame) in zip(subviews, frames(bounds.width, subviews)) {
+            view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), anchor: .topLeading, proposal: .init(frame.size))
+        }
     }
 }

@@ -675,7 +675,7 @@ html:not(:has(#panel,body[data-platform=windows])) { scrollbar-gutter:stable; }
 #activity-details small { display:block; white-space:pre-line; overflow-wrap:anywhere; color:var(--muted); }
 #activity-details small[hidden] { display:none; }
 #activity-details button { margin-top:8px; }
-.sidebar-collapsed .aside-foot #activity { width:auto; min-width:38px; min-height:32px; padding:1px 3px; font-size:var(--font-caption); justify-items:center; }
+.sidebar-collapsed .aside-foot #activity { width:38px; min-height:32px; padding:0; font-size:0; justify-items:center; }
 #editor[data-kind=host] :is(.dialog-head,.dialog-foot) { flex-shrink:0; }
 #editor[data-kind=host] .required-field { margin-inline-start:4px; color:var(--muted); font-size:var(--font-caption); }
 @media (max-width:690px), (max-height:500px) {

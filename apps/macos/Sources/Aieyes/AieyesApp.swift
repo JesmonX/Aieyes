@@ -1048,9 +1048,9 @@ struct AieyesCommands: Commands {
             model.selectedSource = "all"; model.selectedModel = "all"; model.panelHeight = 720
             model.selectedModel = "ui-filter-failure"
             await model.reload()
-            try await capture(RootView(model: model, compact: false), size: NSSize(width: 760, height: 480), dark: false, to: root.appendingPathComponent("filter-failed.png"))
+            try await capture(RootView(model: model, compact: false, page: "analysis"), size: NSSize(width: 760, height: 480), dark: false, to: root.appendingPathComponent("filter-failed.png"))
             model.selectedModel = "all"; await model.reload()
-            try await capture(RootView(model: model, compact: false), size: NSSize(width: 760, height: 480), dark: false, to: root.appendingPathComponent("filter-restored.png"))
+            try await capture(RootView(model: model, compact: false, page: "analysis"), size: NSSize(width: 760, height: 480), dark: false, to: root.appendingPathComponent("filter-restored.png"))
             if let quota = model.dashboard.quotas.first {
                 for dark in [false, true] {
                     try await capture(QuotaCard(quota: quota, deviceCounts: model.accountDeviceCounts(quota.id), onSwitch: {}), size: NSSize(width: 340, height: 450), dark: dark, to: root.appendingPathComponent("quota-device-counts-\(dark ? "dark" : "light").png"))

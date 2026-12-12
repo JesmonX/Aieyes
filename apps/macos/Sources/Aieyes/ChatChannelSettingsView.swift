@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ChatChannelSettingsView: View {
     @ObservedObject var service: ChatChannelService
+    @State private var sessionLimit = 30
     @State private var editing = false
     @State private var unpairing: ChatChannelStatus?
     @AppStorage("aieyes.language") private var language = "zh-CN"
@@ -58,7 +59,7 @@ struct ChatChannelSettingsView: View {
         Section(L("渠道指令")) {
             Text(L("已提交或结果不确定的指令不会自动重发。会话已改变时，请发送新指令。")).font(AppFont.secondary).foregroundStyle(.secondary)
             if service.commands.isEmpty { Text(L("暂无渠道指令")).foregroundStyle(.secondary) }
-            ForEach(service.commands.prefix(20)) { command in
+            ForEach(service.commands) { command in
                 VStack(alignment: .leading, spacing: 6) {
                     HStack { Text(verbatim: command.id).monospaced(); Spacer(); Text(command.title).foregroundStyle(.secondary) }
                     Text(verbatim: command.body).lineLimit(4).textSelection(.enabled)
@@ -69,13 +70,27 @@ struct ChatChannelSettingsView: View {
                     }.disabled(service.busy)
                 }
             }
+            if service.commandTotal > 0 {
+                HStack {
+                    Text(verbatim: "\(service.commands.count) / \(service.commandTotal)").foregroundStyle(.secondary)
+                    if service.commandTotal > service.commands.count {
+                        Button(L("显示更多")) { Task { await service.moreCommands() } }
+                    }
+                }
+            }
         }
         Section(L("可关联会话")) {
             if service.sessions.isEmpty { Text(L("启用渠道后，这里显示已监测的会话。")).foregroundStyle(.secondary) }
-            ForEach(service.sessions.prefix(30)) { session in
+            ForEach(service.sessions.prefix(sessionLimit)) { session in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: session.title).textSelection(.enabled)
                     Text(L(session.control)).font(AppFont.secondary).foregroundStyle(.secondary)
+                }
+            }
+            if sessionLimit < service.sessions.count {
+                HStack {
+                    Text(verbatim: "\(sessionLimit) / \(service.sessions.count)").foregroundStyle(.secondary)
+                    Button(L("显示更多")) { sessionLimit += 30 }
                 }
             }
         }

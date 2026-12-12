@@ -189,6 +189,18 @@ async function pollChannels(page, expected = true) {
       if(language==='en') {
         const copy=await page.locator('#channel-settings').innerText();assert.match(copy,/Feishu session control/);assert(!/[\u3400-\u9fff]/.test(copy));
       }
+      await page.evaluate(() => {
+        channelFixture.commands = Array.from({length:100}, (_,i) => ({id:'done'+i,body:'ok',status:'confirmed'}));
+        channelFixture.commands.push({id:'old',body:'review',status:'blocked'});
+        channelFixture.sessions = Array.from({length:31}, (_,i) => ({id:String(i),title:'Session '+i,control:'ok'}));
+      });
+      await pollChannels(page);
+      assert.equal(await page.locator('[data-channel-command]').first().getAttribute('data-channel-command'), 'old');
+      assert.equal(await page.locator('[data-channel-command=old] button').count(), 2);
+      await page.locator('[data-channel-more=commands]').click();
+      assert.equal(await page.locator('[data-channel-command]').count(), 41);
+      await page.locator('[data-channel-more=sessions]').click();
+      assert.equal(await page.locator('.channel-session-title').count(), 31);
       await page.evaluate(()=>AieyesApp.openSettings({category:'general',section:'appearance'}));
       await pollChannels(page, false);
       const calls=await page.evaluate(()=>channelFixture.calls.length);

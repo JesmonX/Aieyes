@@ -41,6 +41,7 @@ enum SettingsIndex {
         /// They are matched, never displayed, so Chinese ones are raw strings outside the catalog.
         var keywords: [String] = []
         var provider: String? = nil
+        var target: String? = nil
         var id: String { category + "/" + (page ?? "") + "/" + title }
         var destination: SettingsDestination { SettingsDestination(category: category, provider: provider, section: page) }
         /// Where the setting lives, e.g. "设置 › 通知".
@@ -71,6 +72,9 @@ enum SettingsIndex {
         Entry(title: "面板宽度", category: "general", page: "panel", keywords: ["panel", "width", #"紧凑"#]),
         Entry(title: "面板显示账户", category: "general", page: "panel", keywords: ["panel", "accounts"]),
         Entry(title: "账户顺序", category: "general", page: "panel", keywords: ["order", "sort", #"排序"#]),
+        Entry(title: "我的桌宠", category: "general", page: "desktop", keywords: ["my pets", "pet library", #"桌宠库"#, #"选择桌宠"#], target: "pet-library"),
+        Entry(title: "导入桌宠", category: "general", page: "desktop", keywords: ["import pet", "import and use", #"导入并使用"#, #"自定义桌宠"#], target: "pet-import"),
+        Entry(title: "数码兽桌宠（实验性）", category: "general", page: "desktop", keywords: ["digimon"], target: "digimon"),
         Entry(title: "显示桌宠", category: "general", page: "desktop", keywords: ["pet", #"桌面宠物"#]),
         Entry(title: "全屏时隐藏", category: "general", page: "desktop", keywords: ["pet", "fullscreen"]),
         Entry(title: "菜单栏", category: "general", page: "appearance", keywords: ["menu bar", #"显示内容"#, #"额度圆环"#]),

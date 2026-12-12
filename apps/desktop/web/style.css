@@ -751,7 +751,7 @@ html:not([data-platform=windows]) .theme-menu-styles { display:none; }
 .heading-refresh[data-error=true] { color:var(--warn); }
 .heading-refresh[data-never=true] { opacity:.6; }
 #refresh-status-popover { border:1px solid var(--border); border-radius:var(--radius-overlay); background:var(--solid); color:var(--ink); padding:18px; width:min(440px,90vw); max-height:65vh; overflow:auto; box-shadow:0 12px 40px #0003; }
-#message { padding: 12px 16px; margin-bottom: 19px; border: 1px solid var(--border); border-radius: var(--radius-overlay); background: var(--surface-strong); box-shadow: var(--shadow); overflow-wrap: anywhere; cursor:auto; padding-right:48px; user-select:text; position:fixed; z-index:30; top:60px; right:18px; width:min(480px,calc(100vw - 36px)); max-height:50vh; overflow:auto; }
+#message { padding: 12px 16px; margin-bottom: 19px; border: 1px solid var(--border); border-radius: var(--radius-overlay); background: var(--surface-strong); box-shadow: var(--shadow); overflow-wrap: anywhere; cursor:auto; padding-right:48px; user-select:text; position:relative; max-height:25vh; overflow:auto; }
 .agent-machines { flex-wrap:wrap; gap:12px 24px; border:0; display:block; padding:0; margin:4px 0 0; }
 .agent-machines > legend { padding:0; margin-bottom:8px; font-size:var(--font-caption); font-weight:var(--weight-medium); color:var(--muted); }
 .agent-machines > .list-row { border:0; display:flex; width:100%; min-height:48px; padding:12px 4px; gap:16px; border-top:1px solid var(--border); }
@@ -860,8 +860,6 @@ body[data-platform=windows] #editor-form { max-height: calc(100vh - 90px); }
 body[data-platform=windows] #quota-dialog { max-height:calc(100vh - var(--titlebar-h) - 24px); border-radius:var(--radius-overlay); }
 body[data-platform=windows][data-view=panel] #quota-dialog { top:0; max-height:calc(100vh - 24px); }
 body:not([data-platform=windows]):not([data-platform=linux]) .font-notice { display:none; }
-/* Windows draws its own title bar above the page header; keep toasts clear of the header actions. */
-body[data-platform=windows] #message { top:calc(var(--titlebar-h) + 64px); }
 }
 
 @layer overrides {

@@ -929,6 +929,7 @@ struct AccountFlowResult {
     @Published var settingsTab = "integrations"
     @Published var settingsAgent = "codex"
     @Published var generalPage = "appearance"
+    @Published var petSettingsTarget: String?
     @Published var settingsSection: String?
     var selectedModel: String { get { analysisFilters.model } set { updateAnalysis(\.model, newValue) } }
     var range: Int { get { analysisFilters.days } set { updateAnalysis(\.days, newValue) } }
@@ -1133,10 +1134,13 @@ struct AccountFlowResult {
         guard let id = queryOperation else { return }
         dashboardRequest += 1; reloadAgain = false; dashboardPending = false; queryActivity.progress = nil
         completedDashboardRevision = dashboardRevisions; dashboardError = L("查询已取消")
+        if analysisFilters != appliedAnalysisFilters { analysisError = dashboardError }
         Task { let _: [String: Int]? = try? await engine.call("dashboard.cancel", params: ["operationId": id]) }
     }
     @Published private(set) var dashboardPending = false
     @Published private(set) var dashboardError: String?
+    @Published private(set) var analysisError: String?
+    @Published private(set) var appliedAnalysisFilters: DashboardFilterPreference?
     @Published private(set) var appliedScope = L("今日 · 全部 Agent · 全部来源 · 全部模型")
     private var dashboardRequest = 0
     private var reloadTask: Task<Bool, Never>?
@@ -1250,6 +1254,8 @@ struct AccountFlowResult {
                 }
             }
             if let value = results["analysis"] {
+                if analysisError != nil { analysisError = nil }
+                if appliedAnalysisFilters != analysisFilters { appliedAnalysisFilters = analysisFilters }
                 let scope = [rangeTitle, provider == "all" ? L("全部 Agent") : Format.provider(provider), settings.sources.first { $0.id == selectedSource }?.name ?? L("全部来源"), selectedModel == "all" ? L("全部模型") : selectedModel].joined(separator: " · ")
                 if appliedScope != scope { appliedScope = scope }
                 let names = value.dayModels.map(\.model)
@@ -1258,7 +1264,14 @@ struct AccountFlowResult {
             }
             Palette.registerModels(Array(results.values).flatMap { ($0.modelOptions ?? []) + $0.models.map(\.key) + $0.dayModels.map(\.model) })
             completedDashboardRevision = revision; if dashboardPending { dashboardPending = false }; return menu != nil
-        } catch { if request == dashboardRequest { dashboardPending = false; dashboardError = error.localizedDescription }; return false }
+        } catch {
+            if request == dashboardRequest {
+                dashboardPending = false
+                dashboardError = error.localizedDescription
+                if requested.contains(where: { $0.0 == "analysis" }) { analysisError = error.localizedDescription }
+            }
+            return false
+        }
     }
     func saveQuotaOrder(_ keys: [String]) async throws {
         let _: [String] = try await engine.call("quotas.order.set", params: ["keys": keys])
@@ -1565,7 +1578,7 @@ struct AccountFlowResult {
         }
         return nil
     }
-    func saveSettingsDraft(refreshDashboard: Bool = true, includeMappings: Bool = true, base: Settings? = nil) async -> Bool {
+    func saveSettingsDraft(refreshDashboard: Bool = true, includeMappings: Bool = true, base: Settings? = nil, clearMapping: Bool = true) async -> Bool {
         guard !repricing else { return false }
         settingsMessage = nil
         var next = settingsDraft
@@ -1578,7 +1591,7 @@ struct AccountFlowResult {
                 next.modelMappings[from] = to
             }
             let success = await save(next, base: base, refreshDashboard: refreshDashboard)
-            if success && includeMappings && mappingModel == enteredMapping.0 && mappingID == enteredMapping.1 { mappingModel = ""; mappingID = "" }
+            if success && includeMappings && clearMapping && mappingModel == enteredMapping.0 && mappingID == enteredMapping.1 { mappingModel = ""; mappingID = "" }
             settingsMessage = success ? L("已保存配置 · ") + Format.time(Date().timeIntervalSince1970) : configurationSaveError ?? message ?? L("保存失败")
             return success
         } catch { settingsMessage = error.localizedDescription; return false }
@@ -1667,9 +1680,13 @@ struct AccountFlowResult {
     }
     func saveAndReprice() async {
         let mapping = (mappingModel, mappingID)
-        guard await saveSettingsDraft(refreshDashboard: false) else { return }
-        if await reprice() { settingsMessage = L("已保存并按当前价格重算") }
-        else { mappingModel = mapping.0; mappingID = mapping.1; settingsMessage = L("配置已保存，重算失败：") + (message ?? L("请重试")) }
+        guard await saveSettingsDraft(refreshDashboard: false, clearMapping: false) else { return }
+        if await reprice() {
+            if mappingModel == mapping.0 && mappingID == mapping.1 { mappingModel = ""; mappingID = "" }
+            settingsMessage = L("已保存并按当前价格重算")
+        } else {
+            settingsMessage = L("配置已保存，重算失败：") + (message ?? L("请重试"))
+        }
     }
     @discardableResult func reprice() async -> Bool {
         guard !repricing else { return false }; repricing = true

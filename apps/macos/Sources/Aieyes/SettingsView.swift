@@ -67,7 +67,9 @@ struct SettingsView: View {
                 Spacer()
                 if model.settingsSaving { ProgressView().controlSize(.small) }
                 if !model.settingsLoaded { Button(L("重试读取")) { Task { await model.bootstrap() } } }
-                if model.settingsTab == "general" && model.settingsDraft != model.settings && model.settingsMessage != nil && !model.settingsSaving {
+                if let field = model.settingsValidationField, model.settingsTab != "general" || model.generalPage != "refresh" {
+                    Button(L("返回草稿")) { model.settingsTab = "general"; model.generalPage = "refresh"; generalField = field }
+                } else if model.settingsTab == "general" && model.settingsDraft != model.settings && model.settingsMessage != nil && !model.settingsSaving {
                     Button(L("重试保存")) { Task { await model.saveGeneralConfiguration() } }
                     Button(L("恢复已保存配置")) { model.discardSettingsDraft() }
                 }
@@ -113,7 +115,7 @@ struct SettingsView: View {
             autoSaveTask = Task { do { try await Task.sleep(for: .milliseconds(600)) } catch { return }; await model.saveGeneralConfiguration() }
         }
         .onChange(of: model.settingsValidationField) { _, field in
-            if let field { model.settingsTab = "general"; model.generalPage = "refresh"; generalField = field }
+            if let field, model.settingsTab == "general", model.generalPage == "refresh" { generalField = field }
         }
         .task(id: model.settingsTab) { if model.settingsTab == "prices" { await catalog.load() } }
         .onChange(of: model.requestedSourceProvider) { _, _ in consumeEditorRequest() }
@@ -308,7 +310,7 @@ struct SettingsView: View {
     private var general: some View {
         HStack(alignment: .top, spacing: 12) {
 
-            GeometryReader { viewport in Form {
+            GeometryReader { viewport in ScrollViewReader { reader in Form {
             if model.generalPage == "appearance" {
             Section(L("界面")) {
                 Picker(L("语言"), selection: Binding(get: { model.settingsDraft.appearance?.language ?? AieyesLocale.language }, set: { value in var appearance = model.settingsDraft.appearance ?? AppearanceSettings(); appearance.language = value; model.settingsDraft.appearance = appearance })) {
@@ -366,10 +368,10 @@ struct SettingsView: View {
                 Toggle(L("全屏时隐藏"), isOn: $hidePetInFullscreen)
                 PetScaleControl()
                 PetTimingControl()
-                PetLibraryView(model: model)
+                PetLibraryView(model: model).id("pet-library")
             }
             Section(L("数码兽桌宠（实验性）")) {
-                DigimonSettingsSection(model: model)
+                DigimonSettingsSection(model: model).id("digimon")
             }
             Section(L("等待输入快捷交互")) {
                 PetInteractionSettingsView(store: model.interaction)
@@ -453,7 +455,11 @@ struct SettingsView: View {
             Section(L("后台采样")) { SamplingManagementView(model: model) }
             }
             if model.generalPage == "updates" { Section(L("更新")) { UpdateSettingsView(); if ReleaseNotes.bundled != nil { Button(L("查看本次更新")) { model.openWhatsNew() } } }; Section(L("关于")) { Text("Aieyes").font(AppFont.section); Link(L("项目主页"), destination: URL(string: "https://github.com/JesmonX/Aieyes")!) } }
-            }.formStyle(AdaptiveGroupedFormStyle()).background(OverlayScrollStyle()).environment(\.petPreviewViewport, viewport.frame(in: .global)) }
+            }.formStyle(AdaptiveGroupedFormStyle()).background(OverlayScrollStyle()).environment(\.petPreviewViewport, viewport.frame(in: .global))
+            .onChange(of: model.petSettingsTarget, initial: true) { _, target in
+                guard model.generalPage == "desktop", let target else { return }
+                reader.scrollTo(target == "pet-import" ? "pet-library" : target, anchor: .center)
+            } } }
         }.padding(.top, 12)
     }
 }
@@ -791,7 +797,7 @@ struct PriceEditor: View {
     @State private var cacheWrite = ""
     @State private var saving = false
     @State private var error: String?
-    private var valid: Bool { [input, output, cacheRead, cacheWrite].allSatisfy { $0.isEmpty || Double($0).map { $0.isFinite && $0 >= 0 } == true } }
+    private var valid: Bool { [input, output, cacheRead, cacheWrite].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.allSatisfy { $0.isEmpty || Double($0).map { $0.isFinite && $0 >= 0 } == true } }
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
         let _ = interfaceLanguage;
@@ -822,8 +828,8 @@ struct PriceEditor: View {
         saving = true; error = nil; defer { saving = false }
         var next = price
         next.id = next.id.trimmingCharacters(in: .whitespacesAndNewlines)
-        next.input = Double(input).map { $0 / 1e6 }; next.output = Double(output).map { $0 / 1e6 }
-        next.cacheRead = Double(cacheRead).map { $0 / 1e6 }; next.cacheWrite = Double(cacheWrite).map { $0 / 1e6 }
+        next.input = Double(input.trimmingCharacters(in: .whitespacesAndNewlines)).map { $0 / 1e6 }; next.output = Double(output.trimmingCharacters(in: .whitespacesAndNewlines)).map { $0 / 1e6 }
+        next.cacheRead = Double(cacheRead.trimmingCharacters(in: .whitespacesAndNewlines)).map { $0 / 1e6 }; next.cacheWrite = Double(cacheWrite.trimmingCharacters(in: .whitespacesAndNewlines)).map { $0 / 1e6 }
         do { try await onSave(next) } catch { self.error = error.localizedDescription }
     }
 }

@@ -134,3 +134,36 @@ fn cached_legacy_prices_and_name_only_references_work_without_network() {
         "请输入模型 ID"
     );
 }
+
+#[test]
+fn manual_prices_normalize_ids_without_converting_unpriced_tokens_to_free() {
+    let root = tempfile::tempdir().unwrap();
+    let mut engine = Engine::open(root.path()).unwrap();
+    let price = |id: &str| ModelPrice {
+        id: id.into(),
+        name: "Test".into(),
+        input: None,
+        output: Some(0.0),
+        ..Default::default()
+    };
+    assert!(
+        engine
+            .call("prices.save", json!({"prices":[price("  ")]}))
+            .is_err()
+    );
+    engine
+        .call("prices.save", json!({"prices":[price(" vendor/model ")]}))
+        .unwrap();
+    let rows = engine.call("prices.list", json!({})).unwrap();
+    assert_eq!(rows[0]["id"], "vendor/model");
+    assert!(rows[0]["input"].is_null());
+    assert_eq!(rows[0]["output"], 0.0);
+    let mut revised = price("vendor/model");
+    revised.input = Some(0.000002);
+    engine
+        .call("prices.save", json!({"prices":[revised]}))
+        .unwrap();
+    let rows = engine.call("prices.list", json!({})).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["input"], 0.000002);
+}

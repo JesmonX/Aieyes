@@ -6,7 +6,14 @@
   const phaseKey = (key) => Object.hasOwn(phases, key) ? key : 'unknown';
   const phaseLabel = (key) => AieyesI18n.t(phases[phaseKey(key)]);
   const escape = (value) => window.AieyesUI.escapeHTML(value);
-  let latest = null;
+  let latest = null, byId = new Map(), numberLocale, exactNumbers;
+  function exact(value) {
+    if (numberLocale !== AieyesI18n.locale) {
+      numberLocale = AieyesI18n.locale;
+      exactNumbers = new Intl.NumberFormat(numberLocale, { maximumFractionDigits: 0 });
+    }
+    return exactNumbers.format(value);
+  }
   // Turn time includes tool and user waits and stops at the terminal event; unknown sessions show none.
   const activePhases = ['working', 'thinking', 'tool', 'needsInput'];
   const elapsed = (s, now = Date.now()) => {
@@ -29,7 +36,6 @@
   };
   const usageHelp = (s) => {
     const u = s.usage;if (!u) return AieyesI18n.t("尚未读取到此会话的 Token 记录；不同 Agent 的记录能力和写入时间可能不同");
-    const exact = (n) => new Intl.NumberFormat(AieyesI18n.locale, {maximumFractionDigits: 0}).format(n);
     const components = (c) => AieyesI18n.t("输入 {0} · 输出 {1} · 缓存读取 {2} · 缓存写入 {3}", exact(c.input), exact(c.output), exact(c.cacheRead), exact(c.cacheWrite));
     const lines = [AieyesI18n.t("会话累计 {0} Token", exact(u.sessionTokens))];
     if (u.session) lines.push(components(u.session));
@@ -54,7 +60,7 @@
     const list = document.querySelector('#session-list'),rows = list ? [...list.querySelectorAll('[data-turn-ticking]')] : [];
     if (!rows.length) return;
     if (!document.hidden && list.closest('details')?.open && !list.closest('[hidden]')) {
-      for (const el of rows) {const s = latest?.sessions?.find((row) => row.id === el.dataset.turnTicking);if (s) el.textContent = detailText(s);}
+      for (const el of rows) {const s = byId.get(el.dataset.turnTicking);if (s) el.textContent = detailText(s);}
     }
     scheduleTick();
   };
@@ -62,7 +68,7 @@
   const focusMessages = { session: "已打开 {0} 中的会话", pane: "已定位到 {0} 的分屏", tab: "已定位到 {0} 的标签页", window: "已切换到 {0} 的窗口", application: "已激活 {0}，未定位到具体窗口", requested: "已请求切换到 {0}，尚未确认前台窗口", noWindow: "未找到所属窗口（可能运行在 tmux、screen 或后台服务中）", exited: "会话进程已退出", unsupported: "当前桌面不支持切换窗口", failed: "无法切换到 {0}" };
   let focusing = false;
   async function focusSession(id) {
-    const s = latest?.sessions?.find((row) => row.id === id);if (!s || !canFocus(s) || focusing) return;
+    const s = byId.get(id);if (!s || !canFocus(s) || focusing) return;
     focusing = true;
     let result;
     try {result = await window.__TAURI__.core.invoke('focus_session', {pid: s.pid ?? null, processStart: s.processStart ?? 0, provider: s.provider ?? '', nativeSession: s.nativeSession ?? '', client: s.client ?? '', workspace: s.workspace ?? '', machineId: s.machineId});} catch (error) {result = { outcome: 'failed', name: '' };} finally {focusing = false;}
@@ -71,14 +77,24 @@
   }
   document.addEventListener('click', (event) => {const row = event.target instanceof Element ? event.target.closest('[data-focus-session]') : null;if (row) void focusSession(row.dataset.focusSession);});
   document.addEventListener('keydown', (event) => {const row = event.target instanceof Element ? event.target.closest('[data-focus-session]') : null;if (row && (event.key === 'Enter' || event.key === ' ')) {event.preventDefault();void focusSession(row.dataset.focusSession);}});
-  globalThis.AieyesSessions = { visibility() {if (latest) renderLiveSessions(latest);}, tick, elapsed, elapsedText, detailText, usageText, usageHelp, usageHTML, identity, canFocus, focusHelp, threadLink, focusSession, phaseLabel, phaseKey, updatedText, updatedTime, active: (phase) => activePhases.includes(phase), snapshot: () => latest };
+  globalThis.AieyesSessions = { visibility() {if (latest) renderLiveSessions(latest);}, tick, elapsed, elapsedText, detailText, usageText, usageHelp, usageHTML, identity, canFocus, focusHelp, threadLink, focusSession, phaseLabel, phaseKey, updatedText, updatedTime, active: (phase) => activePhases.includes(phase), session: id => byId.get(id), snapshot: () => latest };
   globalThis.renderLiveSessions = (info) => {
     latest = info;
+    byId = new Map((info.sessions ?? []).map(row => [row.id, row]));
     // The sessions page draws the same snapshot in full.
     window.AieyesSessionsPage?.update();
+    const container = document.querySelector('#live-sessions');
+    if (!container) return;
+    if (state.page !== 'agent') {
+      container.hidden = true;
+      document.querySelector('#session-attention')?.remove();
+      const list = container.querySelector('#session-list');
+      if (list?.childElementCount) {list.replaceChildren();list._rows = null;}
+      clearTimeout(tickTimer);tickTimer = 0;
+      return;
+    }
     const rank = { needsInput: 0, failed: 1, unknown: 2, working: 3, thinking: 4, tool: 5, complete: 6, interrupted: 7, idle: 8 };
     info = { ...info, sessions: (info.sessions ?? []).filter((s) => !state.provider || AieyesUI.sameAgent(s.provider, state.provider)).sort((a, b) => (rank[a.phase] ?? 2) - (rank[b.phase] ?? 2) || b.updatedAt - a.updatedAt) };
-    const container = document.querySelector('#live-sessions');
 
     const summary = document.querySelector('#session-summary');
     const list = document.querySelector('#session-list');
@@ -115,8 +131,7 @@
     const uncertain = info.unavailable || failures.length || info.sessions.some((s) => s.phase === 'unknown');
     if (uncertain) {
       if (!notice) {notice = document.createElement('div');notice.id = 'session-attention';document.querySelector('#live-sessions').after(notice);}
-      notice.hidden = state.page !== 'agent';notice.className = 'attention';notice.innerHTML = uiIcon('attention') + `<span>${AieyesI18n.t("待确认：会话状态可能不完整")}</span><button type="button">${AieyesI18n.t("重试读取")}</button>`;
-      notice.querySelector('button').onclick = async () => {const button = notice.querySelector('button');button.disabled = true;try {renderLiveSessions(await window.__TAURI__.core.invoke('desktop_info'));} catch (error) {button.disabled = false;notice.querySelector('span').textContent = AieyesI18n.message(String(error));}};
+      notice.className = 'attention';notice.innerHTML = uiIcon('attention') + `<span>${AieyesI18n.t("会话状态可能不完整，正在自动重试")}</span>`;
     } else notice?.remove();
   };
 })();

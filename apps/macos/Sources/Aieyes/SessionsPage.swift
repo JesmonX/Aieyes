@@ -16,16 +16,9 @@ struct SessionsPage: View {
         _status = StateObject(wrappedValue: SessionStripStore(model: model))
     }
 
-    private var providers: [String] {
-        Array(Set(status.snapshot.sessions.filter { $0.phase != .idle }.map { CoreContract.agentProvider($0.provider) })).sorted()
-    }
-    /// A remembered filter for an agent with no sessions right now falls back to everything.
-    private var selection: String { providers.count > 1 && providers.contains(provider) ? provider : "all" }
-    private func matches(_ value: String) -> Bool { selection == "all" || CoreContract.sameAgent(value, selection) }
-    private var visible: [LiveSession] { status.snapshot.sessions.filter { $0.phase != .idle && matches($0.provider) } }
     private static func rank(_ phase: SessionPhase) -> Int { phase == .needsInput ? 0 : phase == .unknown ? 2 : 1 }
     /// Waiting sessions lead; the rest keep a stable order within a turn so rows do not jump every second.
-    private var running: [LiveSession] {
+    private func running(_ visible: [LiveSession]) -> [LiveSession] {
         visible.filter { $0.phase.active || $0.phase == .unknown }.sorted { a, b in
             let (ra, rb) = (Self.rank(a.phase), Self.rank(b.phase))
             if ra != rb { return ra < rb }
@@ -33,29 +26,34 @@ struct SessionsPage: View {
             return sa != sb ? sa > sb : a.id < b.id
         }
     }
-    private var ended: [LiveSession] {
+    private func ended(_ visible: [LiveSession]) -> [LiveSession] {
         visible.filter { !$0.phase.active && $0.phase != .unknown }.sorted { a, b in
             a.updatedAt != b.updatedAt ? a.updatedAt > b.updatedAt : a.id < b.id
         }
-    }
-    private var failures: [SessionSourceHealth] { status.snapshot.sources.filter { $0.state != "healthy" && matches($0.provider) } }
-    private var processSources: [SessionSourceHealth] {
-        var seen = Set<String>()
-        return status.snapshot.sources.filter { $0.processRunning != nil && matches($0.provider) && seen.insert($0.machineId + ":" + $0.provider).inserted }
     }
     private func machineName(_ id: String) -> String {
         id == "local" ? L("本机") : model.settings.hosts.first(where: { $0.id == id })?.name ?? id
     }
 
     var body: some View {
-        let _ = interfaceLanguage;
+        let _ = interfaceLanguage
+        let sessions = status.snapshot.sessions.filter { $0.phase != .idle }
+        let providers = Array(Set(sessions.map { CoreContract.agentProvider($0.provider) })).sorted()
+        let selection = providers.count > 1 && providers.contains(provider) ? provider : "all"
+        let matches: (String) -> Bool = { selection == "all" || CoreContract.sameAgent($0, selection) }
+        let visible = sessions.filter { matches($0.provider) }
+        let running = running(visible), ended = ended(visible)
+        let sources = status.snapshot.sources.filter { matches($0.provider) }
+        let failures = sources.filter { $0.state != "healthy" }
+        var seen = Set<String>()
+        let processSources = sources.filter { $0.processRunning != nil && seen.insert($0.machineId + ":" + $0.provider).inserted }
         ScrollView {
             VStack(alignment: .leading, spacing: DesignTokens.spaceSection) {
                 if providers.count > 1 {
                     EdgeFadingScroller(selection: selection) {
                         HStack(spacing: 4) {
-                            chip("all", title: L("全部"))
-                            ForEach(providers, id: \.self) { chip($0, title: Format.provider($0)) }
+                            chip("all", selection: selection, title: L("全部"))
+                            ForEach(providers, id: \.self) { chip($0, selection: selection, title: Format.provider($0)) }
                         }.motion(.spring, value: selection)
                     }
                 }
@@ -63,7 +61,7 @@ struct SessionsPage: View {
                     Surface { Label(L("会话读取失败"), systemImage: "exclamationmark.triangle").foregroundStyle(Palette.warn) }
                 }
                 if !visible.isEmpty {
-                    summary
+                    summary(running: running, ended: ended)
                     list(L("当前会话"), running, empty: L("当前没有会话"), live: true)
                     list(L("最近结束"), ended, empty: L("暂无最近结束的会话"), live: false)
                 } else if !status.snapshot.readFailed && failures.isEmpty && processSources.isEmpty {
@@ -105,12 +103,12 @@ struct SessionsPage: View {
         .font(AppFont.body).aieyesAccent()
     }
 
-    private func chip(_ key: String, title: String) -> some View {
+    private func chip(_ key: String, selection: String, title: String) -> some View {
         Button(title) { provider = key }
             .buttonStyle(.chip(selected: selection == key, tint: key == "all" ? Palette.accent : Palette.category(key), in: chips)).id(key)
     }
 
-    private var summary: some View {
+    private func summary(running: [LiveSession], ended: [LiveSession]) -> some View {
         HStack(spacing: 12) {
             StatCard(title: L("进行中"), value: String(running.filter { $0.phase.active && $0.phase != .needsInput }.count), detail: "", icon: SessionPhase.working.symbol, accent: Palette.accent)
             StatCard(title: L("等待输入"), value: String(running.filter { $0.phase == .needsInput }.count), detail: "", icon: SessionPhase.needsInput.symbol, accent: Palette.warn)

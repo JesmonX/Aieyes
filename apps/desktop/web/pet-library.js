@@ -51,6 +51,7 @@ window.AieyesPetLibrary = (() => {
   async function importPet(input) {
     if (library.busy) return;
     input = input.trim();if (!input) {retryAction = null;library.error = AieyesI18n.t("请填写链接、npx 命令或 npm 包名，或选择本地文件。");status();root?.querySelector('#pet-import-input')?.focus();return;}
+    const atSubmission = library.input;
     library.busy = true;retryAction = null;library.lastInput = input;library.error = '';library.status = AieyesI18n.t("正在识别并导入桌宠…");status();
     try {
       const result = await api('pets.import', { input });if (result.error) throw new Error(result.error);
@@ -61,7 +62,7 @@ window.AieyesPetLibrary = (() => {
       if (result.digimon) window.AieyesDigimonSettings?.update?.(result.digimon);
       else void window.AieyesDigimonSettings?.refresh?.();
       await refresh(true);
-    } catch (error) {library.error = String(error.message ?? error);library.status = '';retryAction = () => importPet(input);retryKind = 'import';} finally
+    } catch (error) {library.error = String(error.message ?? error);library.status = '';retryAction = () => importPet(library.input === atSubmission ? input : library.input);retryKind = 'import';} finally
     {library.busy = false;status();}
   }
   async function select(libraryId) {

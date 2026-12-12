@@ -19,6 +19,9 @@
   }
   // Split headings and localized labels do not always contain the full search title.
   const targets = new Map([
+    ["我的桌宠", '#pet-library'],
+    ["导入桌宠", '#pet-import-form'],
+    ["数码兽桌宠（实验性）", '#digimon-settings'],
     ["服务器前台", '#field-serverForegroundRefreshSeconds'],
     ["服务器后台", '#field-serverRefreshSeconds'],
     ["网络代理", '#field-appMode'],
@@ -35,7 +38,7 @@
       const text = AieyesI18n.t(pendingTitle);
       const target = targets.get(pendingTitle);
       const label = (target && root.querySelector(target)) || [...root.querySelectorAll('label,h2,h3,legend,button,summary')].find((el) => el.textContent.trim().startsWith(text));
-      mark(label?.closest('.form-row,.setting-row,section,fieldset,.card') ?? label);
+      mark(label?.matches('form') ? label : label?.closest('.form-row,.setting-row,section,fieldset,.card') ?? label);
     }
     pendingTitle = pendingSection = null;
   }

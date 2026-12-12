@@ -57,7 +57,7 @@ impl Engine {
             "channels.pair" => config::begin_pairing(&self.store),
             "channels.unpair" => config::unpair(&self.store, &params),
             "channels.sessions" => db::session_list(&self.store),
-            "channels.commands" => db::command_list(&self.store),
+            "channels.commands" => db::command_list(&self.store, &params),
             "channels.retry" => db::retry(&self.store, &params),
             "channels.cancel" => db::cancel(&self.store, &params),
             "channels.automation.take" => control::take_automation(&self.store),

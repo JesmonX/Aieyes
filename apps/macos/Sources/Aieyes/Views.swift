@@ -521,9 +521,11 @@ struct RootView: View, Equatable {
             Group { Picker(L("时间范围"), selection: Binding(get: { filters.rangeChoice }, set: { filters.rangeChoice = $0 })) { Text(L("今日")).tag("1"); Text(L("最近 7 天")).tag("7"); Text(L("最近 30 天")).tag("30"); Text(L("最近 90 天")).tag("90"); Text(L("最近一年")).tag("365"); Text(L("所有")).tag("all"); Text(L("自定义日期")).tag("custom") }.labelsHidden().fixedSize() }
         }.controlSize(.regular)
         activeFilters
+        if scope == "analysis" { AnalysisQueryNotice(model: model) }
+        let displayed = scope == "analysis" ? model.appliedAnalysisFilters ?? filters : filters
 
         HStack(alignment: .firstTextBaseline) {
-            Text(filters.isToday ? L("今日概览") : L("使用概览")).font(.system(size: compact ? DesignTokens.fontPanelOverview : DesignTokens.fontTitle, weight: DesignTokens.weightStrong)); RefreshIndicator(model: model, key: "scan")
+            Text(displayed.isToday ? L("今日概览") : L("使用概览")).font(.system(size: compact ? DesignTokens.fontPanelOverview : DesignTokens.fontTitle, weight: DesignTokens.weightStrong)); RefreshIndicator(model: model, key: "scan")
             Spacer()
         }
         if filters.dateRange?.kind == "custom" {
@@ -548,10 +550,10 @@ struct RootView: View, Equatable {
                 DisclosureGroup(filters.dateRange == nil ? L("近 {0} 天趋势与每日明细" , max(7, filters.days)) : L("所选日期趋势与每日明细"), isExpanded: $trendExpanded) { UsageChart(days: recentDays, rows: recentRows, cost: false, modelNames: usageDashboard.modelDisplayNames ?? [:]).equatable().frame(minHeight: 220); DailyUsage(days: recentDays, rows: recentRows, compact: true, modelNames: usageDashboard.modelDisplayNames ?? [:]).equatable() }.font(AppFont.secondary)
                 Button { model.showDetailPage?("agent") } label: { Text(L("用量详情")).frame(maxWidth: .infinity) }.buttonStyle(.aieyes).accessibilityLabel(L("打开用量详情"))
             } else {
-                HStack { Text(filters.isToday ? L("近 7 天趋势") : L("使用趋势")).font(AppFont.section); Spacer(); Picker(L("统计指标"), selection: $costMode) { Text("Token").tag(false); Text(L("API 等价成本")).tag(true) }.pickerStyle(.segmented).frame(width: 230) }
+                HStack { Text(displayed.isToday ? L("近 7 天趋势") : L("使用趋势")).font(AppFont.section); Spacer(); Picker(L("统计指标"), selection: $costMode) { Text("Token").tag(false); Text(L("API 等价成本")).tag(true) }.pickerStyle(.segmented).frame(width: 230) }
                 ChartPairLayout { trendSurface; modelSurface }
                 Surface(title: L("每日明细")) { DailyUsage(days: usageDashboard.trendDays, rows: usageDashboard.dayModels, compact: false, cost: costMode, modelNames: usageDashboard.modelDisplayNames ?? [:]).equatable() }
-                Surface(title: filters.dateRange == nil ? L("过去 365 天") : L("所选日期用量")) { if filters.dateRange == nil { Heatmap(days: usageDashboard.heatmap, cost: costMode).equatable() } else { YearlyHeatmaps(days: usageDashboard.heatmap, cost: costMode) } }
+                Surface(title: displayed.dateRange == nil ? L("过去 365 天") : L("所选日期用量")) { if displayed.dateRange == nil { Heatmap(days: usageDashboard.heatmap, cost: costMode).equatable() } else { YearlyHeatmaps(days: usageDashboard.heatmap, cost: costMode) } }
             }
         }
     }
@@ -2324,6 +2326,31 @@ struct OverlayScrollStyle: NSViewRepresentable {
     }
     func makeNSView(context: Context) -> Anchor { Anchor() }
     func updateNSView(_ view: Anchor, context: Context) { view.configure() }
+}
+
+private struct AnalysisQueryNotice: View {
+    @SurfaceModel var model: AppModel
+    var body: some View {
+        if model.dashboardPending {
+            if let applied = model.appliedAnalysisFilters, applied != model.analysisFilters {
+                Text(L("正在更新，仍显示上一结果：") + model.appliedScope).font(AppFont.secondary)
+            }
+        } else if let error = model.analysisError {
+            VStack(alignment: .leading, spacing: 6) {
+                if model.appliedAnalysisFilters != nil {
+                    Text(L("更新失败，仍显示上一结果：") + model.appliedScope)
+                        .foregroundStyle(Palette.warn).fixedSize(horizontal: false, vertical: true)
+                }
+                ErrorNotice(message: error)
+                HStack {
+                    Button(L("重试")) { Task { await model.reload() } }
+                    if let applied = model.appliedAnalysisFilters, applied != model.analysisFilters {
+                        Button(L("恢复已应用筛选")) { model.updateFilters(applied, scope: "analysis", resetDependents: false) }
+                    }
+                }
+            }.font(AppFont.secondary)
+        }
+    }
 }
 
 struct RefreshIndicator: View {
