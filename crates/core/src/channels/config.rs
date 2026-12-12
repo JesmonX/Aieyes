@@ -145,6 +145,17 @@ pub(super) fn save(store: &Store, input: &Value) -> Result<Value> {
         secret.is_some() || app_id == c.app_id && !c.secret_ref.is_empty(),
         "请输入飞书 App Secret"
     );
+    let allow_terminal = input["allowTerminal"].as_bool().unwrap_or(c.allow_terminal);
+    // A no-op must not rotate the epoch, invalidate pending work or consume a pairing code.
+    if app_id == c.app_id
+        && enabled == c.enabled
+        && allow_terminal == c.allow_terminal
+        && secret.is_none_or(|value| {
+            credentials::read_channel(&c.secret_ref).is_ok_and(|saved| saved == value)
+        })
+    {
+        return status(store);
+    }
     let old_ref = c.secret_ref.clone();
     let old_epoch = c.epoch.clone();
     let changed_app = app_id != c.app_id;
@@ -162,7 +173,7 @@ pub(super) fn save(store: &Store, input: &Value) -> Result<Value> {
     c.secret_ref = next_ref.clone();
     c.app_id = app_id.to_owned();
     c.enabled = enabled;
-    c.allow_terminal = input["allowTerminal"].as_bool().unwrap_or(false);
+    c.allow_terminal = allow_terminal;
     c.revision += 1;
     // Every edit invalidates transport credentials and commands from the old configuration.
     c.epoch = random_id()?;

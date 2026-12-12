@@ -9,16 +9,32 @@
   const panel = () => document.querySelector('#settings-panel');
   function mark(element) {
     if (!element) return;
-    element.scrollIntoView({ block: 'center', behavior: 'instant' });
+    for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+      if (parent.matches('details:not([open])')) parent.open = true;
+    }
+    const control = [...element.querySelectorAll('input,button,summary,select,textarea')].find(el => !el.disabled && el.tabIndex >= 0 && el.getClientRects().length);
+    control?.focus({ preventScroll: true });
+    element.scrollIntoView({ block: element.offsetHeight > innerHeight / 2 ? 'start' : 'center', behavior: 'instant' });
     window.AieyesMotion?.highlight?.(element);
   }
+  // Split headings and localized labels do not always contain the full search title.
+  const targets = new Map([
+    ["服务器前台", '#field-serverForegroundRefreshSeconds'],
+    ["服务器后台", '#field-serverRefreshSeconds'],
+    ["网络代理", '#field-appMode'],
+    ["会话提示音", '[name=needsInputSound]'],
+    ["订阅额度重置提醒", '[name=unexpectedResetNotification]'],
+    ["服务器告警", '[name=serverAlertsEnabled]'],
+    ["本次更新", '[data-settings-section=release-notes]']
+  ]);
   // A search hit lands on the row or card that carries the setting's label.
   function reveal() {
     const root = panel();if (!root) return;
     if (pendingSection) mark(root.querySelector(`[data-settings-section="${CSS.escape(pendingSection)}"]`));
     else if (pendingTitle) {
       const text = AieyesI18n.t(pendingTitle);
-      const label = [...root.querySelectorAll('label,h2,h3,legend,button,summary')].find((el) => el.textContent.trim().startsWith(text));
+      const target = targets.get(pendingTitle);
+      const label = (target && root.querySelector(target)) || [...root.querySelectorAll('label,h2,h3,legend,button,summary')].find((el) => el.textContent.trim().startsWith(text));
       mark(label?.closest('.form-row,.setting-row,section,fieldset,.card') ?? label);
     }
     pendingTitle = pendingSection = null;
@@ -35,7 +51,7 @@
   function open(row) {
     if (!row) return;
     state.settingsSearch = '';pendingTitle = row.category === 'general' ? row.title : null;
-    void openSettings({ category: row.category, section: row.page ?? undefined }).then(reveal);
+    void openSettings({ category: row.category, provider: row.provider, section: row.page ?? undefined }).then(reveal);
   }
   window.AieyesSettingsPages = {
     register(key, page) {pages.set(key, page);},
@@ -48,8 +64,20 @@
     bind(category, page) {
       const input = document.querySelector('#settings-search');
       if (input) {
+        const list = document.querySelector('#settings-search-results');
+        list.onkeydown = event => {
+          const button = event.target.closest('[data-settings-result]');
+          if (!button) return;
+          if (event.key === 'Escape') {
+            event.preventDefault();event.stopPropagation();input.value = '';state.settingsSearch = '';results();input.focus();
+          } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+            event.preventDefault();
+            (event.key === 'ArrowUp' ? button.previousElementSibling ?? input : button.nextElementSibling ?? button).focus();
+          }
+        };
         input.oninput = () => {state.settingsSearch = input.value;results();};
         input.onkeydown = (event) => {
+          if (event.isComposing) return;
           if (event.key === 'Enter') {event.preventDefault();open(results()[0]);}
           else if (event.key === 'Escape' && input.value) {event.preventDefault();event.stopPropagation();input.value = '';state.settingsSearch = '';results();}
           else if (event.key === 'ArrowDown') {const first = document.querySelector('[data-settings-result]');if (first) {event.preventDefault();first.focus();}}

@@ -52,6 +52,10 @@ private struct ChatChannelJobResponse: Decodable { var job: ChatChannelJob? }
     @Published private(set) var sessions: [ChatChannelSession] = []
     @Published private(set) var pairing: ChatChannelPairing?
     @Published private(set) var error: String?
+    @Published private(set) var refreshError: String?
+    @Published private(set) var statusUnavailable = false
+    private var generation = 0
+    func dismissError() { error = nil }
     @Published private(set) var busy = false
     var settingsVisible = false
     private weak var model: AppModel?
@@ -90,24 +94,44 @@ private struct ChatChannelJobResponse: Decodable { var job: ChatChannelJob? }
     }
     func refresh() async {
         guard !refreshing else { return }
-        refreshing = true; defer { refreshing = false }
+        refreshing = true
+        let version = generation
+        defer {
+            refreshing = false
+            // An action committed during this poll. Its own refresh was coalesced.
+            if version != generation { Task { await self.refresh() } }
+        }
+        var failures: [String] = []
         do {
             let value: ChatChannelStatus = try await client.call("channels.status")
+            guard version == generation else { return }
             if value != status { status = value }
             if value.paired { pairing = nil }
-            if settingsVisible {
+            statusUnavailable = false
+        } catch {
+            guard version == generation else { return }
+            statusUnavailable = true
+            failures.append(L("连接状态") + " · " + error.localizedDescription)
+        }
+        if settingsVisible {
+            do {
                 let rows: ChatChannelCommands = try await client.call("channels.commands")
-                let targets: ChatChannelSessions = try await client.call("channels.sessions")
+                guard version == generation else { return }
                 if rows.commands != commands { commands = rows.commands }
+            } catch { failures.append(L("渠道指令") + " · " + error.localizedDescription) }
+            do {
+                let targets: ChatChannelSessions = try await client.call("channels.sessions")
+                guard version == generation else { return }
                 if targets.sessions != sessions { sessions = targets.sessions }
-            }
-            error = nil
-        } catch { self.error = error.localizedDescription }
+            } catch { failures.append(L("可关联会话") + " · " + error.localizedDescription) }
+        }
+        guard version == generation else { return }
+        refreshError = failures.isEmpty ? nil : failures.joined(separator: "\n")
     }
     func configure(revision: Int, enabled: Bool, appID: String, secret: String, allowTerminal: Bool) async throws {
         busy = true; defer { busy = false }
         let value: ChatChannelStatus = try await client.call("channels.configure", params: ["revision": revision, "enabled": enabled, "appId": appID, "appSecret": secret, "allowTerminal": allowTerminal])
-        status = value; pairing = nil; error = nil
+        generation += 1; status = value; pairing = nil; error = nil
         await refresh()
     }
     func pair() async {
@@ -116,12 +140,13 @@ private struct ChatChannelJobResponse: Decodable { var job: ChatChannelJob? }
         do { pairing = try await client.call("channels.pair"); error = nil }
         catch { self.error = error.localizedDescription }
     }
-    func unpair() async {
-        guard !busy, let status else { return }
+    func unpair(revision: Int) async {
+        guard !busy, !statusUnavailable else { return }
         busy = true; defer { busy = false }
         do {
-            self.status = try await client.call("channels.unpair", params: ["revision": status.revision])
-            pairing = nil; commands = []; error = nil
+            self.status = try await client.call("channels.unpair", params: ["revision": revision])
+            generation += 1; pairing = nil; error = nil
+            await refresh()
         } catch { self.error = error.localizedDescription }
     }
     func update(_ command: ChatChannelCommand, retry: Bool) async {
@@ -129,7 +154,7 @@ private struct ChatChannelJobResponse: Decodable { var job: ChatChannelJob? }
         busy = true; defer { busy = false }
         do {
             let _: ChatChannelEmpty = try await client.call(retry ? "channels.retry" : "channels.cancel", params: ["id": command.id])
-            error = nil; await refresh()
+            generation += 1; error = nil; await refresh()
         } catch { self.error = error.localizedDescription }
     }
     private func automation() async {

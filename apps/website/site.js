@@ -75,7 +75,11 @@ const menu=document.querySelector('.menu-toggle'),nav=document.querySelector('#n
 function closeMenu(){menu?.setAttribute('aria-expanded','false');nav?.classList.remove('open');}
 menu?.addEventListener('click',()=>{const open=menu.getAttribute('aria-expanded')!=='true';menu.setAttribute('aria-expanded',String(open));nav.classList.toggle('open',open);});
 nav?.querySelectorAll('a').forEach(link=>link.addEventListener('click',closeMenu));
-document.addEventListener('keydown',event=>{if(event.key==='Escape')closeMenu();});
+document.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&menu?.getAttribute('aria-expanded')==='true'){
+    closeMenu();menu.focus({preventScroll:true});
+  }
+});
 document.querySelector('[data-language]')?.addEventListener('click',event=>{const link=event.currentTarget;link.hash=location.hash;});
 const dialog=document.querySelector('#image-dialog');
 let opener=null;
@@ -119,11 +123,15 @@ async function startStage(root){
   const frameHeight=name=>data.surfaces[name].height+(name==='main'?28:0);
   image.closest('picture')?.replaceWith(image);
 
+  const screenshots=new Set(['overview','analytics','servers','panel']);
+  const tourStops=()=>platform==='windows'&&frames[surface]?.failed
+    ? group().stops.filter(stop=>screenshots.has(stop.id)) : group().stops;
   function describe(){
-    const stops=group().stops,index=stops.findIndex(stop=>stop.id===state().stop),count=number=>String(number).padStart(2,'0');
+    const stops=tourStops(),index=stops.findIndex(stop=>stop.id===state().stop),count=number=>String(number).padStart(2,'0');
     $('.tour-count').textContent=`${count(index+1)} / ${count(stops.length)}`;
     $('.tour-title strong').textContent=stops[index].title;$('.tour-text').textContent=stops[index].text;
-    $('.stage-note').textContent=platform==='macos'?data.text.native:data.text.live;
+    $('.stage-note').textContent=platform==='macos'?data.text.native:frames[surface]?.failed?data.text.failed:data.text.live;
+    root.querySelectorAll('[data-tour-step]').forEach(button=>button.disabled=stops.length<2);
   }
   function showNative(){
     const token=++paint,name=current[surface],next=address(name),{width,height}=group();
@@ -144,12 +152,16 @@ async function startStage(root){
     return [width,height];
   }
   function fallback(){
-    const [width,height]=poster();
+    const [src,width,height]=data.poster[surface],id=state().stop;
+    const url=new URL(src,location.href);
+    url.pathname=url.pathname.replace(/windows-(overview|panel)\.webp$/,'windows-'+id+'.webp');
+    Object.assign(image,{src:url.href,width,height,alt:state().title+' — Windows',hidden:false});
     screen.style.aspectRatio=`${width}/${height}`;
-    status.textContent=data.text.failed;status.hidden=false;stage.dataset.mode='image';
+    status.hidden=true;stage.dataset.mode='image';
   }
   function showLive(){
     let frame=frames[surface];
+    if(frame?.failed){fallback();return;}
     if(!frame){
       const element=document.createElement('iframe');
       Object.assign(element,{className:'stage-frame',title:data.text.frame,width:group().width,height:frameHeight(surface)});
@@ -161,11 +173,11 @@ async function startStage(root){
     }else if(frame.ready&&frame.asked!==current[surface]){
       frame.asked=current[surface];frame.element.contentWindow.AieyesDemo.go(state().app);
     }
-    if(frame.failed){fallback();return;}
     if(!frame.ready&&current[surface]===group().initial)poster();else image.hidden=true;
     status.textContent=data.text.loading;status.hidden=frame.ready;
   }
   function paintStage(){
+    if(platform==='windows'&&frames[surface]?.failed&&!screenshots.has(state().stop))current[surface]=group().initial;
     stage.dataset.surface=surface;
     surfaceButtons.forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.surfaceTab===surface)));
     for(const [name,frame] of Object.entries(frames))frame.element.hidden=frame.failed||platform!=='windows'||name!==surface;
@@ -176,7 +188,7 @@ async function startStage(root){
     fit();
   }
   function show(nextSurface,name){surface=nextSurface;current[surface]=name;paintStage();}
-  function step(delta){const stops=group().stops,index=stops.findIndex(stop=>stop.id===state().stop);show(surface,stops[(index+delta+stops.length)%stops.length].state);}
+  function step(delta){const stops=tourStops(),index=stops.findIndex(stop=>stop.id===state().stop);show(surface,stops[(index+delta+stops.length)%stops.length].state);}
   // The frame keeps the window's real size and is scaled to the stage, so its layout matches the app.
   function fit(){stage.style.setProperty('--stage-scale',String(screen.clientWidth/group().width));}
   new ResizeObserver(fit).observe(screen);
@@ -196,7 +208,7 @@ async function startStage(root){
   window.AieyesDemoHost={
     ready(frameWindow,view){
       const name=owner(frameWindow);if(!name)return;
-      const frame=frames[name];frame.ready=true;frame.element.classList.add('is-ready');
+      const frame=frames[name];if(frame.failed)return;frame.ready=true;frame.element.classList.add('is-ready');
       // The visitor may have moved on while the frame was starting.
       if(frame.asked!==current[name]){frame.asked=current[name];frameWindow.AieyesDemo.go(data.surfaces[name].states[current[name]].app);}
       else follow(name,view);

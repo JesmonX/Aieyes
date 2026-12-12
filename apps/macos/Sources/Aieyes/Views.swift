@@ -458,17 +458,22 @@ struct RootView: View, Equatable {
     private var footer: some View { SurfaceFooter(model: model, compact: compact, activePage: activePage) }
     @ViewBuilder private var agentContent: some View {
         WhatsNewBanner(service: model.outbound) { model.openWhatsNew() }
-        if model.settings.sources.isEmpty && model.settings.accounts.isEmpty { connectionGuide }
-        // One chip row (not ViewThatFits) so the sliding selection has a single matched source.
-        EdgeFadingScroller(selection: filters.provider, edgeControls: true) { HStack(spacing: 4) { agentButtons }.motion(.spring, value: filters.provider) }
-        sessionStrip
-        Surface(spacing: 6, padding: 12) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing:24) { todayHeading; todayReading; Spacer(minLength:8); analysisAction }
-                VStack(alignment:.leading,spacing:8) { HStack { todayHeading; Spacer(); analysisAction }; todayReading }
+        let needsSetup = model.settings.sources.isEmpty && model.settings.accounts.isEmpty && !hasUsageData && displayedQuotaAccounts.isEmpty
+        if needsSetup {
+            connectionGuide
+            sessionStrip
+        } else {
+            // One chip row (not ViewThatFits) so the sliding selection has a single matched source.
+            EdgeFadingScroller(selection: filters.provider, edgeControls: true) { HStack(spacing: 4) { agentButtons }.motion(.spring, value: filters.provider) }
+            sessionStrip
+            Surface(spacing: 6, padding: 12) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing:24) { todayHeading; todayReading; Spacer(minLength:8); analysisAction }
+                    VStack(alignment:.leading,spacing:8) { HStack { todayHeading; Spacer(); analysisAction }; todayReading }
+                }
             }
+            quotaSection
         }
-        quotaSection
         if !model.runningEstimates.isEmpty { Button(model.samplingSummary + L(" · 管理采样")) { model.openSettings(.init(category: "general", section: "advanced")) }.font(AppFont.caption) }
     }
     private var todayHeading: some View { HStack(spacing:6) { Text(L("今日用量")).font(AppFont.caption).foregroundStyle(.secondary); RefreshIndicator(model:model,key:"scan") }.fixedSize() }
@@ -573,6 +578,7 @@ struct RootView: View, Equatable {
     }
     private var connectionGuide: some View {
         Surface(title: L("启用你的第一个 Agent")) {
+            Text(L("添加日志目录查看用量，登录账户查看额度。")).font(AppFont.secondary).foregroundStyle(.secondary)
             ViewThatFits(in: .horizontal) {
                 HStack { connectionButtons }
                 VStack(alignment: .leading, spacing: 8) { connectionButtons }
@@ -580,8 +586,8 @@ struct RootView: View, Equatable {
         }
     }
     @ViewBuilder private var connectionButtons: some View {
-        Button(L("接入 Agent"), systemImage: "folder") { model.openSettings(.init(section: "machines")) }.buttonStyle(.aieyesPrimary).controlSize(.large)
-        Button(L("配置向导"), systemImage: "checklist") { model.showDetailPage?("setup") }
+        Button(L("配置向导"), systemImage: "checklist") { model.showDetailPage?("setup") }.buttonStyle(.aieyesPrimary).controlSize(.large)
+        Button(L("手动设置"), systemImage: "folder") { model.openSettings(.init(section: "machines")) }
     }
     @ViewBuilder private var activeFilters: some View {
         if hasActiveFilters || !filters.isToday {
@@ -738,7 +744,7 @@ struct RootView: View, Equatable {
     }
     private var filteredHosts: [Host] {
         let now = Date().timeIntervalSince1970, view = currentServerView
-        return model.settings.monitoredHosts.filter { host in ServerView.matches(view, host: host, result: model.hosts.first { $0.id == host.id }, now: now) }
+        return model.settings.monitoredHosts.filter { host in ServerView.matches(view, host: host, result: model.hosts.first { $0.id == host.id }, now: now, staleAfter: model.hostStaleAfter) }
     }
     private func serverButton(_ id: String, title: String, count: Int? = nil) -> some View {
         Button { serverView = id } label: {
@@ -752,7 +758,7 @@ struct RootView: View, Equatable {
         return EdgeFadingScroller(selection: currentServerView) {
             HStack(spacing: 4) {
                 serverButton("all", title: L("全部"))
-                serverButton("errors", title: L("异常"), count: hosts.filter { host in ServerView.issue(host, model.hosts.first { $0.id == host.id }, now: now) }.count)
+                serverButton("errors", title: L("异常"), count: hosts.filter { host in ServerView.issue(host, model.hosts.first { $0.id == host.id }, now: now, staleAfter: model.hostStaleAfter) }.count)
                 serverButton("paused", title: L("已暂停"), count: hosts.filter { !$0.enabled }.count)
                 if !hosts.isEmpty { Divider().frame(height: 16).padding(.horizontal, 2) }
                 ForEach(hosts) { host in serverButton(host.id, title: host.name.isEmpty ? host.target : host.name) }
@@ -781,7 +787,7 @@ struct RootView: View, Equatable {
         }
         let trendGap = model.hostTrendGap
         ForEach(filteredHosts) { host in
-            ServerHistoryCard(outbound: model.outbound, host: host, result: model.hosts.first(where: { $0.id == host.id }), compact: compact, gap: trendGap, onRefresh: { Task { await model.sampleHosts(hostID: host.id) } }, onSettings: { model.openSettings(.init(category: "servers", hostID: host.id)) })
+            ServerHistoryCard(outbound: model.outbound, host: host, result: model.hosts.first(where: { $0.id == host.id }), compact: compact, gap: trendGap, staleAfter: model.hostStaleAfter, onRefresh: { Task { await model.sampleHosts(hostID: host.id) } }, onSettings: { model.openSettings(.init(category: "servers", hostID: host.id)) })
         }
     }
 }
@@ -790,10 +796,10 @@ struct RootView: View, Equatable {
 /// surface snapshot, so this view observes the service that reads it.
 private struct ServerHistoryCard: View {
     @ObservedObject var outbound: OutboundEventService
-    var host: Host, result: HostResult?, compact: Bool, gap: Double
+    var host: Host, result: HostResult?, compact: Bool, gap: Double, staleAfter: Double
     var onRefresh: () -> Void, onSettings: () -> Void
     var body: some View {
-        ServerCard(host: host, result: result, trend: HostTrend(minutes: outbound.history[host.id] ?? [], gap: gap), compact: compact, onRefresh: onRefresh, onSettings: onSettings).equatable()
+        ServerCard(host: host, result: result, trend: HostTrend(minutes: outbound.history[host.id] ?? [], gap: gap), compact: compact, staleAfter: staleAfter, onRefresh: onRefresh, onSettings: onSettings).equatable()
     }
 }
 
@@ -1488,16 +1494,19 @@ private struct QuotaGroupSection<Content: View>: View {
                     HStack(spacing: 7) {
                         Image(systemName: "chevron.right").font(AppFont.caption).rotationEffect(.degrees(expanded ? 90 : 0))
                         Circle().fill(Palette.category(provider)).frame(width: 7, height: 7)
-                        Text(CoreContract.quotaProviderName(provider)).font(AppFont.secondary.weight(.medium))
+                        Text(CoreContract.quotaProviderName(provider)).font(AppFont.secondary.weight(.medium)).lineLimit(1)
                         Spacer(minLength: 0)
-                        Text(L("{0} 个账户" , accountCount)).font(AppFont.caption).foregroundStyle(.secondary)
+                        Text(L("{0} 个账户" , accountCount)).font(AppFont.caption).foregroundStyle(.secondary).fixedSize()
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain).focused($headerFocused)
                     .accessibilityLabel(CoreContract.quotaProviderName(provider) + L("，{0} 个账户，" , accountCount) + (expanded ? L("折叠") : L("展开")))
                 if !failures.isEmpty || showingFailures {
                     Button { openingSettings = false; showingFailures.toggle() } label: {
-                        Label(L("{0} 个账户查询失败" , failures.count), systemImage: "exclamationmark.triangle").font(AppFont.caption).foregroundStyle(Palette.warn)
-                    }.buttonStyle(.plain).focused($failureButtonFocused).help(L("查看失败原因与重试"))
+                        Label(String(failures.count), systemImage: "exclamationmark.triangle")
+                            .font(AppFont.caption).foregroundStyle(Palette.warn).fixedSize()
+                            .accessibilityLabel(L("{0} 个账户查询失败", failures.count))
+                    }.buttonStyle(.plain).focused($failureButtonFocused)
+                        .help(L("{0} 个账户查询失败", failures.count) + " · " + L("查看失败原因与重试"))
                         .opacity(failures.isEmpty ? 0 : 1).disabled(failures.isEmpty).accessibilityHidden(failures.isEmpty)
                         .popover(isPresented: $showingFailures) { failureList }
                 }
@@ -1705,6 +1714,7 @@ struct QuotaCard: View, Equatable {
     }
     private var agyWindows: some View {
         VStack(alignment: .leading, spacing: 12) {
+            Text(L("剩余额度")).font(AppFont.caption).foregroundStyle(.secondary)
             ForEach(agyGroups, id: \.self) { group in
                 VStack(alignment: .leading, spacing: 7) {
                     HStack(spacing: 5) {
@@ -1888,15 +1898,16 @@ struct QuotaCard: View, Equatable {
 }
 
 struct ServerCard: View, Equatable {
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.host == rhs.host && lhs.result == rhs.result && lhs.compact == rhs.compact && lhs.trend == rhs.trend }
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.host == rhs.host && lhs.result == rhs.result && lhs.compact == rhs.compact && lhs.trend == rhs.trend && lhs.staleAfter == rhs.staleAfter }
     var host: Host, result: HostResult?, compact: Bool
     /// Minute history behind the sparklines; empty until the first read.
     var trend = HostTrend()
+    var staleAfter: Double
     var onRefresh: () -> Void = {}
     var onSettings: () -> Void = {}
     @AppStorage private var expanded: Bool
-    init(host: Host, result: HostResult?, trend: HostTrend = HostTrend(), compact: Bool, onRefresh: @escaping () -> Void = {}, onSettings: @escaping () -> Void = {}) {
-        self.host = host; self.result = result; self.trend = trend; self.compact = compact; self.onRefresh = onRefresh; self.onSettings = onSettings
+    init(host: Host, result: HostResult?, trend: HostTrend = HostTrend(), compact: Bool, staleAfter: Double = 10, onRefresh: @escaping () -> Void = {}, onSettings: @escaping () -> Void = {}) {
+        self.host = host; self.result = result; self.trend = trend; self.compact = compact; self.staleAfter = staleAfter; self.onRefresh = onRefresh; self.onSettings = onSettings
         _expanded = AppStorage(wrappedValue: false, NativePanelKey.expansion(.server, id: host.id, compact: compact))
     }
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
@@ -2027,7 +2038,7 @@ struct ServerCard: View, Equatable {
         if !host.enabled { return L("已暂停") }
         if result?.error != nil { return L("连接失败") }
         guard let sample = result?.sample else { return L("等待采样") }
-        if date.timeIntervalSince1970 - sample.timestamp > 10 { return L("数据已延迟") }
+        if date.timeIntervalSince1970 - sample.timestamp > staleAfter { return L("数据已延迟") }
         return sample.errors.isEmpty ? L("正常") : L("部分采集失败")
     }
     private func metricKey(_ group: String) -> String { (compact ? "panel." : "detail.") + host.id + ":" + group }
@@ -2153,7 +2164,7 @@ struct ServerResourceSummary: View {
     @ViewBuilder private func gpuMemory(_ gpu: DeviceMetric) -> some View {
         if host.shows("gpuMemory") {
             ResourceStrip(title: L("显存"), percent: Format.capacityPercent(gpu.memoryUsedMiB, gpu.memoryTotalMiB),
-                          detail: Format.capacityPair(gpu.memoryUsedMiB.map { $0 * 1048576 }, gpu.memoryTotalMiB.map { $0 * 1048576 }), tint: Palette.category("gpu"))
+                          detail: gpu.memoryUsedMiB == nil && (gpu.memoryTotalMiB ?? 0) <= 0 ? L("暂无读数") : Format.capacityPair(gpu.memoryUsedMiB.map { $0 * 1048576 }, gpu.memoryTotalMiB.map { $0 * 1048576 }), tint: Palette.category("gpu"))
         }
     }
     /// Utilization sized to its own label so it never truncates; the memory strip takes the rest.
@@ -2220,7 +2231,10 @@ struct ResourceStrip: View {
     private var fullTitle: String { accessibilityTitle ?? title }
     private var highLoad: Bool { warnHigh && (value ?? 0) >= 90 }
     private var value: Double? { percent.flatMap { $0.isFinite ? min(100, max(0, $0)) : nil } }
-    private var label: String { (detail.isEmpty ? "" : detail + " · ") + (value.map { String(format: "%.0f%%", $0) } ?? "—") }
+    private var label: String {
+        guard let value else { return detail.isEmpty ? "—" : detail }
+        return (detail.isEmpty ? "" : detail + " · ") + String(format: "%.0f%%", value)
+    }
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
         let _ = interfaceLanguage;

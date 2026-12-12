@@ -40,8 +40,9 @@ enum SettingsIndex {
         /// Extra terms that are not part of the label, such as the English name of a feature.
         /// They are matched, never displayed, so Chinese ones are raw strings outside the catalog.
         var keywords: [String] = []
+        var provider: String? = nil
         var id: String { category + "/" + (page ?? "") + "/" + title }
-        var destination: SettingsDestination { SettingsDestination(category: category, section: page) }
+        var destination: SettingsDestination { SettingsDestination(category: category, provider: provider, section: page) }
         /// Where the setting lives, e.g. "设置 › 通知".
         var path: String {
             guard category == "general", let page else { return SettingsIndex.categoryTitle(category) }
@@ -83,7 +84,7 @@ enum SettingsIndex {
         Entry(title: "服务器后台", category: "general", page: "refresh", keywords: ["refresh", "interval", #"间隔"#]),
         Entry(title: "精确计数", category: "general", page: "refresh", keywords: ["fork", "history"]),
         Entry(title: "全量重扫", category: "general", page: "refresh", keywords: ["rescan", "history", #"历史记录"#]),
-        Entry(title: "会话提示音", category: "general", page: "notifications", keywords: ["sound"]),
+        Entry(title: "会话提示音", category: "general", page: "notifications", keywords: ["sound", #"声音"#]),
         Entry(title: "额度恢复后自动继续会话（Beta）", category: "general", page: "desktop", keywords: ["quota", "resume", "codex", "tmux"]),
         Entry(title: "订阅额度重置提醒", category: "general", page: "notifications", keywords: ["quota", "reset", "notification"]),
         Entry(title: "系统通知", category: "general", page: "notifications", keywords: ["notification", "permission", #"权限"#]),
@@ -95,8 +96,8 @@ enum SettingsIndex {
         Entry(title: "后台采样", category: "general", page: "advanced", keywords: ["sampling", "estimate", #"估值"#]),
         Entry(title: "检查更新", category: "general", page: "updates", keywords: ["update", "version", #"版本"#]),
         Entry(title: "本次更新", category: "general", page: "updates", keywords: ["release notes", "changelog", #"更新内容"#]),
-        Entry(title: "接入与账户", category: "integrations", keywords: ["agent", "account", "api key", #"登录"#]),
-        Entry(title: "机器与采集", category: "servers", keywords: ["ssh", "host", "server", #"目录"#, #"服务器"#]),
+        Entry(title: "接入与账户", category: "integrations", keywords: ["agent", "account", "api key", #"登录"#, #"密钥"#]),
+        Entry(title: "机器与采集", category: "servers", keywords: ["ssh", "host", "server", "gpu", "import", #"目录"#, #"服务器"#, #"导入"#, #"监控"#]),
         Entry(title: "模型价格", category: "prices", keywords: ["price", "pricing", "mapping", #"映射"#]),
         Entry(title: "定时唤醒", category: "wakeups", keywords: ["wakeup", "schedule"]),
     ] + developmentEntries
@@ -105,6 +106,13 @@ enum SettingsIndex {
     static func search(_ query: String) -> [Entry] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !needle.isEmpty else { return [] }
-        return entries.filter { entry in entry.haystack.contains { $0.lowercased().contains(needle) } }
+        let agents = CoreContract.agentProviders.compactMap { provider -> Entry? in
+            let title = CoreContract.providerNames[provider] ?? provider
+            guard provider.contains(needle) || L(title).lowercased().contains(needle) else { return nil }
+            return Entry(title: title, category: "integrations", provider: provider)
+        }
+        let matches = entries.filter { entry in entry.haystack.contains { $0.lowercased().contains(needle) } }
+        func titleMatch(_ entry: Entry) -> Bool { L(entry.title).lowercased().contains(needle) || entry.title.lowercased().contains(needle) }
+        return agents + matches.filter(titleMatch) + matches.filter { !titleMatch($0) }
     }
 }

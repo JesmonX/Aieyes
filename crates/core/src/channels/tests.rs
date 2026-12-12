@@ -785,6 +785,39 @@ fn approval_commands_require_the_specific_delivered_request_notification() {
 }
 
 #[test]
+fn unchanged_channel_save_preserves_revision_pairing_and_queue() {
+    let (_dir, store, source) = fixture();
+    let c = enabled(&store, true);
+    let row = observe(&store, live(&source, Phase::Complete));
+    ingest(
+        &store,
+        incoming("queued", &format!("/send {} test", row.key), ""),
+    );
+    let before = db::command_list(&store).unwrap();
+    assert_eq!(before["commands"].as_array().unwrap().len(), 1);
+    let save = json!({"enabled":true,"appId":" cli_fixture ","appSecret":"","allowTerminal":false,"revision":c.revision});
+    config::save(&store, &save).unwrap();
+    let after = config::configuration(&store.db).unwrap();
+    assert_eq!(after.revision, c.revision);
+    assert_eq!(after.epoch, c.epoch);
+    assert_eq!(after.owner, c.owner);
+    assert_eq!(db::command_list(&store).unwrap(), before);
+    let (_other_dir, other, _) = fixture();
+    enabled(&other, false);
+    config::begin_pairing(&other).unwrap();
+    config::save(&other, &save).unwrap();
+    let codes: i64 = other
+        .db
+        .query_row(
+            "SELECT COUNT(*) FROM kv WHERE key=?1",
+            [config::PAIR_KEY],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(codes, 1);
+}
+
+#[test]
 fn configuration_invalidation_keeps_uncertain_results_for_local_review() {
     let (_dir, store, source) = fixture();
     let c = enabled(&store, true);

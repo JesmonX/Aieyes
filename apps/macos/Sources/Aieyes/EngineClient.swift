@@ -1311,10 +1311,11 @@ struct AccountFlowResult {
         let detail = busy ? L("同步中…") : failed || !actionFailures.isEmpty ? L("部分失败") : delayed > 0 ? L("{0} 个来源有延迟" , delayed) : ""
         return detail.isEmpty ? prefix : prefix + " · " + detail
     }
+    var hostStaleAfter: Double { ServerView.staleAfter(serverTabVisible ? settings.foregroundInterval : settings.serverRefreshSeconds) }
     var updatedHostCount: Int {
         settings.monitoredHosts.filter(\.enabled).filter { host in
             guard let result = hosts.first(where: { $0.id == host.id }), result.error == nil, let sample = result.sample else { return false }
-            return sample.errors.isEmpty && Date().timeIntervalSince1970 - sample.timestamp <= 10
+            return sample.errors.isEmpty && Date().timeIntervalSince1970 - sample.timestamp <= self.hostStaleAfter
         }.count
     }
     var hasStaleHosts: Bool { updatedHostCount < settings.monitoredHosts.filter(\.enabled).count }
@@ -1507,7 +1508,7 @@ struct AccountFlowResult {
                                  : ServerView.resolve(saved, hostIDs: ids)
         let now = Date().timeIntervalSince1970
         return hosts.filter { host in
-            host.enabled && ServerView.matches(view, host: host, result: self.hosts.first { $0.id == host.id }, now: now)
+            host.enabled && ServerView.matches(view, host: host, result: self.hosts.first { $0.id == host.id }, now: now, staleAfter: self.hostStaleAfter)
         }.map(\.id)
     }
     func sampleHosts(hostID: String? = nil, hostIDs: [String]? = nil) async {

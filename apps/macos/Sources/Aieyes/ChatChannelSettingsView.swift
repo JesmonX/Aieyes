@@ -3,6 +3,7 @@ import SwiftUI
 struct ChatChannelSettingsView: View {
     @ObservedObject var service: ChatChannelService
     @State private var editing = false
+    @State private var unpairing: ChatChannelStatus?
     @AppStorage("aieyes.language") private var language = "zh-CN"
     var body: some View {
         let _ = language
@@ -19,9 +20,17 @@ struct ChatChannelSettingsView: View {
                 HStack {
                     Button(L("配置飞书")) { editing = true }
                     Button(L("创建配对码")) { Task { await service.pair() } }.disabled(!status.enabled || !status.hasSecret || status.paired || service.busy)
-                    if status.paired { Button(L("解除配对")) { Task { await service.unpair() } }.disabled(service.busy) }
-                }
-            } else { ProgressView(L("正在读取聊天渠道…")) }
+                    if status.paired {
+                        Button(L("解除配对"), role: .destructive) { unpairing = status }
+                            .confirmationDialog(L("解除配对？"), isPresented: Binding(get: { unpairing != nil }, set: { if !$0 { unpairing = nil } }), titleVisibility: .visible, presenting: unpairing) { current in
+                                Button(L("解除配对"), role: .destructive) { Task { await service.unpair(revision: current.revision) } }
+                                Button(L("取消"), role: .cancel) {}
+                            } message: { current in
+                                Text(L("待处理指令 {0} 条。解除后须重新配对，未执行指令会取消，待发消息将清除，已提交指令需核对。", current.pending))
+                            }
+                    }
+                }.disabled(service.busy || service.statusUnavailable)
+            } else if !service.statusUnavailable { ProgressView(L("正在读取聊天渠道…")) }
             if let pairing = service.pairing, pairing.expiresAt > Date().timeIntervalSince1970 {
                 Text(L("在飞书中私聊机器人，发送以下指令；配对码 10 分钟内有效。")).font(AppFont.secondary)
                 HStack {
@@ -30,7 +39,14 @@ struct ChatChannelSettingsView: View {
                     Button(L("复制配对指令")) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(pairing.message, forType: .string) }
                 }
             }
-            if let error = service.error { ErrorNotice(message: error, context: L("聊天渠道")) }
+            if let error = service.refreshError {
+                ErrorNotice(message: error, context: L("聊天渠道"))
+                Button(L("重试")) { Task { await service.refresh() } }
+            }
+            if let error = service.error {
+                ErrorNotice(message: error, context: L("聊天渠道"))
+                Button(L("关闭")) { service.dismissError() }
+            }
         }
         Section(L("接入步骤")) {
             Text(L("在飞书开放平台创建企业自建应用并启用机器人。"))
@@ -81,9 +97,11 @@ private struct ChatChannelEditor: View {
     @State private var error: String?
     @State private var loaded = false
     @State private var saving = false
-    private var dirty: Bool { loaded && (enabled != initial.enabled || allowTerminal != initial.allowTerminal || appID != initial.appId || !secret.isEmpty) }
+    private var trimmedID: String { appID.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var dirty: Bool { loaded && (enabled != initial.enabled || allowTerminal != initial.allowTerminal || trimmedID != initial.appId || !secret.isEmpty) }
+    private var canSave: Bool { dirty && !saving && !trimmedID.isEmpty && (!secret.isEmpty || (initial.hasSecret && trimmedID == initial.appId)) }
     private func save() async -> Bool {
-        guard !saving else { return false }
+        guard canSave else { return false }
         saving = true; defer { saving = false }
         do {
             try await service.configure(revision: initial.revision, enabled: enabled, appID: appID.trimmingCharacters(in: .whitespacesAndNewlines), secret: secret, allowTerminal: allowTerminal)
@@ -96,15 +114,18 @@ private struct ChatChannelEditor: View {
             Form {
                 Toggle(L("启用飞书会话控制"), isOn: $enabled)
                 LabeledContent("App ID") { TextField("App ID", text: $appID, prompt: Text(verbatim: "cli_…")).labelsHidden() }
-                LabeledContent("App Secret") { SecureField(initial.hasSecret ? L("已保存，留空保留") : L("输入应用密钥"), text: $secret).labelsHidden() }
+                LabeledContent("App Secret") { SecureField(initial.hasSecret && trimmedID == initial.appId ? L("已保存，留空保留") : L("输入应用密钥"), text: $secret).labelsHidden() }
                 Toggle(L("允许按终端适配输入"), isOn: $allowTerminal)
                 Text(L("优先使用原生接口；终端输入需要准确定位原进程和分屏。桌面锁定、权限不足或定位不明确时保留指令。")).font(AppFont.secondary).foregroundStyle(.secondary)
+                if initial.hasSecret {
+                    Text(L("待处理指令 {0} 条。更改配置会取消未执行指令，清除待发消息。", initial.pending)).font(AppFont.secondary).foregroundStyle(.secondary)
+                }
                 if let error { ErrorNotice(message: error, context: L("配置飞书")) }
             }.formStyle(AdaptiveGroupedFormStyle()).background(OverlayScrollStyle()).textFieldStyle(.aieyes)
             HStack {
                 Spacer()
                 Button(L("取消")) { secret = ""; dismiss() }.keyboardShortcut(.cancelAction)
-                Button(L("保存")) { Task { _ = await save() } }.buttonStyle(.aieyesPrimary).keyboardShortcut(.defaultAction).disabled(saving || appID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!initial.hasSecret && secret.isEmpty))
+                Button(L("保存")) { Task { _ = await save() } }.buttonStyle(.aieyesPrimary).keyboardShortcut(.defaultAction).disabled(!canSave)
             }.padding(20)
         }
         .font(AppFont.body).frame(width: 550, height: EditorLayout.height(420)).aieyesAccent()

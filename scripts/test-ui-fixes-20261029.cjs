@@ -11,8 +11,14 @@ const {fixture}=require('./workspace-ui-fixture.cjs');
  for(const width of [760,900,1120,1440])for(const theme of ['light','dark']){
   await page.setViewportSize({width,height:900});await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;document.querySelectorAll('.settings-disclosure').forEach(d=>d.open=true);},theme);
   const overflow=await page.evaluate(()=>{const group=document.querySelector('.agent-settings-group'),box=group.getBoundingClientRect();return [...group.querySelectorAll('.list-row,input,select,fieldset')].filter(el=>{const r=el.getBoundingClientRect();return r.width>0&&(r.left<box.left-1||r.right>box.right+1)}).map(el=>({class:el.className,tag:el.tagName,left:el.getBoundingClientRect().left,right:el.getBoundingClientRect().right,cardLeft:box.left,cardRight:box.right}));});assert.deepEqual(overflow,[],`settings remain inside card at ${width} ${theme}`);
-  assert(await page.locator('[data-settings-agent]').first().isVisible(),'Added entries remain visible at narrow widths');
-  const clipped=await page.locator('[data-settings-agent] > span').first().evaluate(el=>getComputedStyle(el).clipPath);assert.equal(clipped,'none');
+  const narrow=await page.locator('.agent-settings-layout').evaluate(el=>el.clientWidth<=720);
+  assert.equal(await page.locator('[data-settings-agent]').first().isVisible(),!narrow,'Narrow containers use the picker alone');
+  if(narrow){
+   await page.locator('.agent-more > summary').click();
+   await page.locator('[data-agent-choice=codex]').waitFor();
+   assert.equal(await page.locator('[data-agent-choice=codex] > span').first().evaluate(el=>getComputedStyle(el).clipPath),'none');
+   await page.keyboard.press('Escape');
+  }else assert.equal(await page.locator('[data-settings-agent] > span').first().evaluate(el=>getComputedStyle(el).clipPath),'none');
   await page.screenshot({path:path.join(out,`settings-${width}-${theme}.png`),fullPage:true});
  }
  await page.locator('[data-account-edit]').first().click();

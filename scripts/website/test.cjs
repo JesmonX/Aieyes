@@ -207,6 +207,22 @@ async function checkStage(browser,origin,errors,failed){
       await reaches(()=>document.querySelector('.stage-frame:not([hidden])').contentWindow.AieyesDemo.view().page==='analysis');
       assert.equal((await view()).mode,'live');
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+      // The static fallback has only three main screenshots and one panel screenshot.
+      await page.evaluate(()=>window.AieyesDemoHost.failed(document.querySelector('.stage-frame:not([hidden])').contentWindow));
+      for(const id of ['analytics','servers','overview']){
+        const snapshot=await view();
+        assert.equal(snapshot.mode,'image');
+        assert.equal(snapshot.stop,title(id));
+        assert.equal(snapshot.note,data.text.failed);
+        assert(snapshot.image.endsWith('/windows-'+id+'.webp'));
+        await page.locator('[data-tour-step="1"]').click();
+      }
+      await page.locator('[data-surface-tab=panel]').click();await live();
+      await page.evaluate(()=>window.AieyesDemoHost.failed(document.querySelector('.stage-frame:not([hidden])').contentWindow));
+      assert.equal((await view()).count,'01 / 01');
+      assert(await page.locator('[data-tour-step="1"]').isDisabled());
+      await page.locator('button[data-platform=macos]').click();
+      assert(await page.locator('[data-tour-step="1"]').isEnabled());
       console.log(`Stage passed: ${language}, live Windows frame first, tour, panel, macOS captures.`);
     }finally{await context.close();}
   }
@@ -305,6 +321,10 @@ for(const name of ['README.md','README.zh-CN.md','docs/development.md']){
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'mobile must not overflow horizontally');
       await page.screenshot({path:path.join(qa,`${language}-mobile.png`),fullPage:true});
       await page.screenshot({path:path.join(qa,`${language}-mobile-hero.png`)});
+      await page.locator('.menu-toggle').click();
+      await page.locator('#navigation a').first().focus();
+      await page.keyboard.press('Escape');
+      assert(await page.locator('.menu-toggle').evaluate(el=>el===document.activeElement));
       await page.locator('.menu-toggle').click();assert.equal(await page.locator('.menu-toggle').getAttribute('aria-expanded'),'true');
       await page.locator('#navigation a[href="#overview"]').click();assert.equal(await page.locator('.menu-toggle').getAttribute('aria-expanded'),'false');
       await page.setViewportSize({width:768,height:1024});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'tablet must not overflow horizontally');

@@ -23,7 +23,7 @@
     entry("账户顺序", 'general', 'panel', ["order", "sort", `排序`]),
     entry("显示方式", 'general', 'desktop', ["pet", "tray", `桌面宠物`, `托盘`]),
     entry("桌宠缩放", 'general', 'desktop', ["pet", "scale", `大小`]),
-    entry("显示活跃会话数", 'general', 'desktop', ["pet", "count", `会话数`]),
+    entry("显示活跃会话数", 'general', 'desktop', ["pet", "count", `会话数`], ['linux','macos']),
     entry("托盘图标显示额度圆环", 'general', 'appearance', ["tray", "ring", "quota", `托盘`]),
     entry("登录时启动 Aieyes", 'general', 'system', ["login", "startup", "autostart", `开机`]),
     entry("应用链接", 'general', 'system', ["aieyes://", "link", "url", `命令`]),
@@ -34,7 +34,7 @@
     entry("服务器后台", 'general', 'refresh', ["refresh", "interval", `间隔`]),
     entry("精确计数", 'general', 'refresh', ["fork", "history"]),
     entry("全量重扫", 'general', 'refresh', ["rescan", "history", `历史记录`]),
-    entry("会话提示音", 'general', 'notifications', ["sound"]),
+    entry("会话提示音", 'general', 'notifications', ["sound", `声音`]),
     entry("额度恢复后自动继续会话（Beta）", 'general', 'desktop', ["quota", "resume", "codex", "tmux"], ['linux','macos']),
     entry("订阅额度重置提醒", 'general', 'notifications', ["quota", "reset", "notification"]),
     entry("系统通知", 'general', 'notifications', ["notification", "permission", `权限`]),
@@ -46,8 +46,8 @@
     entry("后台采样", 'general', 'advanced', ["sampling", "estimate", `估值`]),
     entry("检查更新", 'general', 'updates', ["update", "version", `版本`]),
     entry("本次更新", 'general', 'updates', ["release notes", "changelog", `更新内容`]),
-    entry("接入与账户", 'integrations', null, ["agent", "account", "api key", `登录`]),
-    entry("机器与采集", 'hosts', null, ["ssh", "host", "server", `目录`, `服务器`]),
+    entry("接入与账户", 'integrations', null, ["agent", "account", "api key", `登录`, `密钥`]),
+    entry("机器与采集", 'hosts', null, ["ssh", "host", "server", "gpu", "import", `目录`, `服务器`, `导入`, `监控`]),
     entry("模型价格", 'prices', null, ["price", "pricing", "mapping", `映射`]),
     entry("定时唤醒", 'wakeups', null, ["wakeup", "schedule"])
   ];
@@ -58,7 +58,13 @@
   const search = (query) => {
     const needle = String(query ?? '').trim().toLowerCase();
     if (!needle) return [];
-    return entries.filter((row) => (row.category !== 'general' || available(row.page)) && (!row.platforms || row.platforms.includes(platform())) && [row.title, AieyesI18n.t(row.title), pagePath(row.category, row.page), ...row.keywords].some((text) => text.toLowerCase().includes(needle)));
+    const agents = (window.AieyesContract?.agentProviders ?? []).flatMap(provider => {
+      const title = AieyesContract.providers[provider] ?? provider;
+      return [title, AieyesI18n.t(title), provider].some(s => s.toLowerCase().includes(needle)) ? [{ ...entry(title, 'integrations', null), provider }] : [];
+    });
+    const matches = entries.filter((row) => (row.title !== "本次更新" || window.AieyesWhatsNew?.info?.notes) && (row.category !== 'general' || available(row.page)) && (!row.platforms || row.platforms.includes(platform())) && [row.title, AieyesI18n.t(row.title), pagePath(row.category, row.page), ...row.keywords].some((text) => text.toLowerCase().includes(needle)));
+    const byTitle = row => [row.title, AieyesI18n.t(row.title)].some(s => s.toLowerCase().includes(needle));
+    return [...agents, ...matches.filter(byTitle), ...matches.filter(row => !byTitle(row))];
   };
   window.AieyesSettingsIndex = { generalPageKeys, generalPageTitle, categoryTitle, pagePath, available, entries, search };
 })();

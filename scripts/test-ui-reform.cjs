@@ -119,7 +119,7 @@ function fixture(){
    }
    for(const scenario of ['empty','single','multi','long','failure'])for(const theme of ['light','dark']){
     await page.emulateMedia({colorScheme:theme});await page.evaluate(async scenario=>{notify('');reform.scenario=scenario;state.page='agent';state.settings=await api('settings.get');state.provider=state.accountKey=state.sourceId=state.model='';await loadDashboard();if(scenario==='failure'){reform.failures=[{id:'s1',error:'连接失败：模拟 SSH 与日志不可读取'}];await scan();}else{reform.failures=[];await scan();}},scenario);
-    if(scenario==='empty'){assert.equal(await page.locator('.stat').count(),0);assert.equal(await page.locator('.agent-selector').count(),1);assert.equal(await page.locator('.onboarding').count(),1);}
+    if(scenario==='empty'){assert.equal(await page.locator('.stat').count(),0);assert.equal(await page.locator('.agent-selector').count(),0);assert.equal(await page.locator('.onboarding').count(),1);assert(await page.locator('.onboarding .primary[data-guide-open]').isVisible());}
     if(panel&&scenario==='single'){
      await page.screenshot({animations:'disabled',path:path.join(output,'panel-small-layout.png')});
      const footer=await page.locator('.panel-foot').boundingBox();

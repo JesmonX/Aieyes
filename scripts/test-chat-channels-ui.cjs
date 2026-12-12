@@ -29,6 +29,8 @@ function channels(language) {
     const {method, params = {}} = args;f.calls.push({method,params:structuredClone(params)});
     if (method === 'channels.status') return structuredClone(f.status);
     if (method === 'channels.commands') return {commands:structuredClone(f.commands)};
+    if (method === 'channels.sessions' && f.failSessions) throw Error('sessions unavailable');
+    if (method === 'channels.pair' && f.failPair) throw Error('pairing failed');
     if (method === 'channels.sessions') return {sessions:structuredClone(f.sessions)};
     if (method === 'channels.configure') {
       if (f.failSave || params.revision !== f.status.revision) throw Error('聊天渠道配置已变更，请刷新后重试');
@@ -112,6 +114,22 @@ async function pollChannels(page, expected = true) {
       assert.equal(await page.locator('[data-channel-pairing]').innerText(),'');
       assert(await page.locator('[data-channel-pair]').isDisabled());
       assert(await page.locator('[data-channel-configure]').evaluate(el=>el===document.activeElement),'Live status updates preserve the focused action');
+      await page.locator('[data-channel-unpair]').click();
+      assert(await page.locator('#editor[open] button.danger').isVisible());
+      await page.locator('#cancel-editor').click();
+      assert(!await page.evaluate(()=>channelFixture.calls.some(c=>c.method==='channels.unpair')));
+      await page.evaluate(()=>{channelFixture.failSessions=true;channelFixture.status.paired=false;});
+      await pollChannels(page);
+      assert.match(await page.locator('[data-channel-error]').innerText(),/sessions unavailable/);
+      assert.equal(await page.locator('[data-channel-unpair]').count(),0);
+      await page.evaluate(()=>{channelFixture.failSessions=false;channelFixture.failPair=true;});
+      await page.locator('[data-channel-pair]').click();
+      await pollChannels(page);
+      assert.match(await page.locator('[data-channel-error]').innerText(),/pairing failed/);
+      await page.locator('[data-channel-dismiss]').click();
+      assert.equal(await page.locator('[data-channel-error]').innerText(),'');
+      await page.evaluate(()=>{channelFixture.failPair=false;channelFixture.status.paired=true;});
+      await pollChannels(page);
       await page.locator('[data-channel-unpair]').focus();
       await page.evaluate(()=>{channelFixture.status.connection.state='connected';channelFixture.status.paired=false;});
       await pollChannels(page);
@@ -155,6 +173,7 @@ async function pollChannels(page, expected = true) {
       await page.locator('[data-channel-configure]').click();
       await page.locator('#editor[open]').waitFor();
       assert.equal(await page.locator('[name=channelAppSecret]').inputValue(),'');
+      assert(await page.locator('#editor-form button[type=submit]').isDisabled(),'Do not rotate a channel without changes');
       await page.locator('[name=channelAppId]').fill('cli_unsaved');
       await page.evaluate(()=>channelFixture.status.connection.state='reconnecting');
       await pollChannels(page);

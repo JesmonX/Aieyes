@@ -4070,7 +4070,6 @@ enum LocalizationCatalog {
   "内存阈值": "Memory threshold",
   "持续时间": "Duration",
   "{0} 分钟": "{0} min",
-  "使用率高于阈值并持续所选时间后通知一次；回落后再次升高会重新通知。Webhook 的服务器告警使用同样的阈值，检查按服务器刷新间隔进行。": "Notifies once when usage stays above the threshold for the chosen time, and again after it drops and rises. Webhook server alerts use the same thresholds; checks run at the server refresh interval.",
   "事件发生时向接收地址发送一条消息：会话消息包含 Agent、机器与项目文件夹名，额度消息包含账户与额度窗口，服务器消息包含主机与使用率。": "Each event sends one message to the receivers: session messages carry the agent, machine and project folder name; quota messages carry the account and quota windows; server messages carry the host and usage.",
   "接收地址": "Receivers",
   "尚未添加接收地址": "No receivers yet",
@@ -5101,7 +5100,15 @@ enum LocalizationCatalog {
   "生命体征": "Vitals",
   "默认以外的界面风格使用自己的配色和背景，强调色与窗口材质不生效。": "Interface styles other than Default bring their own colors and background, so the accent color and window material do not apply.",
   "界面风格保存失败：": "Could not save interface style: ",
-  "无效的界面风格": "Invalid interface style"
+  "无效的界面风格": "Invalid interface style",
+  "暂无读数": "No reading",
+  "{0} 秒": "{0} s",
+  "手动设置": "Set up manually",
+  "添加日志目录查看用量，登录账户查看额度。": "Add a log directory to see usage. Sign in to see your quota.",
+  "解除配对？": "Unpair this account?",
+  "待处理指令 {0} 条。解除后须重新配对，未执行指令会取消，待发消息将清除，已提交指令需核对。": "Pending commands: {0}. You will need to pair again. Unsent messages will be removed, queued commands cancelled and submitted commands marked for review.",
+  "待处理指令 {0} 条。更改配置会取消未执行指令，清除待发消息。": "Pending commands: {0}. Changing this configuration cancels queued commands and removes unsent messages.",
+  "使用率达到阈值并持续所选时间后通知一次；回落后再次升高会重新通知。Webhook 的服务器告警使用同样的阈值，检查按服务器刷新间隔进行。": "Notifies once when usage stays at or above the threshold for the chosen time, and again after it drops and rises. Webhook server alerts use the same thresholds; checks run at the server refresh interval."
 }
 """#.utf8))) ?? [:]
 }

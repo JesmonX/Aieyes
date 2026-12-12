@@ -66,7 +66,7 @@
     const sessions = (info.sessions ?? []).filter((s) => s.phase !== 'idle');
     const providers = [...new Set(sessions.map((s) => AieyesUI.agentProvider(s.provider)))].sort();
     // A remembered filter for an agent with no sessions right now falls back to everything.
-    const chosen = selection === 'all' || providers.includes(selection) ? selection : 'all';
+    const chosen = providers.length > 1 && providers.includes(selection) ? selection : 'all';
     const matches = (provider) => chosen === 'all' || AieyesUI.sameAgent(provider, chosen);
     const visible = sessions.filter((s) => matches(s.provider));
     const running = visible.filter((s) => active(s.phase) || s.phase === 'unknown').sort((a, b) => rank(a.phase) - rank(b.phase) || (b.turnStartedAt ?? 0) - (a.turnStartedAt ?? 0) || byId(a, b));

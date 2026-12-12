@@ -58,6 +58,9 @@ typealias Host = Aieyes.Host
         var paused = Host(); paused.id = "p"; paused.enabled = false
         let fresh = MetricSample(timestamp: now - 2, uptime: nil, load: [], errors: [:])
         precondition(!ServerView.issue(live, nil, now: now))
+        let slow = HostResult(id: "a", name: "", sample: MetricSample(timestamp: now - 15, uptime: nil, load: [], errors: [:]), error: nil)
+        precondition(!ServerView.matches("errors", host: live, result: slow, now: now, staleAfter: ServerView.staleAfter(30)))
+        precondition(ServerView.matches("errors", host: live, result: slow, now: now + 30, staleAfter: ServerView.staleAfter(30)))
         precondition(!ServerView.issue(live, HostResult(id: "a", name: "", sample: nil, error: nil), now: now))
         precondition(ServerView.issue(live, HostResult(id: "a", name: "", sample: nil, error: "refused"), now: now))
         precondition(!ServerView.issue(live, HostResult(id: "a", name: "", sample: fresh, error: nil), now: now))

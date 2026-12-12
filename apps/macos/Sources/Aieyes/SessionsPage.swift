@@ -20,7 +20,7 @@ struct SessionsPage: View {
         Array(Set(status.snapshot.sessions.filter { $0.phase != .idle }.map { CoreContract.agentProvider($0.provider) })).sorted()
     }
     /// A remembered filter for an agent with no sessions right now falls back to everything.
-    private var selection: String { provider == "all" || providers.contains(provider) ? provider : "all" }
+    private var selection: String { providers.count > 1 && providers.contains(provider) ? provider : "all" }
     private func matches(_ value: String) -> Bool { selection == "all" || CoreContract.sameAgent(value, selection) }
     private var visible: [LiveSession] { status.snapshot.sessions.filter { $0.phase != .idle && matches($0.provider) } }
     private static func rank(_ phase: SessionPhase) -> Int { phase == .needsInput ? 0 : phase == .unknown ? 2 : 1 }

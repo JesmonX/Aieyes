@@ -325,7 +325,7 @@
     document.querySelector('#phase').textContent = next.recovery === 'failed' ? AieyesI18n.t("恢复失败") : next.recovery === 'refreshing' ? AieyesI18n.t("恢复中") : next.unavailable ? AieyesI18n.t("状态不全") : labels[next.phase] || AieyesI18n.t("空闲");
     const count = document.querySelector('#count');
     count.textContent = next.activeCount > 99 ? '99+' : String(next.activeCount);
-    count.hidden = !next.activeCount || !next.showCount;
+    count.hidden = next.platform === 'windows' || !next.activeCount || !next.showCount;
     count.setAttribute('aria-label', AieyesI18n.t("{0} 个活跃会话", next.activeCount));
     if (typeof phaseColor === 'function') document.body.style.setProperty('--phase-color', phaseColor(next.phase || 'idle'));
     ball.title = AieyesI18n.t("Aieyes · {0}\n单击打开面板 · 拖动移动 · 右键菜单", AieyesI18n.message(next.summary));

@@ -340,7 +340,31 @@
     document.querySelectorAll('[data-manage-agents]').forEach(button => button.onclick = manageEntries);
     const more = document.querySelector('.agent-more');if (!more) return;
     const search = more.querySelector('[data-agent-search]');
-    more.addEventListener('toggle', () => {if (more.open) search.focus();});
+    function positionPicker() {
+      if (!more.open) return;
+      const box = more.getBoundingClientRect();
+      const top = document.querySelector('#titlebar:not([hidden])')?.getBoundingClientRect().bottom ?? 0;
+      const above = box.top - top, below = innerHeight - box.bottom;
+      more.toggleAttribute('data-above', below < 335 && above > below);
+      more.style.setProperty('--picker-space', Math.max(72, Math.max(above, below) - 72) + 'px');
+    }
+    more.addEventListener('toggle', () => {
+      if (more.open) {positionPicker();search.focus({ preventScroll: true });}
+    });
+    more.addEventListener('keydown', event => {
+      const choices = [...more.querySelectorAll('[data-agent-choice]:not([hidden])')].filter(b => b.getClientRects().length);
+      if (!choices.length || !more.open) return;
+      const index = choices.indexOf(event.target);
+      if (event.key === 'Enter' && event.target === search && !event.isComposing) {
+        event.preventDefault();
+        if (entryIds().includes(choices[0].dataset.agentChoice)) choices[0].click();
+        else choices[0].focus();
+      } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();event.stopPropagation();
+        const next = index + (event.key === 'ArrowDown' ? 1 : -1);
+        (next < 0 ? search : choices[Math.min(next, choices.length - 1)]).focus();
+      }
+    });
     more.querySelectorAll('[data-agent-choice]').forEach(button => button.onclick = () => run(async () => { const provider=button.dataset.agentChoice; if(!entryIds().includes(provider)) accept(await api('agents.manage',{provider,visible:true})); navigate({provider});renderSettings();}));
     search.oninput = () => { more.querySelectorAll('[data-agent-choice]').forEach(button => button.hidden = !(button.textContent + ' ' + button.dataset.agentChoice).toLowerCase().includes(search.value.trim().toLowerCase())); more.querySelectorAll('[data-agent-picker-group]').forEach(group=>group.hidden=![...group.querySelectorAll('button')].some(b=>!b.hidden)); more.querySelector('[data-agent-no-results]').hidden=[...more.querySelectorAll('[data-agent-choice]')].some(b=>!b.hidden); };
     more.addEventListener('keydown', event => {if (event.key === 'Escape') {event.preventDefault();event.stopPropagation();more.open = false;more.querySelector('summary').focus();}});

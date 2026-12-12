@@ -117,7 +117,7 @@ struct MainWindowView: View {
         if value.hasPrefix("settings:") { model.openSettings(.init(category:String(value.dropFirst(9))));select("settings") }
         else { select(value) }
     }
-    private func open(_ entry: SettingsIndex.Entry) { model.openSettings(entry.destination); select("settings") }
+    private func open(_ entry: SettingsIndex.Entry) { settingsQuery = ""; model.openSettings(entry.destination); select("settings") }
     private func navigationRow(_ title: String, icon: String) -> some View {
         Label { Text(title).lineLimit(1) } icon: { Image(systemName: icon) }
             .accessibilityLabel(title)

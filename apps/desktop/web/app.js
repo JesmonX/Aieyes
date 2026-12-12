@@ -140,6 +140,7 @@ async function openSettings(target = {}) {
   if (PANEL) {try {await window.__TAURI__.core.invoke('desktop_action', { action: 'settings-target:' + JSON.stringify(target) });} catch (error) {notify(String(error), 'error');}return;}
   if (!state.settings) await appReady;
   if (target.category === 'setup') {await window.AieyesSetup.open();return;}
+  state.settingsSearch = '';
   rememberPage();viewPreferences.save(dashboardScope(), state);captureSettingsForms();state.page = 'settings';state.settingsTab = settingsCategory(target.category ?? 'integrations');
   if (state.settingsTab === 'integrations') window.AieyesAgentSettings.navigate(target);
   if (state.settingsTab === 'general' && target.section) state.generalTab = target.section;
@@ -443,7 +444,10 @@ async function openSetup(kind = 'sources') {
   await openSettings(kind === 'hosts' ? { category: 'hosts', section: 'add-host' } : { category: 'integrations', section: kind === 'quota' ? 'accounts' : 'machines' });
 }
 function onboarding() {
-  return `<div class="card onboarding"><h2>${AieyesI18n.t("启用你的第一个 Agent")}</h2><div class="actions"><button id="add-first-source" class="primary">${AieyesI18n.t("接入 Agent")}</button><button type="button" data-guide-open>${AieyesI18n.t("配置向导")}</button></div></div>`;
+  const manual = PANEL
+    ? `<details><summary>${AieyesI18n.t("手动设置")}</summary><div class="actions"><button id="add-first-source">${AieyesI18n.t("添加日志来源")}</button><button id="add-first-quota" data-add-quota>${AieyesI18n.t("接入账户")}</button></div></details>`
+    : `<button id="add-first-source">${AieyesI18n.t("手动设置")}</button>`;
+  return `<div class="card onboarding"><h2>${AieyesI18n.t("启用你的第一个 Agent")}${PANEL ? refreshIndicator('scan') : ''}</h2><p class="muted">${AieyesI18n.t("添加日志目录查看用量，登录账户查看额度。")}</p><div class="actions"><button type="button" class="primary" data-guide-open>${AieyesI18n.t("配置向导")}</button>${manual}</div></div>`;
 }
 function bindSetup() {if ($('#add-first-source')) $('#add-first-source').onclick = () => openSetup();if ($('#add-first-host')) $('#add-first-host').onclick = () => openSetup('hosts');if ($('#add-first-quota')) $('#add-first-quota').onclick = () => openSetup('quota');}
 function samplingBanner(d) {
@@ -663,6 +667,22 @@ function renderQueryStatus() {
   let el = $('#query-status');if (!el) {el = document.createElement('div');el.id = 'query-status';el.setAttribute('role', 'status');document.body.append(el);}
   el.hidden = !state.dashboardPending && !state.dashboardError || !el.closest('#refresh-status-popover')?.matches(':popover-open');updateHeadingIndicators();
   el.innerHTML = !state.dashboardPending && !state.dashboardError ? '' : '<p>' + escapeHTML(state.dashboardPending ? AieyesI18n.t("正在更新，仍显示上一结果：") + appliedScope() : AieyesI18n.t("更新失败，仍显示上一结果：") + appliedScope() + '。' + state.dashboardError) + '</p>' + (state.dashboardError ? `<button id="query-retry">${AieyesI18n.t("重试")}</button><button id="query-restore">${AieyesI18n.t("恢复已应用筛选")}</button>` : '');
+  const banner = $('#analysis-query-error');
+  if (banner) {
+    banner.hidden = !state.dashboardError || state.dashboardPending;
+    banner.replaceChildren();
+    if (!banner.hidden) {
+      const message = document.createElement('span');
+      message.textContent = AieyesI18n.t("更新失败，仍显示上一结果：") + appliedScope();
+      banner.append(message);
+      for (const [action, label] of [['retry', AieyesI18n.t("重试")], ['restore', AieyesI18n.t("恢复已应用筛选")]]) {
+        const button = document.createElement('button');
+        button.type = 'button';button.textContent = label;button.dataset.queryAction = action;
+        button.onclick = () => changeFilters(action === 'restore' ? state.appliedFilters : {});
+        banner.append(button);
+      }
+    }
+  }
   if ($('#query-retry')) $('#query-retry').onclick = () => changeFilters();
   if ($('#query-restore')) $('#query-restore').onclick = () => changeFilters(state.appliedFilters);
 }
@@ -995,8 +1015,8 @@ function collectGeneralDraft(next, forms) {
     if (changed('quotaAutoResume')) next.quotaAutoResume = Boolean(values.quotaAutoResume);
     for (const [field, key] of [['unexpectedResetNotification', 'unexpected'], ['naturalResetNotification', 'natural']]) if (changed(field)) next.quotaResetNotifications = { unexpected: true, natural: false, ...next.quotaResetNotifications, [key]: data.get(field) === 'true' };
     if (['serverAlertsEnabled', 'serverAlertCpu', 'serverAlertMemory', 'serverAlertDuration'].some(changed)) {
-      const current = { enabled: false, cpuPercent: 90, memoryPercent: 90, durationSeconds: 300, ...next.serverAlerts },number = (key, fallback) => Object.hasOwn(values, key) && Number.isFinite(Number(values[key])) ? Number(values[key]) : fallback;
-      next.serverAlerts = { ...current, enabled: Object.hasOwn(values, 'serverAlertsEnabled') ? data.get('serverAlertsEnabled') === 'true' : current.enabled, cpuPercent: number('serverAlertCpu', current.cpuPercent), memoryPercent: number('serverAlertMemory', current.memoryPercent), durationSeconds: number('serverAlertDuration', current.durationSeconds) };
+      const current = { enabled: false, cpuPercent: 90, memoryPercent: 90, durationSeconds: 300, ...next.serverAlerts },number = (key, fallback) => changed(key) && Number.isFinite(Number(values[key])) ? Number(values[key]) : fallback;
+      next.serverAlerts = { ...current, enabled: changed('serverAlertsEnabled') ? data.get('serverAlertsEnabled') === 'true' : current.enabled, cpuPercent: number('serverAlertCpu', current.cpuPercent), memoryPercent: number('serverAlertMemory', current.memoryPercent), durationSeconds: number('serverAlertDuration', current.durationSeconds) };
     }
     if (changed('historyShowDeletedAccounts')) next.historyShowDeletedAccounts = data.get('historyShowDeletedAccounts') === 'true';
     if (changed('preciseCounting')) next.preciseCounting = data.get('preciseCounting') === 'true';
@@ -1201,7 +1221,7 @@ function renderAnalysis() {
   const sources = state.settings.sources.filter((src) => {const ids = d.sources.find((s) => s.id === src.id)?.accountIds ?? [src.accountId];return (!state.provider || AieyesUI.sameAgent(src.provider, state.provider)) && (!state.accountKey || (state.accountKey === 'none' ? ids.includes('') : src.provider === account?.provider && ids.includes(account?.id)));});
   const trendModels = [...new Set(d.dayModels.filter(r => r.usage.total > 0).map((r) => r.model))].sort();
   $('#title').textContent = AieyesI18n.t("用量分析");
-  $('#content').innerHTML = `${state.settings.sources.length ? '' : onboarding()}<div class="filters"><select id="provider" aria-label="Agent">${option('', AieyesI18n.t("全部 Agent"), state.provider)}${AieyesUI.usageProviders().map((k) => option(k, providers[k], state.provider)).join('')}</select><select id="source" aria-label="${AieyesI18n.t("数据源")}">${option('', AieyesI18n.t("全部数据源"), state.sourceId)}${sources.map((s) => option(s.id, AieyesUI.sourceLabel(s, state.settings.hosts), state.sourceId)).join('')}</select><select id="model" aria-label="${AieyesI18n.t("模型")}">${option('', AieyesI18n.t("全部模型"), state.model)}${[...new Set([...(d.modelOptions ?? trendModels), ...(state.model ? [state.model] : [])])].map((m) => option(m, modelName(m), state.model)).join('')}</select>${rangeSelectHTML()}</div>
+  $('#content').innerHTML = `${state.settings.sources.length ? '' : onboarding()}<div class="filters"><select id="provider" aria-label="Agent">${option('', AieyesI18n.t("全部 Agent"), state.provider)}${AieyesUI.usageProviders().map((k) => option(k, providers[k], state.provider)).join('')}</select><select id="source" aria-label="${AieyesI18n.t("数据源")}">${option('', AieyesI18n.t("全部数据源"), state.sourceId)}${sources.map((s) => option(s.id, AieyesUI.sourceLabel(s, state.settings.hosts), state.sourceId)).join('')}</select><select id="model" aria-label="${AieyesI18n.t("模型")}">${option('', AieyesI18n.t("全部模型"), state.model)}${[...new Set([...(d.modelOptions ?? trendModels), ...(state.model ? [state.model] : [])])].map((m) => option(m, modelName(m), state.model)).join('')}</select>${rangeSelectHTML()}</div><div class="card actions" role="alert" id="analysis-query-error" hidden></div>
   ${s.total > 0 && s.pricedTokens < s.total ? attention(AieyesI18n.t("计价未完成：部分 Token 缺少价格"), AieyesI18n.t("补充价格"), 'pricing-attention') : ''}
   <div class="section-head overview-heading"><h2>${!state.dateRange && state.days === 1 ? AieyesI18n.t("今日概览") : AieyesI18n.t("使用概览")} ${refreshIndicator('scan')}</h2></div>
   <div class="stats">${stat(AieyesI18n.t("总 Token"), compact(s.total), periodDetail(d, 'tokens'), '✧')}${stat(AieyesI18n.t("API 等价成本") + (s.total > 0 && s.pricedTokens < s.total ? ` <button id="repair-pricing" class="pricing-alert" aria-label="${AieyesI18n.t("计价未完成，设置模型价格")}" title="${AieyesI18n.t("部分 Token 尚未计价")}">!</button>` : ''), equivalentCostAvailable(s) ? money(s.cost) : '—', periodDetail(d, 'cost'), '$')}</div>${cacheCard(t)}
@@ -1227,6 +1247,11 @@ function renderOverview() {
   // Until the first result: the page's own outline (usage card, quota cards) so nothing jumps when it arrives.
   const d = state.dashboard;if (!d) {$('#content').innerHTML = `<div class="overview-skeleton" role="status" aria-label="${AieyesI18n.t("正在读取账户…")}"><div class="card skeleton-usage"></div><div class="skeleton-quotas">${'<div class="card quota-placeholder"></div>'.repeat(PANEL ? 2 : 3)}</div><span class="sr-only">${AieyesI18n.t("正在读取账户…")}</span></div>`;return;}
   const view = rememberView(),s = d.summary;
+  if (!state.settings.sources.length && !state.settings.accounts.length && !s.total && !d.quotas?.length && !state.provider && !state.accountKey && !state.model && !state.sourceId) {
+    $('#content').innerHTML = onboarding();
+    bindSetup();restoreView(view);window.AieyesSessions?.visibility();window.AieyesMotion?.didRender('agent');
+    return;
+  }
   const enabledProviders = AieyesUI.overviewAgentProviders(state.settings);
   if (state.provider && !enabledProviders.includes(state.provider)) {void changeFilters({ provider: '', accountKey: '' });return;}
   const visibleProviders = enabledProviders.map((key) => [key, providers[key]]);
@@ -1510,7 +1535,9 @@ function hostStatus(host, result) {
   if (result?.error) return 'failed';
   if (!result?.sample) return 'waiting';
   const timestamp = Number(result.sample.timestamp);
-  if (!Number.isFinite(timestamp) || timestamp <= 0 || Date.now() - timestamp * 1000 > 10000) return 'stale';
+  const interval = (foregroundMetrics() ? state.settings?.serverForegroundRefreshSeconds : state.settings?.serverRefreshSeconds) ?? 2;
+  const staleAfter = Math.max(10, interval + Math.max(2, interval / 4));
+  if (!Number.isFinite(timestamp) || timestamp <= 0 || Date.now() - timestamp * 1000 > staleAfter * 1000) return 'stale';
   return Object.keys(result.sample.errors ?? {}).length ? 'partial' : 'ok';
 }
 // The toolbar, cards and status timer share one classification of the current samples.
@@ -1584,7 +1611,7 @@ function capacityPair(used, total) {
 // Usage bars always keep their category color; 90% and above shows as a danger value with a warning mark.
 function highLoadMark() {return `<span class="high-load-mark" role="img" title="${AieyesI18n.t("高负载")}" aria-label="${AieyesI18n.t("高负载")}">${uiIcon('warning')}</span>`;}
 function resourceStrip(title, percent, detail = '', warnHigh = true) {
-  const value = resourcePercent(percent),label = (detail ? detail + ' · ' : '') + (value == null ? '—' : Math.round(value) + '%');
+  const value = resourcePercent(percent),label = value == null ? detail || '—' : (detail ? detail + ' · ' : '') + Math.round(value) + '%';
   return `<div class="server-resource-strip" title="${escapeHTML(title + ' ' + label)}"><div class="resource-strip-heading"><span>${escapeHTML(title)}</span><strong${warnHigh && value >= 90 ? ' class="high-load"' : ''}>${warnHigh && value >= 90 ? highLoadMark() : ''}${escapeHTML(label)}</strong></div>${resourceBar(value, title + ' ' + label)}</div>`;
 }
 // `trend` is the tile's last hour (host-trend.js), drawn between the title and the value.
@@ -1605,7 +1632,7 @@ function serverSummary(host, sample) {
   // a row of their own above them that stays in place, with a dash until two minutes join.
   const reported = sample?.gpu ?? [],gpuTrend = enabled('gpu') ? trend('gpu') : '';
   const busiest = reported.length > 1 && gpus.length && reported.some((g) => g.utilization != null) ? `<div class="host-trend-row" data-resource="gpu"><span>${AieyesI18n.t("GPU 最高利用率走势")}</span>${gpuTrend || '<span class="host-trend-empty" aria-hidden="true">—</span>'}</div>` : '';
-  const gpuCards = gpus.map((g) => `<div class="server-gpu" data-resource="gpu" data-gpu="${escapeHTML(g.id)}"><div class="server-gpu-title"><strong>GPU ${escapeHTML(g.id)}</strong><span title="${escapeHTML(g.name ?? '—')}">${escapeHTML(g.name ?? '—')}</span>${reported.length === 1 ? gpuTrend : ''}</div><div class="server-gpu-metrics" data-memory="${hostShows(host, 'gpuMemory')}">${resourceStrip(AieyesI18n.t("利用率"), g.utilization, '', false)}${hostShows(host, 'gpuMemory') ? resourceStrip(AieyesI18n.t("显存"), capacityPercent(g.memoryUsedMiB, g.memoryTotalMiB), capacityPair(g.memoryUsedMiB == null ? null : g.memoryUsedMiB * 1048576, g.memoryTotalMiB == null ? null : g.memoryTotalMiB * 1048576)) : ''}</div></div>`).join('');
+  const gpuCards = gpus.map((g) => `<div class="server-gpu" data-resource="gpu" data-gpu="${escapeHTML(g.id)}"><div class="server-gpu-title"><strong>GPU ${escapeHTML(g.id)}</strong><span title="${escapeHTML(g.name ?? '—')}">${escapeHTML(g.name ?? '—')}</span>${reported.length === 1 ? gpuTrend : ''}</div><div class="server-gpu-metrics" data-memory="${hostShows(host, 'gpuMemory')}">${resourceStrip(AieyesI18n.t("利用率"), g.utilization, '', false)}${hostShows(host, 'gpuMemory') ? resourceStrip(AieyesI18n.t("显存"), capacityPercent(g.memoryUsedMiB, g.memoryTotalMiB), g.memoryUsedMiB == null && !(g.memoryTotalMiB > 0) ? AieyesI18n.t("暂无读数") : capacityPair(g.memoryUsedMiB == null ? null : g.memoryUsedMiB * 1048576, g.memoryTotalMiB == null ? null : g.memoryTotalMiB * 1048576)) : ''}</div></div>`).join('');
   const filesystems = hostDevices(host, 'filesystems', sample?.filesystems),fsSummary = enabled('filesystems') ? `<div class="server-filesystems" data-resource="storage"><span class="muted">${AieyesI18n.t("文件系统")}</span><div class="server-filesystem-list balanced-grid">${filesystems.length ? filesystems.map((fs) => `<div data-filesystem="${escapeHTML(fs.id)}">${resourceStrip(fs.id, capacityPercent(fs.used, fs.total), capacityPair(fs.used, fs.total))}</div>`).join('') : `<span class="muted">${sample?.filesystems ? AieyesI18n.t("无已选挂载点") : '—'}</span>`}</div></div>` : '';
   return `<div class="server-summary-metrics">${system ? `<div class="server-system-metrics">${system}</div>` : ''}${busiest}${gpuCards ? `<div class="server-gpu-list balanced-grid">${gpuCards}</div>` : enabled('gpu') ? `<span class="muted">GPU ${sample?.gpu ? AieyesI18n.t("无已选设备") : '—'}</span>` : ''}${fsSummary}${enabled('network') ? `<div class="server-network-rates balanced-grid" data-resource="network">${networks.length ? [primaryNetwork(networks)].map((n) => `<div><span>${escapeHTML(n.id)}</span><strong>↓ ${speed(n.rxBytesPerSecond)} · ↑ ${speed(n.txBytesPerSecond)}</strong></div>`).join('') : `<span>${AieyesI18n.t("网络 —")}</span>`}</div>` : ''}<div class="server-summary-facts">${hostShows(host, 'uptime') ? `<span data-host-uptime>${AieyesI18n.t("连续运行 ")}<strong>${uptimeText(sample?.uptime)}</strong></span>` : ''}<span class="server-sample-time muted">${AieyesI18n.t("采样 {0}{1}", date(sample?.timestamp), !host.enabled ? AieyesI18n.t(" · 已暂停，保留旧读数") : '')}</span></div></div>`;
 }
@@ -1934,14 +1961,14 @@ function confirmDestructive(title, html, onConfirm, confirmLabel, { danger = tru
   const submit = $('#editor-form button[type=submit]');$('#editor').dataset.kind = 'confirmation';submit.textContent = confirmLabel;submit.classList.toggle('danger', danger);
   $('#cancel-editor').focus();
 }
-function showEditor(title, html, onSubmit, kind = 'source') {
+function showEditor(title, html, onSubmit, kind = 'source', canSubmit = null) {
   if (editorSaving) return;
   $('#editor-discard')?.remove();editorExtraSnapshot = () => null;editorBaseline = '';editorOpener = document.activeElement;editorOpenerSelector = focusSelector(editorOpener);clearEditorSelectors();
   $('#editor').dataset.kind = kind;$('#editor-title').textContent = title;$('#editor-fields').innerHTML = html;
   $('#editor-error').hidden = true;$('#editor-error').textContent = '';
   const saveButton = $('#editor-form button[type=submit]');
   saveButton.textContent = AieyesI18n.t("保存");saveButton.classList.remove('danger');
-  const updateRequired = () => {if (!editorSaving) saveButton.disabled = [...$('#editor-fields').querySelectorAll('input[required]')].some(input => !input.value.trim());};
+  const updateRequired = () => {if (!editorSaving) saveButton.disabled = (canSubmit && !canSubmit(new FormData($('#editor-form')))) || [...$('#editor-fields').querySelectorAll('input[required]')].some(input => !input.value.trim());};
   $('#editor-form').oninput = updateRequired;updateRequired();
   $('#editor-form').onsubmit = async (e) => {
     e.preventDefault();updateRequired();if (editorSaving || saveButton.disabled) return;
@@ -2610,8 +2637,8 @@ const SERVER_ALERT_DURATIONS = [60, 180, 300, 600, 900, 1800];
 function serverAlertFieldsHTML(s) {
   const alerts = { enabled: false, cpuPercent: 90, memoryPercent: 90, durationSeconds: 300, ...s.serverAlerts };
   const choices = (values, current) => [...new Set([...values, current])].filter(Number.isFinite).sort((a, b) => a - b);
-  const percents = (current) => choices(Array.from({ length: 11 }, (_, i) => 50 + i * 5), Math.round(current)).map((v) => [String(v), `${v}%`]);
-  return `<h3>${AieyesI18n.t("服务器告警")}</h3><div class="setting-row"><label><input type="checkbox" role="switch" name="serverAlertsEnabled" ${alerts.enabled ? 'checked' : ''}>${AieyesI18n.t("CPU 或内存持续偏高时发送系统通知")}</label></div>${select('serverAlertCpu', AieyesI18n.t("CPU 阈值"), percents(alerts.cpuPercent), String(Math.round(alerts.cpuPercent)))}${select('serverAlertMemory', AieyesI18n.t("内存阈值"), percents(alerts.memoryPercent), String(Math.round(alerts.memoryPercent)))}${select('serverAlertDuration', AieyesI18n.t("持续时间"), choices(SERVER_ALERT_DURATIONS, alerts.durationSeconds).map((v) => [String(v), AieyesI18n.t("{0} 分钟", Math.round(v / 60))]), String(alerts.durationSeconds))}<p class="muted tiny">${AieyesI18n.t("使用率高于阈值并持续所选时间后通知一次；回落后再次升高会重新通知。Webhook 的服务器告警使用同样的阈值，检查按服务器刷新间隔进行。")}</p>`;
+  const percents = (current) => choices(Array.from({ length: 11 }, (_, i) => 50 + i * 5), current).map((v) => [String(v), `${v}%`]);
+  return `<h3>${AieyesI18n.t("服务器告警")}</h3><div class="setting-row"><label><input type="checkbox" role="switch" name="serverAlertsEnabled" ${alerts.enabled ? 'checked' : ''}>${AieyesI18n.t("CPU 或内存持续偏高时发送系统通知")}</label></div>${select('serverAlertCpu', AieyesI18n.t("CPU 阈值"), percents(alerts.cpuPercent), String(alerts.cpuPercent))}${select('serverAlertMemory', AieyesI18n.t("内存阈值"), percents(alerts.memoryPercent), String(alerts.memoryPercent))}${select('serverAlertDuration', AieyesI18n.t("持续时间"), choices(SERVER_ALERT_DURATIONS, alerts.durationSeconds).map((v) => [String(v), v % 60 ? AieyesI18n.t("{0} 秒", v) : AieyesI18n.t("{0} 分钟", v / 60)]), String(alerts.durationSeconds))}<p class="muted tiny">${AieyesI18n.t("使用率达到阈值并持续所选时间后通知一次；回落后再次升高会重新通知。Webhook 的服务器告警使用同样的阈值，检查按服务器刷新间隔进行。")}</p>`;
 }
 window.AieyesSettingsPages?.register('notifications', { fields: serverAlertFieldsHTML });
 window.AieyesSettingsPages?.register('advanced', { body: samplingSettingsHTML, bind: bindSamplingSettings });

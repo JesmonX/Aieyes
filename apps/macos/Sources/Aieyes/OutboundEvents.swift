@@ -111,18 +111,26 @@ struct LaunchState: Decodable, Equatable {
         }
     }
 
+    private var webhookRequests: [String: UUID] = [:]
+
     /// Sends one test message through the network lane, so nothing waits on it.
     func testWebhook(_ target: WebhookTarget) async {
         guard let model, !stopped else { return }
+        let request = UUID()
+        webhookRequests[target.id] = request
         webhookTests[target.id] = .sending
+        let result: WebhookTestState
         do {
             let payload: [String: Any] = ["id": target.id, "name": target.name, "url": target.url, "format": target.format, "enabled": true]
             let _: WebhookTestResult = try await model.networkEngine.call("webhooks.test", params: ["target": payload])
-            webhookTests[target.id] = .delivered
-        } catch { webhookTests[target.id] = .failed(error.localizedDescription) }
+            result = .delivered
+        } catch { result = .failed(error.localizedDescription) }
+        guard webhookRequests[target.id] == request else { return }
+        webhookRequests[target.id] = nil
+        webhookTests[target.id] = result
     }
 
-    func clearWebhookTest(_ id: String) { webhookTests[id] = nil }
+    func clearWebhookTest(_ id: String) { webhookRequests[id] = nil; webhookTests[id] = nil }
 
     /// Records this launch and reports a version change; the first report after an update is the one shown.
     func recordLaunch() async {

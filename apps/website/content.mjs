@@ -267,7 +267,7 @@ export const zh = {
     "所有 AI Agent，",
     "一眼看清。"
   ],
-  "intro": "单 Agent 多账户，或多 Agent 多账户，一处查询用量与额度。切换账户和 API，接着对话，也把远程机器放在眼前。",
+  "intro": "集中查看各账户的用量与额度，切换 API、继续会话、监控远程机器。",
   "platforms": "macOS · Windows · Linux",
   "preview": "你的工作台",
   "switchPlatform": "预览平台",

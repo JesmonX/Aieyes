@@ -186,6 +186,9 @@ function fixture() {
     await panel.locator('#panel-more > summary').click();await panel.locator('#panel-quit').waitFor();
     await panel.keyboard.press('Escape');assert.equal(await panel.locator('#panel-more').evaluate(el=>el.open),false);
     assert.equal(await panel.locator('body').getAttribute('data-view'),'panel','Esc dismisses More before the panel');
+    await panel.locator('.onboarding [data-guide-open]').click();
+    assert.ok((await panel.evaluate(()=>review.actions)).includes('settings-target:{"category":"setup"}'));
+    await panel.locator('.onboarding summary').click();
     await panel.locator('[data-add-quota]').click();assert.ok((await panel.evaluate(()=>review.actions)).includes('add-quota'));
     await panel.locator('#add-first-source').click();
     assert.ok((await panel.evaluate(()=>review.actions)).includes('add-source'));

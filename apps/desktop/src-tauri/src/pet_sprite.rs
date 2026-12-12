@@ -262,8 +262,6 @@ struct LabelSpec {
     foreground: u32,
     /// Phase colour of the dot before the text.
     dot: u32,
-    /// Active-session count at the top right, when enabled: (text, fill, ink).
-    badge: Option<(String, u32, u32)>,
     has_orbit: bool,
     dark: bool,
     contrast: bool,
@@ -526,7 +524,7 @@ unsafe fn draw_cached(
     if !canvas.is_null() {
         GdipDisposeImage(canvas.cast());
     }
-    // The drawing spec of linux_pet.rs: translated label after a phase dot, optional count badge.
+    // Windows shows the phase dot and status text without a separate session total.
     let text = if sprite.frames.is_empty() {
         crate::localization::label("请导入桌宠").to_owned()
     } else if info["recovery"] == "failed" {
@@ -549,31 +547,11 @@ unsafe fn draw_cached(
         let [r, g, b] = crate::phase_colors::rgb(info["phase"].as_str().unwrap_or("idle"), dark);
         0xff00_0000 | u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)
     };
-    let badge = info["activeCount"]
-        .as_u64()
-        .filter(|count| *count > 0 && info["showCount"] == true)
-        .map(|count| {
-            let text = if count > 99 {
-                "99+".to_owned()
-            } else {
-                count.to_string()
-            };
-            if contrast {
-                (
-                    text,
-                    system_argb(COLOR_HIGHLIGHT),
-                    system_argb(COLOR_HIGHLIGHTTEXT),
-                )
-            } else {
-                (text, 0xff4d59d9, 0xffffffff)
-            }
-        });
     let spec = LabelSpec {
         text,
         background,
         foreground,
         dot,
-        badge,
         has_orbit,
         dark,
         contrast,
@@ -1520,19 +1498,6 @@ unsafe fn render_label(width: i32, height: i32, font: *mut GpFont, spec: &LabelS
             Height: area,
         };
         draw_text(graphics, font, format, &text, spec.foreground, &rect);
-        if let Some((count, fill, ink)) = &spec.badge {
-            let count: Vec<u16> = count.encode_utf16().collect();
-            let bw = measure_width(graphics, font, format, &count, &layout)
-                .map_or(20.0, |measured| (measured.ceil() + 10.0).max(20.0));
-            let badge = RectF {
-                X: origin_x + 144.0 - bw,
-                Y: pad_top as f32 + 18.0,
-                Width: bw,
-                Height: 20.0,
-            };
-            fill_round_rect(graphics, *fill, badge, 20.0);
-            draw_text(graphics, font, format, &count, *ink, &badge);
-        }
         if let Some(hud) = &spec.digimon {
             draw_digimon_hud(graphics, font, hud, origin_x, pad_top as f32, spec);
         }
@@ -1669,12 +1634,11 @@ mod tests {
                 for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
                     let width = (144.0_f64 * scale).round() as i32;
                     let height = (186.0_f64 * scale).round() as i32;
-                    let spec = |text: &str, badge: Option<(String, u32, u32)>| LabelSpec {
+                    let spec = |text: &str| LabelSpec {
                         text: text.into(),
                         background: 0xeef6f8fc,
                         foreground: 0xff243049,
                         dot: 0xff7a879d,
-                        badge,
                         has_orbit: false,
                         dark: false,
                         contrast: false,
@@ -1682,32 +1646,9 @@ mod tests {
                         hovered: false,
                         flip_left: false,
                     };
-                    let pixels = render_label(
-                        width,
-                        height,
-                        font.font,
-                        &spec("等待1 · 工作2\n思考1", None),
-                    );
-                    let short = render_label(width, height, font.font, &spec("空闲", None));
-                    let counted = render_label(
-                        width,
-                        height,
-                        font.font,
-                        &spec("空闲", Some(("3".into(), 0xff4d59d9, 0xffffffff))),
-                    );
-                    let top_right = |buffer: &[u8]| {
-                        let row = (28.0 * width as f64 / 144.0) as usize;
-                        buffer[row * width as usize * 4..(row + 1) * width as usize * 4]
-                            .as_chunks::<4>()
-                            .0
-                            .iter()
-                            .skip(width as usize * 3 / 4)
-                            .any(|p| p[3] > 0)
-                    };
-                    assert!(
-                        !top_right(&short) && top_right(&counted),
-                        "count badge draws at the top right"
-                    );
+                    let pixels =
+                        render_label(width, height, font.font, &spec("等待1 · 工作2\n思考1"));
+                    let short = render_label(width, height, font.font, &spec("空闲"));
                     let extent = |buffer: &[u8]| {
                         let columns: Vec<_> = buffer
                             .as_chunks::<4>()
@@ -1781,7 +1722,7 @@ mod tests {
                     1,
                     font.font,
                     "空闲",
-                    &serde_json::json!({}),
+                    &serde_json::json!({"showCount": true, "activeCount": 3}),
                     &[],
                     None,
                     0,
@@ -1794,7 +1735,7 @@ mod tests {
                 assert_eq!(
                     cache.pixels.as_ptr(),
                     allocation,
-                    "sprite frames reuse text pixels"
+                    "sprite frames reuse text pixels even with the legacy count preference enabled"
                 );
                 assert_eq!(cache.pixels, first);
                 draw_cached(

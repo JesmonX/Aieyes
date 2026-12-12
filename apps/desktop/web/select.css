@@ -14,6 +14,7 @@
 .form-row > .win-select,label > .win-select,.account-config > label > .win-select { width:100%; }
 .form-row > .win-select > select,label > .win-select > select { width:100%; }
 .filters > .win-select { flex:0 1 auto; width:auto; max-width:230px; }
+.filters > .win-select:has(> #model) { min-width:min(100%, 9em); }
 .filters .win-select-trigger,.range-controls .win-select-trigger { font-size:var(--font-secondary); line-height:max(var(--line-secondary),1.285em); }
 .panel-body .filters > .win-select { max-width:calc((100% - var(--space-control)) / 2); }
 .panel-body .filters .win-select > select { max-width:100%; width:100%; }

@@ -949,18 +949,21 @@ struct HostResult: Codable, Identifiable, Equatable {
 /// The server page shows one choice: everything, hosts with issues, paused hosts, or one host.
 enum ServerView {
     static let fixed = ["all", "errors", "paused"]
-    /// Connection failure, a failed metric or a sample older than 10 s. Awaiting a first sample is not an issue.
-    static func issue(_ host: Host, _ result: HostResult?, now: Double) -> Bool {
+    /// Allow one scheduled poll plus jitter, keeping the existing floor for rapid polling.
+    static func staleAfter(_ interval: Int) -> Double {
+        max(10, Double(interval) + max(2, Double(interval) / 4))
+    }
+    static func issue(_ host: Host, _ result: HostResult?, now: Double, staleAfter: Double = 10) -> Bool {
         guard host.enabled, let result else { return false }
         if result.error != nil { return true }
         guard let sample = result.sample else { return false }
-        return !sample.errors.isEmpty || now - sample.timestamp > 10
+        return !sample.errors.isEmpty || now - sample.timestamp > staleAfter
     }
-    static func matches(_ view: String, host: Host, result: HostResult?, now: Double) -> Bool {
+    static func matches(_ view: String, host: Host, result: HostResult?, now: Double, staleAfter: Double = 10) -> Bool {
         switch view {
         case "all", "": return true
         case "paused": return !host.enabled
-        case "errors": return issue(host, result, now: now)
+        case "errors": return issue(host, result, now: now, staleAfter: staleAfter)
         default: return host.id == view
         }
     }

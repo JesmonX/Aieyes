@@ -21,14 +21,14 @@ struct ServerAlertSettingsSection: View {
             threshold(L("CPU 阈值"), binding(\.cpuPercent))
             threshold(L("内存阈值"), binding(\.memoryPercent))
             Picker(L("持续时间"), selection: binding(\.durationSeconds)) {
-                ForEach(durations, id: \.self) { Text(L("{0} 分钟", String($0 / 60))).tag($0) }
+                ForEach(durations, id: \.self) { Text($0.isMultiple(of: 60) ? L("{0} 分钟", String($0 / 60)) : L("{0} 秒", String($0))).tag($0) }
             }
-            Text(L("使用率高于阈值并持续所选时间后通知一次；回落后再次升高会重新通知。Webhook 的服务器告警使用同样的阈值，检查按服务器刷新间隔进行。")).font(AppFont.secondary).foregroundStyle(.secondary)
+            Text(L("使用率达到阈值并持续所选时间后通知一次；回落后再次升高会重新通知。Webhook 的服务器告警使用同样的阈值，检查按服务器刷新间隔进行。")).font(AppFont.secondary).foregroundStyle(.secondary)
         }
     }
     private func threshold(_ title: String, _ value: Binding<Double>) -> some View {
         Stepper(value: value, in: 50...100, step: 5) {
-            HStack { Text(title); Spacer(); Text(verbatim: String(format: "%.0f%%", value.wrappedValue)).monospacedDigit().foregroundStyle(.secondary) }
+            HStack { Text(title); Spacer(); Text(verbatim: value.wrappedValue.formatted(.number.precision(.fractionLength(0...6))) + "%").monospacedDigit().foregroundStyle(.secondary) }
         }
     }
 }

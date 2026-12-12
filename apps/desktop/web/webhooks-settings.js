@@ -6,6 +6,11 @@
   const FORMATS = ['json', 'text', 'bark', 'slack', 'wechat', 'feishu'];
   const EVENTS = [['quotaReset', "订阅额度重置"], ['sessionNeedsInput', "会话等待输入"], ['sessionComplete', "会话完成"], ['sessionFailed', "会话执行失败"], ['serverAlert', "服务器告警"]];
   const tests = new Map();
+  let saving = false;
+  function lockControls() {
+    if (!saving) return;
+    document.querySelectorAll('#webhooks-enabled,[data-webhook-event],[data-webhook-enable],[data-webhook-edit],[data-webhook-remove],#webhook-add').forEach(el => {el.disabled = true;});
+  }
   const escape = (value) => AieyesUI.escapeHTML(value);
   const defaults = () => ({ enabled: false, targets: [], quotaReset: true, sessionNeedsInput: true, sessionComplete: true, sessionFailed: true, serverAlert: true });
   // A copy: changes are made on it and compared with the stored settings when saving.
@@ -22,7 +27,7 @@
     return '';
   }
   function rowHTML(target) {
-    const name = target.name?.trim() || host(target.url),sending = tests.get(target.id) === 'sending';
+    const name = target.name?.trim() || host(target.url),sending = tests.get(target.id)?.sending;
     return `<div class="webhook-row" data-webhook-target="${escape(target.id)}"><label class="webhook-target"><input type="checkbox" role="switch" data-webhook-enable ${target.enabled ? 'checked' : ''} aria-label="${escape(name)}"><span><strong data-user-text>${escape(name)}</strong><small class="muted">${escape(formatTitle(target.format))} · ${escape(host(target.url))}</small></span></label><div class="webhook-actions"><button type="button" data-webhook-test ${sending ? 'disabled aria-busy="true"' : ''}>${AieyesI18n.t("发送测试")}</button><button type="button" class="icon-button" data-webhook-edit title="${AieyesI18n.t("编辑")}" aria-label="${AieyesI18n.t("编辑")}">${uiIcon('settings')}</button><button type="button" class="icon-button" data-webhook-remove title="${AieyesI18n.t("移除")}" aria-label="${AieyesI18n.t("移除")}">${uiIcon('x')}</button></div>${testHTML(target.id)}</div>`;
   }
   function body() {
@@ -33,10 +38,11 @@
   }
   // Saves one change on top of the stored settings; the page repaints from the saved value.
   async function save(change) {
+    saving = true;lockControls();
     const next = structuredClone(state.settings);next.webhooks = preferences();change(next.webhooks);
     try {await window.AieyesAgentSettings.commit(next);}
     catch (error) {notify(error.message ?? String(error), 'error');}
-    finally {if (state.page === 'settings') renderSettings(false);}
+    finally {saving = false;if (state.page === 'settings') renderSettings(false);}
   }
   function edit(target) {
     const current = target ?? { id: crypto.randomUUID(), name: '', url: '', format: 'json', enabled: true };
@@ -74,9 +80,15 @@
     if (focused >= 0) document.querySelector(`[data-webhook-target="${CSS.escape(id)}"]`)?.querySelectorAll('button,input')[focused]?.focus({ preventScroll: true });
   }
   async function test(target) {
-    tests.set(target.id, 'sending');repaintRow(target.id);
-    try {await api('webhooks.test', { target });tests.set(target.id, 'delivered');}
-    catch (error) {tests.set(target.id, { error: error.message ?? String(error) });}
+    const request = { sending: true };
+    tests.set(target.id, request);repaintRow(target.id);
+    let result;
+    try {await api('webhooks.test', { target });result = 'delivered';}
+    catch (error) {result = { error: error.message ?? String(error) };}
+    if (tests.get(target.id) !== request) return;
+    const current = preferences().targets.find(t => t.id === target.id);
+    if (current?.url === target.url && current.format === target.format) tests.set(target.id, result);
+    else tests.delete(target.id);
     repaintRow(target.id);
   }
   function bind() {
@@ -90,6 +102,7 @@
     document.querySelectorAll('[data-webhook-remove]').forEach((button) => button.onclick = () => {const t = target(button);if (t) remove(t);});
     const add = document.querySelector('#webhook-add');
     if (add) add.onclick = () => edit();
+    lockControls();
   }
   window.AieyesSettingsPages?.register('webhooks', { body, bind });
 })();
