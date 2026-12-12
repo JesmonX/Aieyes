@@ -5,10 +5,19 @@ const {chromium, webkit} = require('../apps/desktop/node_modules/playwright');
 const {fixture} = require('./workspace-ui-fixture.cjs');
 const {serveWebRoot} = require('./ui-test-helpers.cjs');
 
+function capturePageErrors(page) {
+  const errors = [];
+  page.on('pageerror', error => {
+    // WebKit/Linux reports this native notification when nested observed grids
+    // settle across frames. Keep reporting every other error, including script exceptions.
+    if (error.message !== 'ResizeObserver loop completed with undelivered notifications.') errors.push(error.message);
+  });
+  return errors;
+}
+
 async function verify(page, url) {
   page.setDefaultTimeout(8000);
-  const errors = [];
-  page.on('pageerror', error => errors.push(error.message));
+  const errors = capturePageErrors(page);
   await page.addInitScript(fixture, {
     platform: 'windows', initialSettings: {
       serverAlerts: {enabled: false, cpuPercent: 87.5, memoryPercent: 95.3, durationSeconds: 90},
@@ -129,8 +138,7 @@ async function verify(page, url) {
 // Exercise draft identity across async saves, delayed queries and live snapshots.
 async function verifyAuditFixes(page, url) {
   page.setDefaultTimeout(12000);
-  const errors = [];
-  page.on('pageerror', error => errors.push(error.message));
+  const errors = capturePageErrors(page);
   await page.addInitScript(fixture, {platform: 'windows', initialSettings: {}});
   await page.goto(url);
   await page.evaluate(() => AieyesApp.ready);
