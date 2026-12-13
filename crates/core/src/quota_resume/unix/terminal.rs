@@ -1184,7 +1184,7 @@ mod tests {
 
     #[cfg(all(target_os = "macos", debug_assertions))]
     #[test]
-    fn dev_antigravity_failure_and_cancel_auto_resume_tmux_and_automation() {
+    fn dev_antigravity_resumes_failures_but_not_manual_cancels() {
         use std::cell::RefCell;
 
         fn varint(mut v: u64, out: &mut Vec<u8>) {
@@ -1369,7 +1369,7 @@ mod tests {
         reconcile_with(&store, &settings, &snap2, &always_fg, &tmux_send).unwrap();
         assert_eq!(sent.borrow().len(), 2);
 
-        // Manual interrupt with stale working hook queues macOS terminal automation when not in tmux.
+        // Manual interrupt stays stopped even with a stale working hook.
         db.execute(
             "INSERT INTO steps VALUES(4,14,3,?1,?2)",
             rusqlite::params![meta(base_ts + 10), Vec::<u8>::new()],
@@ -1384,11 +1384,56 @@ mod tests {
             process.start,
         );
         let no_tmux = |_target: &Session, _text: &str, _claim: &mut dyn FnMut() -> bool| None;
+        reconcile_with(&store, &settings, &cancel_snap, &always_fg, &tmux_send).unwrap();
+        assert_eq!(sent.borrow().len(), 2);
         reconcile_with(&store, &settings, &cancel_snap, &always_fg, &no_tmux).unwrap();
+        assert!(take_automation_with(&store, &always_fg).unwrap().is_none());
+
+        // Queue a real failure, then cancel before the automation worker takes it.
+        db.execute(
+            "INSERT INTO steps VALUES(5,17,3,?1,?2)",
+            rusqlite::params![meta(base_ts + 11), fatal_payload],
+        )
+        .unwrap();
+        db.execute("INSERT INTO executor_metadata VALUES(3,?1)", [exec(1, 4)])
+            .unwrap();
+        let failed_snap = make_snapshot(Phase::Failed, Phase::Failed, base_ts + 11, process.start);
+        reconcile_with(&store, &settings, &failed_snap, &always_fg, &no_tmux).unwrap();
+        assert_eq!(
+            store
+                .db
+                .query_row(
+                    "SELECT COUNT(*) FROM quota_resume_jobs WHERE ready_at>0 AND attempted=0",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap(),
+            1
+        );
+        db.execute("INSERT INTO executor_metadata VALUES(4,?1)", [exec(2, 5)])
+            .unwrap();
+        assert!(take_automation_with(&store, &always_fg).unwrap().is_none());
+
+        // A later genuine failure can still use macOS terminal automation.
+        db.execute(
+            "INSERT INTO steps VALUES(6,14,3,?1,?2),(7,17,3,?3,?4)",
+            rusqlite::params![
+                meta(base_ts + 15),
+                Vec::<u8>::new(),
+                meta(base_ts + 16),
+                fatal_payload
+            ],
+        )
+        .unwrap();
+        db.execute("INSERT INTO executor_metadata VALUES(5,?1)", [exec(1, 6)])
+            .unwrap();
+        let automation_snap =
+            make_snapshot(Phase::Failed, Phase::Failed, base_ts + 16, process.start);
+        reconcile_with(&store, &settings, &automation_snap, &always_fg, &no_tmux).unwrap();
 
         let job = take_automation_with(&store, &always_fg)
             .unwrap()
-            .expect("manual cancel should queue macOS terminal automation");
+            .expect("a genuine failure should queue macOS terminal automation");
         assert_eq!(job["text"], "继续");
         assert!(job["id"].as_str().unwrap().starts_with("quota-"));
 
@@ -1412,7 +1457,7 @@ mod tests {
                 [job["id"].as_str().unwrap()],
             )
             .unwrap();
-        reconcile_with(&store, &settings, &cancel_snap, &always_fg, &no_tmux).unwrap();
+        reconcile_with(&store, &settings, &automation_snap, &always_fg, &no_tmux).unwrap();
         let retry_job = take_automation_with(&store, &always_fg)
             .unwrap()
             .expect("blocked job should retry after delay");
@@ -1424,10 +1469,10 @@ mod tests {
             .unwrap()["saved"],
             true
         );
-        // Same canceled turn is deduplicated after restart.
+        // Same failed turn is deduplicated after restart.
         drop(store);
         let store = Store::open(&data_dir).unwrap();
-        reconcile_with(&store, &settings, &cancel_snap, &always_fg, &no_tmux).unwrap();
+        reconcile_with(&store, &settings, &automation_snap, &always_fg, &no_tmux).unwrap();
         assert!(take_automation_with(&store, &always_fg).unwrap().is_none());
     }
 }

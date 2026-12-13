@@ -396,7 +396,7 @@ struct SettingsView: View {
                 if model.settingsDraft.codexFailureAutoResume == true, !SessionChannelAutomation.installed.isEmpty {
                     Button(L("授权终端自动化")) { Task { await SessionChannelAutomation.authorize() } }
                 }
-                Text(L("本机仍开着的 Codex 与 Antigravity 会话每次失败或中断后都会收到「继续」，包括续跑再次失败和手动中断。"))
+                Text(L("本机仍开着的 Codex 与 Antigravity 会话每次失败后都会收到「继续」，包括续跑再次失败；用户手动停止或取消后不会自动继续。"))
                     .font(AppFont.secondary).foregroundStyle(.secondary)
             }
             #endif

@@ -198,8 +198,8 @@ mod unix {
         .flatten()
     }
 
-    fn interrupted_turn(turn: &Value) -> Option<&str> {
-        if !matches!(turn["status"].as_str(), Some("failed" | "interrupted")) {
+    fn failed_turn(turn: &Value) -> Option<&str> {
+        if turn["status"] != "failed" {
             return None;
         }
         turn["id"].as_str().filter(|id| valid_id(id))
@@ -393,7 +393,7 @@ mod unix {
             };
             if failure_enabled
                 && session["originator"] != crate::session_events::CODEX_WORK_ORIGINATOR
-                && let Some(turn_id) = interrupted_turn(&turn)
+                && let Some(turn_id) = failed_turn(&turn)
                 && !attempted(store, &thread, turn_id)?
             {
                 let _ = send_continuation(
@@ -583,7 +583,7 @@ mod unix {
                     params![thread_id, turn_id, runtime.identity, account],
                 )?
             }
-            Continuation::Failure if interrupted_turn(&latest) == Some(turn_id) => {
+            Continuation::Failure if failed_turn(&latest) == Some(turn_id) => {
                 store.db.execute(
                     "INSERT INTO quota_resume_turns(thread_id,turn_id,runtime,account,attempted) VALUES(?1,?2,?3,'',1)
                      ON CONFLICT(thread_id,turn_id) DO UPDATE SET attempted=1 WHERE quota_resume_turns.attempted=0",

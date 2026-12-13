@@ -130,8 +130,8 @@ fn codex_failure(path: &Path, session: &LiveSession) -> Option<Failure> {
         let row: Value = serde_json::from_slice(line).ok()?;
         let payload = &row["payload"];
         match (row["type"].as_str(), payload["type"].as_str()) {
-            (Some("event_msg"), Some("task_complete" | "turn_aborted")) => {
-                if payload["type"] == "task_complete" && !payload["error"].is_object() {
+            (Some("event_msg"), Some("task_complete")) => {
+                if !payload["error"].is_object() {
                     return None;
                 }
                 let turn = payload["turn_id"]
@@ -148,7 +148,7 @@ fn codex_failure(path: &Path, session: &LiveSession) -> Option<Failure> {
                     region: None,
                 });
             }
-            (Some("event_msg"), Some("task_started" | "user_message"))
+            (Some("event_msg"), Some("task_started" | "user_message" | "turn_aborted"))
             | (Some("response_item" | "turn_context"), _) => return None,
             _ => {}
         }
@@ -214,9 +214,11 @@ fn antigravity_failure(path: &Path, id: &str) -> Option<Failure> {
         .ok()?;
     recent.reverse();
     let &(last_idx, last_kind, last_status) = recent.last()?;
-    // Never interrupt a prompt waiting for user input or an actively running final step.
+    // Never resume a canceled step, a prompt waiting for input, or an active final step.
     let (phase, _) = crate::session_events::agy_steps(&recent);
-    if phase == Some(crate::sessions::Phase::NeedsInput) || matches!(last_status, 1 | 2 | 8 | 11) {
+    if phase == Some(crate::sessions::Phase::NeedsInput)
+        || matches!(last_status, 1 | 2 | 6 | 8 | 11 | 12)
+    {
         return None;
     }
     let (metadata, payload): (Vec<u8>, Vec<u8>) = db
@@ -236,41 +238,35 @@ fn antigravity_failure(path: &Path, id: &str) -> Option<Failure> {
         .ok()?;
     let exec = if has_exec_table {
         db.query_row(
-            "SELECT idx,data FROM executor_metadata ORDER BY idx DESC LIMIT 1",
+            "SELECT data FROM executor_metadata ORDER BY idx DESC LIMIT 1",
             [],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)),
+            |r| r.get::<_, Vec<u8>>(0),
         )
         .optional()
         .ok()?
-        .and_then(|(exec_idx, raw)| {
-            crate::antigravity::executor_termination(&raw)
-                .map(|(reason, end_idx)| (exec_idx, reason, end_idx))
-        })
+        .and_then(|raw| crate::antigravity::executor_termination(&raw))
     } else {
         None
     };
     let failure_id = match exec {
         // ERROR writes step_type=17 at end_idx + 1 (or end_idx), even when an earlier
         // detached background step still reports status=2.
-        Some((_, 1, end_idx))
+        Some((1, end_idx))
             if last_kind == 17 && (last_idx == end_idx + 1 || last_idx == end_idx) =>
         {
             Some(last_idx.to_string())
         }
         // USER_CANCELED terminates right at end_idx (including while thinking or retrying).
-        Some((exec_idx, 2, end_idx)) if last_idx == end_idx => {
-            Some(format!("cancel:{exec_idx}:{last_idx}"))
-        }
+        Some((2, end_idx)) if last_idx == end_idx => None,
         // Normal completion (4) or async yield (12) on this step is not a failure.
-        Some((_, 4 | 12, end_idx)) if last_idx == end_idx => None,
+        Some((4 | 12, end_idx)) if last_idx == end_idx => None,
         _ => {
             let fallback_failure = !phase.is_some_and(crate::sessions::Phase::active)
                 && ((last_kind == 17
                     && (last_status == 7
                         || crate::antigravity::step_is_terminal_error(&payload)
                         || crate::antigravity::step_quota_error(&payload).is_some()))
-                    || (last_kind == 2 && last_status == 7)
-                    || (!has_exec_table && matches!(last_status, 6 | 12)));
+                    || (last_kind == 2 && last_status == 7));
             fallback_failure.then(|| last_idx.to_string())
         }
     }?;
@@ -545,6 +541,7 @@ mod tests {
             json!({"type":"event_msg","payload":{"type":"user_message"}}),
             json!({"type":"response_item","payload":{"type":"message","role":"user"}}),
             json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":turn}}),
+            json!({"type":"event_msg","timestamp":failed["timestamp"],"payload":{"type":"turn_aborted","turn_id":turn}}),
         ] {
             write(&header, &[failed.clone(), newer]);
             assert!(codex_failure(&path, &session).is_none());
@@ -565,8 +562,9 @@ mod tests {
         let mut cancelled = failed.clone();
         cancelled["payload"] = json!({"type":"turn_aborted","turn_id":turn});
         write(&header, &[cancelled]);
-        assert_eq!(codex_failure(&path, &session).unwrap().id, turn);
+        assert!(codex_failure(&path, &session).is_none());
         // Do not act on a partially appended next turn.
+        write(&header, &[failed]);
         File::options()
             .append(true)
             .open(&path)
@@ -807,9 +805,7 @@ mod tests {
         // 3. User canceling during retry backoff records executor_metadata reason=2 at idx=3.
         db.execute("INSERT INTO executor_metadata VALUES(1,?1)", [exec(2, 3)])
             .unwrap();
-        let cancel_retry = antigravity_failure(&path, id).unwrap();
-        assert_eq!(cancel_retry.id, "cancel:1:3");
-        assert_eq!(cancel_retry.at, 1010);
+        assert!(antigravity_failure(&path, id).is_none());
 
         // 4. Starting a new turn (idx=4) clears the previous cancellation.
         db.execute(
@@ -847,7 +843,7 @@ mod tests {
         .unwrap();
         db.execute("INSERT INTO executor_metadata VALUES(3,?1)", [exec(2, 8)])
             .unwrap();
-        assert_eq!(antigravity_failure(&path, id).unwrap().id, "cancel:3:8");
+        assert!(antigravity_failure(&path, id).is_none());
 
         // 8. Async yield (reason=12) is not a failure.
         db.execute(
@@ -893,6 +889,38 @@ mod tests {
         let err524 = antigravity_failure(&path, id).unwrap();
         assert_eq!(err524.id, "14");
         assert_eq!(err524.at, 1075);
+
+        // Cancellation wins even when the final step still contains a fatal error.
+        db.execute(
+            "UPDATE executor_metadata SET data=?1 WHERE idx=5",
+            [exec(2, 14)],
+        )
+        .unwrap();
+        assert!(antigravity_failure(&path, id).is_none());
+        db.execute(
+            "UPDATE executor_metadata SET data=?1 WHERE idx=5",
+            [exec(1, 13)],
+        )
+        .unwrap();
+        for status in [6, 12] {
+            db.execute("UPDATE steps SET status=?1 WHERE idx=14", [status])
+                .unwrap();
+            assert!(antigravity_failure(&path, id).is_none());
+        }
+
+        // Older databases without executor metadata still distinguish errors from cancellation.
+        db.execute_batch(
+            "DROP TABLE executor_metadata; UPDATE steps SET status=3 WHERE idx IN (13,14);",
+        )
+        .unwrap();
+        assert_eq!(antigravity_failure(&path, id).unwrap().id, "14");
+        for status in [6, 12] {
+            db.execute("UPDATE steps SET status=?1 WHERE idx=14", [status])
+                .unwrap();
+            assert!(antigravity_failure(&path, id).is_none());
+        }
+        db.execute("UPDATE steps SET status=3 WHERE idx=14", [])
+            .unwrap();
 
         // 11. Subagent and workflow failures belong to the parent conversation.
         db.execute_batch("CREATE TABLE trajectory_metadata_blob(id TEXT, data BLOB);")

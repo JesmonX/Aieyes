@@ -195,10 +195,35 @@ fn dev_retries_failed_continuations_without_repeating_the_same_turn() {
     assert_eq!(count(), 0);
 
     state.lock().unwrap().status = "interrupted";
+    run(&store, &settings);
+    assert_eq!(count(), 0, "manual stops must stay stopped");
+    assert!(!attempted(&store, THREAD, TURN).unwrap());
+
+    state.lock().unwrap().status = "failed";
     state.lock().unwrap().queue.push(json!({"id":"user-input"}));
     run(&store, &settings);
     assert_eq!(count(), 0);
     state.lock().unwrap().queue.clear();
+
+    // A manual stop after discovery must also block the final socket submission.
+    let reads = Cell::new(0);
+    reconcile(
+        &store,
+        &settings,
+        &|| {
+            reads.set(reads.get() + 1);
+            if reads.get() > 1 {
+                state.lock().unwrap().status = "interrupted";
+            }
+            Ok(open.clone())
+        },
+        &Snapshot::default(),
+    )
+    .unwrap();
+    assert!(reads.get() > 1);
+    assert_eq!(count(), 0, "recheck manual stops before sending");
+    assert!(!attempted(&store, THREAD, TURN).unwrap());
+    state.lock().unwrap().status = "failed";
 
     // A worker with outdated settings must recheck before sending.
     let mut disabled = settings.clone();
@@ -220,11 +245,7 @@ fn dev_retries_failed_continuations_without_repeating_the_same_turn() {
     drop(store);
     let store = Store::open(&data).unwrap();
     run(&store, &settings);
-    assert_eq!(
-        count(),
-        1,
-        "the same interrupted turn is still deduplicated"
-    );
+    assert_eq!(count(), 1, "the same failed turn is still deduplicated");
     {
         let mut state = state.lock().unwrap();
         state.latest = NEW;
