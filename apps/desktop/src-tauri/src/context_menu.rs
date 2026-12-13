@@ -33,7 +33,9 @@ pub(crate) fn entries(pet: bool, visible: bool, can_hide: bool, sampling: bool) 
         } else {
             "显示桌宠"
         },
-        "hide",
+        // A queued click on the pet must never toggle it back on. The tray
+        // still needs its toggle to restore the pet from tray-only mode.
+        if pet && visible { "hide-ball" } else { "hide" },
         !visible || can_hide,
     );
     add("", "separator", true);
@@ -55,7 +57,7 @@ mod tests {
                 "pet-settings",
                 "separator",
                 "check-updates",
-                "hide",
+                "hide-ball",
                 "separator",
                 "quit"
             ]
@@ -64,11 +66,13 @@ mod tests {
         assert!(
             !pet_without_tray
                 .iter()
-                .find(|e| e.action == "hide")
+                .find(|e| e.action == "hide-ball")
                 .unwrap()
                 .enabled
         );
         assert!(pet_without_tray.last().unwrap().enabled);
+        assert_eq!(entries(false, true, true, false)[4].action, "hide");
+        assert_eq!(entries(true, false, false, false)[5].action, "hide");
         let tray = entries(false, false, false, true);
         assert_eq!(tray[2].action, "sampling");
         assert_eq!(

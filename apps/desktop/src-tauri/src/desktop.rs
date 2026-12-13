@@ -2492,6 +2492,9 @@ pub fn desktop_info(app: AppHandle) -> Result<Value, String> {
     let helper_failed = crate::linux_bridge::failed(&app);
     #[cfg(not(target_os = "linux"))]
     let helper_failed = false;
+    // A worker's theme query waits for the UI thread, which also takes these
+    // locks when closing settings or updating the native panel.
+    let dark = main_dark(&app);
     let state = desktop.state.lock().map_err(|_| "显示状态不可用")?;
     let materials = desktop.materials.lock().map_err(|_| "材质状态不可用")?;
     let mut pet = project_pet(&state);
@@ -2512,7 +2515,7 @@ pub fn desktop_info(app: AppHandle) -> Result<Value, String> {
         "windowCorners": window_corners(),
         "hourCycle": crate::desktop_clock::hour_cycle(),
         "language": crate::localization::language(),
-        "dark": app.get_webview_window("main").and_then(|w| w.theme().ok()) == Some(tauri::Theme::Dark),
+        "dark": dark,
         "effectiveMode": if helper_failed { "main" } else if state.floating { "pet" } else { "tray" },
         "trayAvailable": desktop.tray_available.load(Ordering::Relaxed),
         "reason": crate::localization::text(&state.reason),

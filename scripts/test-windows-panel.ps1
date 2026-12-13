@@ -167,7 +167,11 @@ function Choose-MenuItem([uint32]$Index,[string]$Expected) {
     Assert-That ($label.ToString() -eq $Expected) "native menu item: $Expected"
     $rect=New-Object PanelProbe+Rect
     Assert-That ([PanelProbe]::GetMenuItemRect([IntPtr]::Zero,$menu,$Index,[ref]$rect)) "locate native menu item: $Expected"
-    Click-At (($rect.Left+$rect.Right)/2) (($rect.Top+$rect.Bottom)/2)
+    # A popup can have its final layout before it accepts mouse input.
+    $point=[PanelProbe+Point]::new(($rect.Left+$rect.Right)/2,($rect.Top+$rect.Bottom)/2)
+    Wait-For { [PanelProbe]::WindowFromPoint($point) -eq $popup } "menu receives clicks: $Expected"
+    Assert-That (([PanelProbe]::GetMenuState($menu,$Index,0x400) -band 3) -eq 0) "native menu item enabled: $Expected"
+    Click-At $point.X $point.Y
     Wait-For { [PanelProbe]::FindMenu($app.Id) -eq [IntPtr]::Zero } 'menu selection completes'
     Pump 200
 }
@@ -346,7 +350,16 @@ try {
     }
     if($script:canHidePet) {
         Choose-MenuItem 5 $expectedMenu[5]
-        Wait-For { -not [PanelProbe]::IsWindowVisible($script:pet) } 'native menu hides pet when tray is available'
+        try {
+            Wait-For { -not [PanelProbe]::IsWindowVisible($script:pet) } 'native menu hides pet when tray is available'
+        } finally {
+            # Distinguish a missed command from a saved preference that never reached the native window.
+            $preferences=Join-Path $testData 'desktop.json'
+            if(Test-Path -LiteralPath $preferences) {
+                $result.hiddenPreference=(Get-Content -LiteralPath $preferences -Raw | ConvertFrom-Json).hidden
+            }
+        }
+        Assert-That ($result.hiddenPreference -eq $true) 'native menu persists hidden pet preference'
         Assert-That (-not (Panel-Visible)) 'hiding pet also closes its panel'
         Assert-That ([PanelProbe]::SetWindowPos($script:pet,[IntPtr]::new(1),0,0,0,0,0x13)) 'demote hidden pet'
         Pump 200
