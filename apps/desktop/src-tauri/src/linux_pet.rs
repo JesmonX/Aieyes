@@ -69,6 +69,8 @@ struct Surface {
     visible: bool,
     press: Option<(f64, f64)>,
     dragged: bool,
+    drag_start: Instant,
+    drag_animation: Option<PetState>,
 }
 
 /// A user explicitly opened this window. Coordinate GTK activation with X11's
@@ -200,6 +202,8 @@ impl NativePet {
             visible: false,
             press: None,
             dragged: false,
+            drag_start: Instant::now(),
+            drag_animation: None,
         }));
         SURFACE.with(|slot| *slot.borrow_mut() = Some(surface.clone()));
         let weak = Rc::downgrade(&surface);
@@ -227,8 +231,8 @@ impl NativePet {
             glib::Propagation::Stop
         });
         area.connect_motion_notify_event(move |_, event| {
-            with_surface(|s| {
-                let mut s = s.borrow_mut();
+            with_surface(|surface| {
+                let mut s = surface.borrow_mut();
                 let (lx, ly) = event.position();
                 let scale = normalized_scale(s.info["petScale"].as_f64().unwrap_or(1.0));
                 if !s.hover && !s.dragged {
@@ -259,6 +263,8 @@ impl NativePet {
                     let (next_x, next_y) = event.root();
                     if !s.dragged && (next_x - x).hypot(next_y - y) >= 5.0 {
                         s.dragged = true;
+                        s.drag_start = Instant::now();
+                        s.area.queue_draw();
                         stop_vfx(&mut s);
                         if s.hover {
                             s.hover = false;
@@ -267,6 +273,8 @@ impl NativePet {
                         }
                         s.window
                             .begin_move_drag(1, next_x as i32, next_y as i32, event.time());
+                        drop(s);
+                        schedule(surface);
                         glib::timeout_add_local(Duration::from_millis(60), move || {
                             with_surface(|surface| {
                                 let mut s = surface.borrow_mut();
@@ -294,8 +302,10 @@ impl NativePet {
                                 } else {
                                     s.press = None;
                                     s.dragged = false;
+                                    s.area.queue_draw();
                                     position_surface(&s, None, true);
                                     drop(s);
+                                    schedule(surface);
                                     sync_vfx(surface);
                                     glib::ControlFlow::Break
                                 }
@@ -384,8 +394,10 @@ impl NativePet {
                         {
                             let mut inner = s.borrow_mut();
                             inner.dragged = false;
+                            inner.area.queue_draw();
                             position_surface(&inner, None, true);
                         }
+                        schedule(s);
                         sync_vfx(s);
                     });
                 }
@@ -489,6 +501,7 @@ impl NativePet {
                         sprite.anchor_height,
                     );
                     if let Ok(frames) = decoded {
+                        s.drag_animation = sprite.drag_animation;
                         s.frames = frames;
                         s.sprite_cell = cell;
                         s.sprite_anchor = anchor;
@@ -647,6 +660,22 @@ fn position_surface(s: &Surface, saved: Option<(i32, i32)>, snap: bool) {
 fn reduced() -> bool {
     gtk::Settings::default().is_some_and(|s| !s.is_gtk_enable_animations())
 }
+impl Surface {
+    fn animation(&self) -> (&PetState, u64) {
+        if self.dragged
+            && let Some(drag) = &self.drag_animation
+        {
+            return (drag, self.drag_start.elapsed().as_millis() as u64);
+        }
+        (&self.state, self.start.elapsed().as_millis() as u64)
+    }
+
+    fn frame_index(&self) -> usize {
+        let (state, elapsed) = self.animation();
+        frame(state, elapsed, reduced()) as usize
+    }
+}
+
 fn schedule(surface: &Rc<RefCell<Surface>>) {
     let mut s = surface.borrow_mut();
     if let Some(timer) = s.timer.take() {
@@ -656,8 +685,8 @@ fn schedule(surface: &Rc<RefCell<Surface>>) {
         let is_reduced = reduced();
         let evolving = s.evolution.is_some();
         let can_evolve = s.info["digimon"]["canEvolve"] == true;
-        let frame_delay =
-            next_frame_delay(&s.state, s.start.elapsed().as_millis() as u64, is_reduced);
+        let (state, elapsed) = s.animation();
+        let frame_delay = next_frame_delay(state, elapsed, is_reduced);
         if !is_reduced && evolving {
             Some(16)
         } else if !is_reduced && (!s.orbit_agents.is_empty() || can_evolve) {
@@ -873,8 +902,7 @@ fn sync_vfx(surface: &Rc<RefCell<Surface>>) {
                 let sf = s.window.scale_factor().max(1);
                 let phys_w = log_w * sf;
                 let phys_h = log_h * sf;
-                let index =
-                    frame(&s.state, s.start.elapsed().as_millis() as u64, reduced()) as usize;
+                let index = s.frame_index();
                 let rendered = if phys_w > 8
                     && phys_h > 8
                     && let Some(src_img) = s.frames.get(index)
@@ -1139,7 +1167,7 @@ fn paint(s: &Surface, cr: &cairo::Context) -> Result<(), cairo::Error> {
     let (orbit_x, pad_top) = orbit_padding(has_orbit);
     let (extra_left, _) = digimon_extra_padding(s);
     let pad_x = orbit_x + extra_left;
-    let index = frame(&s.state, s.start.elapsed().as_millis() as u64, reduced()) as usize;
+    let index = s.frame_index();
     let hud_opt = if s.evolution.is_some() {
         None
     } else {
@@ -2063,7 +2091,7 @@ fn update_shape(s: &mut Surface) {
             })
             .collect();
     }
-    let frame = frame(&s.state, s.start.elapsed().as_millis() as u64, reduced()) as usize;
+    let frame = s.frame_index();
     let composited =
         gtk::prelude::WidgetExt::screen(&s.window).is_some_and(|screen| screen.is_composited());
     let has_orbit = !s.orbit_agents.is_empty();

@@ -107,7 +107,7 @@ function digimonFixture(data) {
     },
     window: {
       getCurrentWindow: () => ({
-        async startDragging() {},
+        async startDragging() { await new Promise(resolve => { window.digimonTest.releaseDrag = resolve; }); },
         async isMaximized() { return false; },
         async onResized() { return () => {}; },
       }),
@@ -175,15 +175,13 @@ function digimonFixture(data) {
   const core = path.resolve(__dirname, '../target/debug/aieyes-core' + (process.platform === 'win32' ? '.exe' : ''));
   data.pet = JSON.parse(execFileSync(core, ['--data-dir', temp, '--call', 'pets.current', '{"includeImage":true}'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }));
   try {
-    data.lines = Object.fromEntries(['tailmon', 'gabumon'].map((lineId) => {
-      execFileSync(python, ['-c', `
-import sqlite3, sys
-with sqlite3.connect(sys.argv[1]) as db:
-    db.execute("UPDATE kv SET value = json_remove(json_set(value, '$.lineId', 'agumon', '$.evolvedStage', 6), '$.otherLines') WHERE key = 'pet.digimon.v1'")
-`, path.join(temp, 'aieyes.sqlite')]);
-      const raw = execFileSync(core, ['--data-dir', temp, '--call', 'pets.digimon.configure', JSON.stringify({ startLineId: lineId })], { encoding: 'utf8' });
-      return [lineId, JSON.parse(raw).digimon];
-    }));
+    const callCore = (method, params = {}) => JSON.parse(execFileSync(core, [
+      '--data-dir', temp, '--call', method, JSON.stringify(params),
+    ], { encoding: 'utf8' }));
+    data.devStatus = callCore('pets.digimon.status');
+    assert.equal(data.devStatus.devMode, true);
+    assert.equal(data.devStatus.evolvedStageIndex, 0);
+    data.lines = { tailmon: callCore('pets.digimon.configure', { startLineId: 'tailmon' }).digimon };
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
@@ -217,6 +215,22 @@ with sqlite3.connect(sys.argv[1]) as db:
     assert.equal(await page.locator('#digimon-hover-card').isHidden(), true);
     const fillStyle = await page.locator('#digimon-ambient-fill').getAttribute('style');
     assert.match(fillStyle, /height:\s*50%/);
+
+    // A drag overrides only playback, including while the live session changes.
+    await page.waitForSelector('#pet-sprite[data-asset]');
+    const dragIndex = data.pet.pet.dragAnimation.row * data.pet.pet.columns;
+    const ball = page.locator('#ball');
+    await ball.dispatchEvent('pointerdown', { button: 0, buttons: 1, clientX: 5 });
+    await ball.dispatchEvent('pointermove', { buttons: 1, clientX: 7 });
+    assert.ok(Number(await page.locator('#pet-sprite').getAttribute('data-frame')) < dragIndex);
+    await ball.dispatchEvent('pointermove', { buttons: 1, clientX: 20 });
+    await page.waitForFunction(i => Number(document.querySelector('#pet-sprite').dataset.frame) > i, dragIndex);
+    await page.evaluate(() => {
+      digimonTest.setBehavior('thinking', '思考中', 8);
+      digimonTest.releaseDrag();
+    });
+    await page.waitForFunction(() => Math.floor(Number(document.querySelector('#pet-sprite').dataset.frame) / 8) === 8);
+    await page.evaluate(() => digimonTest.setBehavior('running', '进行中', 1));
 
     // Hover swaps ambient bar for rich evolution HUD card with active skill
     await page.locator('#ball').hover();
@@ -341,28 +355,28 @@ with sqlite3.connect(sys.argv[1]) as db:
     await revealControl(settingsPage, '#digimon-enabled');
     await enableBox.check();
     await settingsPage.waitForSelector('#digimon-always-progress');
-    assert.equal(await settingsPage.locator('[data-digimon-line]').count(), 3);
+    assert.equal(await settingsPage.locator('[data-digimon-line]').count(), 2);
     const agumon = settingsPage.locator('[data-digimon-line="agumon"]');
     const tailmon = settingsPage.locator('[data-digimon-line="tailmon"]');
     const gabumon = settingsPage.locator('[data-digimon-line="gabumon"]');
     assert.equal(await tailmon.isDisabled(), true);
-    assert.equal(await gabumon.isDisabled(), true);
+    assert.equal(await gabumon.count(), 0);
     const stage1 = settingsPage.locator('[data-digimon-stage="1"]');
     await stage1.click();
     await settingsPage.waitForSelector('#digimon-clear-preview');
     assert.match(await settingsPage.locator('#digimon-settings').textContent(), /滚球兽/);
     assert.match(await settingsPage.locator('#digimon-settings').textContent(), /滚球撞击/);
 
-    // Reaching the threshold leaves both new lines locked until the final evolution is confirmed.
+    // Reaching the threshold leaves the next line locked until the final evolution is confirmed.
     await settingsPage.evaluate(() => {
       const ready = { ...digimonTest.makeStatus(true, true, null, 5), canEvolve: true };
       digimonTest.setDigimon(ready);
       window.AieyesDigimonSettings.update(ready);
     });
     assert.equal(await tailmon.isDisabled(), true);
-    assert.equal(await gabumon.isDisabled(), true);
+    assert.equal(await gabumon.count(), 0);
     await settingsPage.locator('#digimon-evolve-now').click();
-    await settingsPage.waitForSelector('[data-digimon-line="gabumon"][data-line-state="available"]:enabled');
+    await settingsPage.waitForSelector('[data-digimon-line="tailmon"][data-line-state="available"]:enabled');
     assert.equal(await tailmon.isEnabled(), true);
     assert.equal(await settingsPage.locator('#digimon-settings .digimon-stage-pill').count(), 7);
     assert.match(await settingsPage.locator('#digimon-settings').textContent(), /战斗暴龙兽X/);
@@ -370,32 +384,32 @@ with sqlite3.connect(sys.argv[1]) as db:
       await settingsPage.locator('[data-digimon-stage="5"] .digimon-stage-level, [data-digimon-stage="6"] .digimon-stage-level').allTextContents(),
       ['究极体', '究极体'],
     );
-    await gabumon.click();
-    await settingsPage.waitForSelector('[data-digimon-line="gabumon"][data-active="true"][data-line-state="inProgress"]');
-    assert.equal(await tailmon.isDisabled(), true);
+    await tailmon.click();
+    await settingsPage.waitForSelector('[data-digimon-line="tailmon"][data-active="true"][data-line-state="inProgress"]');
+    assert.equal(await gabumon.count(), 0);
     assert.equal(await settingsPage.locator('#digimon-settings .digimon-stage-pill').count(), 1);
-    assert.match(await settingsPage.locator('.digimon-progress-card').textContent(), /布尼兽/);
+    assert.match(await settingsPage.locator('.digimon-progress-card').textContent(), /雪球兽/);
     assert.match(await settingsPage.locator('.digimon-progress-card').textContent(), /累计 Token：0/);
     await agumon.click();
     await settingsPage.waitForSelector('[data-digimon-line="agumon"][data-active="true"][data-line-state="completed"]');
     assert.match(await settingsPage.locator('.digimon-progress-card').textContent(), /战斗暴龙兽X/);
-    assert.equal(await tailmon.isDisabled(), true);
-    await gabumon.click();
-    await settingsPage.waitForSelector('[data-digimon-line="gabumon"][data-active="true"][data-line-state="inProgress"]');
-    assert.match(await settingsPage.locator('.digimon-progress-card').textContent(), /布尼兽/);
-
-    // Completing the chosen challenge makes the remaining line available.
-    await settingsPage.evaluate(() => {
-      const ready = { ...digimonTest.makeStatus(true, true, null, 5, 'gabumon', { agumon: 6 }), canEvolve: true };
-      digimonTest.setDigimon(ready);
-      window.AieyesDigimonSettings.update(ready);
-    });
-    await settingsPage.locator('#digimon-evolve-now').click();
-    await settingsPage.waitForSelector('[data-digimon-line="tailmon"][data-line-state="available"]:enabled');
+    assert.equal(await gabumon.count(), 0);
     await tailmon.click();
     await settingsPage.waitForSelector('[data-digimon-line="tailmon"][data-active="true"][data-line-state="inProgress"]');
-    assert.equal(await settingsPage.locator('#digimon-settings .digimon-stage-pill').count(), 1);
     assert.match(await settingsPage.locator('.digimon-progress-card').textContent(), /雪球兽/);
+
+    // Use the real debug core response before the first evolution.
+    await settingsPage.evaluate((status) => {
+      const current = { ...status, lineProgress: { agumon: 0 } };
+      digimonTest.setDigimon(current);
+      window.AieyesDigimonSettings.update(current);
+    }, data.devStatus);
+    assert.equal(await tailmon.isEnabled(), true);
+    assert.equal(await gabumon.count(), 0);
+    await tailmon.click();
+    await settingsPage.waitForSelector('[data-digimon-line="tailmon"][data-active="true"]');
+    await agumon.click();
+    await settingsPage.waitForSelector('[data-digimon-line="agumon"][data-active="true"]');
 
     // In devMode, all 7 stages are selectable even when only stages 0..2 are unlocked,
     // and dev evolution / intro buttons plus ready banner render cleanly.

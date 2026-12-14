@@ -540,6 +540,7 @@ struct ImportedPet: Decodable, Equatable, Identifiable {
     var anchorX: Int? = nil
     var anchorY: Int? = nil
     var columns: Int? = nil
+    var dragAnimation: PetState? = nil
     var rowFrames: [Int]? = nil
     var rowDurationsMs: [[Int]]? = nil
     var libraryId: String? = nil, importedAt: String? = nil, source: String? = nil, creator: String? = nil
@@ -591,6 +592,7 @@ struct PetLibrary: Decodable { var pets: [ImportedPet]; var selectedLibraryId: S
     @Published var digimon: DigimonStatus?
     @Published var digimonEvolutions = 0
     @Published var digimonEvolutionSequence: DigimonEvolutionSequence? = nil
+    @Published var draggingPet = false
     @Published var digimonFlippedLeft = false
     @Published var summary: String?
 }

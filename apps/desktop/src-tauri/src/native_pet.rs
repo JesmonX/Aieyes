@@ -127,6 +127,7 @@ struct Surface {
     info: RefCell<Value>,
     press: Cell<Option<(POINT, RECT)>>,
     dragged: Cell<bool>,
+    drag_start: Cell<std::time::Instant>,
     hover: Cell<bool>,
     digimon_flip_left: Cell<bool>,
     vfx_flip_left: Cell<bool>,
@@ -212,6 +213,7 @@ impl NativePet {
                     info: RefCell::new(Value::Null),
                     press: Cell::new(None),
                     dragged: Cell::new(false),
+                    drag_start: Cell::new(std::time::Instant::now()),
                     hover: Cell::new(false),
                     digimon_flip_left: Cell::new(false),
                     vfx_flip_left: Cell::new(false),
@@ -499,6 +501,24 @@ unsafe fn area(hwnd: HWND) -> RECT {
     );
     monitor.rcWork
 }
+impl Surface {
+    fn with_animation<T>(&self, render: impl FnOnce(&aieyes_core::pets::PetState, u64) -> T) -> T {
+        if self.dragged.get()
+            && let Some(drag) = &self.pet_sprite.borrow().drag_animation
+        {
+            return render(drag, self.drag_start.get().elapsed().as_millis() as u64);
+        }
+        render(
+            &self.pet_state.borrow(),
+            self.pet_start.get().elapsed().as_millis() as u64,
+        )
+    }
+
+    fn frame_index(&self, reduced: bool) -> u32 {
+        self.with_animation(|state, elapsed| aieyes_core::pets::frame(state, elapsed, reduced))
+    }
+}
+
 unsafe fn animate(hwnd: HWND) {
     let pointer = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Surface;
     if pointer.is_null() {
@@ -508,11 +528,9 @@ unsafe fn animate(hwnd: HWND) {
     let now = std::time::Instant::now();
     let visible = IsWindowVisible(hwnd).as_bool();
     let reduced = pet::reduced_motion();
-    let frame_delay = aieyes_core::pets::next_frame_delay(
-        &surface.pet_state.borrow(),
-        surface.pet_start.get().elapsed().as_millis() as u64,
-        !visible || reduced,
-    );
+    let frame_delay = surface.with_animation(|state, elapsed| {
+        aieyes_core::pets::next_frame_delay(state, elapsed, !visible || reduced)
+    });
     let has_orbit = !surface.orbit_agents.borrow().is_empty();
     let evolving = surface.evolution.borrow().is_some();
     let can_evolve = surface.info.borrow()["digimon"]["canEvolve"] == true;
@@ -630,11 +648,7 @@ unsafe fn sync_wide_window(hwnd: HWND, surface: &Surface) {
     let clear_y = ((body_y - wy) * dpi_scale).round() as i32;
     let clear_w = (132.0 * user_scale * dpi_scale).round() as i32;
     let clear_h = (143.0 * user_scale * dpi_scale).round() as i32;
-    let frame = aieyes_core::pets::frame(
-        &surface.pet_state.borrow(),
-        surface.pet_start.get().elapsed().as_millis() as u64,
-        pet::reduced_motion(),
-    );
+    let frame = surface.frame_index(pet::reduced_motion());
     if phys_w > 8
         && phys_h > 8
         && let Some(vfx_hwnd) = ensure_vfx_window(surface)
@@ -1329,11 +1343,7 @@ unsafe extern "system" fn window_proc(
                     reshape(hwnd);
                     sync_vfx(hwnd, surface);
                 }
-                let frame = aieyes_core::pets::frame(
-                    &surface.pet_state.borrow(),
-                    surface.pet_start.get().elapsed().as_millis() as u64,
-                    reduced,
-                );
+                let frame = surface.frame_index(reduced);
                 let has_orbit = !surface.orbit_agents.borrow().is_empty();
                 let can_evolve = surface.info.borrow()["digimon"]["canEvolve"] == true;
                 if surface.painted_frame.get() != Some(frame)
@@ -1456,6 +1466,9 @@ unsafe extern "system" fn window_proc(
                     if !surface.dragged.get() {
                         let prev = pet_canvas_size(hwnd);
                         surface.dragged.set(true);
+                        surface.drag_start.set(std::time::Instant::now());
+                        animate(hwnd);
+                        let _ = InvalidateRect(Some(hwnd), None, false);
                         surface.hover.set(false);
                         stop_vfx(hwnd, surface);
                         update_digimon_flip_left(hwnd, surface);
@@ -1486,6 +1499,7 @@ unsafe extern "system" fn window_proc(
             crate::desktop::native_interaction(&surface.app, false);
             if pressed {
                 if dragged {
+                    animate(hwnd);
                     let mut rect = RECT::default();
                     let _ = GetWindowRect(hwnd, &mut rect);
                     place(hwnd, Some((rect.left, rect.top)), true);
@@ -1550,6 +1564,7 @@ unsafe extern "system" fn window_proc(
             surface.press.set(None);
             let was_dragged = surface.dragged.replace(false);
             if was_dragged {
+                animate(hwnd);
                 let prev = pet_canvas_size(hwnd);
                 update_digimon_flip_left(hwnd, surface);
                 if pet_canvas_size(hwnd) != prev {
@@ -1647,11 +1662,7 @@ unsafe fn paint_surface(
 ) -> bool {
     let info = surface.info.borrow();
     let state = surface.pet_state.borrow();
-    let frame = aieyes_core::pets::frame(
-        &state,
-        surface.pet_start.get().elapsed().as_millis() as u64,
-        pet::reduced_motion(),
-    );
+    let frame = surface.frame_index(pet::reduced_motion());
     let evo_guard = surface.evolution.borrow();
     let evo_render = evo_guard.as_ref().map(|e| {
         let t = (e.started.elapsed().as_millis() as f32

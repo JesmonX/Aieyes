@@ -21,7 +21,7 @@
 
 ### 2.1 像素与锚点规格
 
-每个进化阶段打包为 `crates/core/assets/digimon-<line>.zip` 内的 `<index>-<stage>/stage.json` + `spritesheet.webp`（9 行 × 8 列，无损 WebP，整图 `4224×2304`）：
+每个进化阶段打包为 `crates/core/assets/digimon-<line>.zip` 内的 `<index>-<stage>/stage.json` + `spritesheet.webp`（基础 9 行 × 8 列，无损 WebP，基础尺寸 `4224×2304`，每个扩展行增加 256px 高度）：
 
 ```json
 {
@@ -64,7 +64,13 @@
 | `Row 7` | Tool 执行工具 | 6–8 | 第二招牌技能（近战如利爪斩击/巨角冲撞/战斗龙卷风，或特色远程如三叉戟臂） |
 | `Row 8` | Thinking 思考中 | 2–6 | 保持低头、托腮或凝视，用轻微姿态变化连接思考帧 |
 
-### 2.3 三端宽画幅渲染要点
+### 2.3 拖拽动作
+
+在所有技能行后追加独立动作行，`stage.json` 的 `dragRow` 指定从零开始的行号，同时更新 `rows`、`rowFrames`、`rowDurationsMs`。亚古兽系前五阶段使用行 9，战斗暴龙兽和战斗暴龙兽 X 使用行 10。四帧分别停留 300、230、260、230 毫秒，每轮共 1.02 秒。新增工作技能时将拖拽行顺延，避免占用同一行。
+
+拖拽帧须完全落在本体锚框内，部分平台移动窗口时会隐藏延伸区域。核心通过 `pet.dragAnimation` 提供动作。越过拖动阈值后临时覆盖精灵播放，松手后显示当前会话状态。未声明该动作的素材维持原有播放方式。
+
+### 2.4 三端宽画幅渲染要点
 
 - macOS（`PetWindow.swift` 的 `widePanel`）、Windows（`native_pet.rs` + `pet_sprite.rs` 的点击穿透分层窗口）、Linux（`linux_pet.rs` 的透明 GTK 辅助窗）与 Web（`pet.js`）全部由 `stage.json` 中的 `anchorWidth < cellWidth || anchorHeight < cellHeight` 自动识别，无需按进化系硬编码。
 - 延伸辅助窗口必须 **100% 点击穿透**，并清除/隐藏与主窗体重叠的本体区域，避免半透明抗锯齿边缘双重叠加发黑。

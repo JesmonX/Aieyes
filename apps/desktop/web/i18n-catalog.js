@@ -457,6 +457,7 @@ globalThis.AieyesMessages = {
   "退出前有未保存更改": "Unsaved changes",
   "放弃更改并退出": "Discard and quit",
   "空闲": "Idle",
+  "拖拽中": "Dragging",
   "思考中": "Thinking",
   "执行工具": "Using tools",
   "已完成": "Complete",

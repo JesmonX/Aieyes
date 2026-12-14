@@ -1,6 +1,7 @@
 //! Shared atlas decoding: isolated frames with premultiplied BGRA pixels.
 use serde_json::Value;
 pub(crate) struct Sprite {
+    pub(crate) drag_animation: Option<aieyes_core::pets::PetState>,
     pub(crate) frames: Vec<Vec<u8>>,
     pub(crate) cell_width: u32,
     pub(crate) cell_height: u32,
@@ -19,6 +20,7 @@ impl Sprite {
     #[cfg(any(target_os = "windows", test))]
     pub fn empty() -> Self {
         Self {
+            drag_animation: None,
             frames: Vec::new(),
             cell_width: 0,
             cell_height: 0,
@@ -176,6 +178,7 @@ impl Sprite {
             })
             .collect();
         Some(Self {
+            drag_animation: serde_json::from_value(asset["dragAnimation"].clone()).ok(),
             frames,
             cell_width,
             cell_height,

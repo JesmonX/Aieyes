@@ -505,7 +505,7 @@ private struct PetView: View {
         ZStack(alignment: .topLeading) {
             VStack(spacing: 0) {
                 PetSpriteView(
-                    state: state,
+                    state: live.draggingPet ? (live.asset?.dragAnimation ?? state) : state,
                     asset: live.asset,
                     scale: scale,
                     enabled: playing,
@@ -608,6 +608,7 @@ private final class FirstMouseHostingView<Content: View>: NSHostingView<Content>
 private final class PetHost: NSHostingView<PetView> {
     var open: ((NSView, Bool) -> Void)?
     var openOrbit: ((NSView, PetOrbitAgent, NSRect, NSRectEdge) -> Void)?
+    var onDragRelease: (() -> Void)?
     var onDragStart: (() -> Void)?
     var onDragEnd: (() -> Void)?
     var onHoverChanged: ((Bool) -> Void)?
@@ -734,6 +735,7 @@ private final class PetHost: NSHostingView<PetView> {
         guard let window, let activePress = press else { return }
         press = nil
         if dragged {
+            onDragRelease?()
             let saved = PetWindowController.settle(window, preferredPoint: NSEvent.mouseLocation) { [weak self] in
                 self?.onDragEnd?()
             }
@@ -850,7 +852,19 @@ private final class PetHost: NSHostingView<PetView> {
         panel = PetPanel(contentRect: NSRect(x: 0,y: 0,width: 144,height: 168), styleMask: [.borderless,.nonactivatingPanel], backing: .buffered, defer: false)
         panel.title=L("Aieyes 宠物"); panel.isOpaque=false; panel.backgroundColor = .clear; panel.hasShadow=false; panel.isMovable=false; panel.invalidateShadow()
         panel.level = .floating; panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary]; panel.hidesOnDeactivate=false
-        let host=PetHost(rootView: PetView(model:model, orbit: orbit)); host.sizingOptions=[]; host.wantsLayer=true; host.layer?.isOpaque=false; host.layer?.backgroundColor=nil; host.open=open; host.openOrbit=openOrbit; host.onDragStart={ [weak self] in self?.hideDigimonHover(); self?.hideEvolvePrompt(); self?.digimonVfx?.stop(); onDragStart?() }; host.onDragEnd={ [weak self] in self?.syncDigimonVfx(); self?.syncEvolvePrompt(); self?.scheduleFullscreenCheck(); onDragEnd?() }; host.orbit=orbit; panel.contentView=host
+        let host=PetHost(rootView: PetView(model:model, orbit: orbit)); host.sizingOptions=[]; host.wantsLayer=true; host.layer?.isOpaque=false; host.layer?.backgroundColor=nil; host.open=open; host.openOrbit=openOrbit; host.onDragStart = { [weak self] in
+            self?.hideDigimonHover()
+            self?.hideEvolvePrompt()
+            self?.digimonVfx?.stop()
+            self?.model?.live.draggingPet = true
+            self?.syncWideSprite()
+            onDragStart?()
+        }
+        host.onDragRelease = { [weak self] in
+            self?.model?.live.draggingPet = false
+            self?.syncWideSprite()
+        }
+        host.onDragEnd={ [weak self] in self?.syncDigimonVfx(); self?.syncEvolvePrompt(); self?.scheduleFullscreenCheck(); onDragEnd?() }; host.orbit=orbit; panel.contentView=host
         host.isDevMode = { [weak model] in model?.live.digimon?.devMode == true }
         host.isDevPromptActive = { [weak model] in model?.live.digimon?.devEvolvePrompt == true }
         host.onToggleDevEvolvePrompt = { [weak model] in Task { await model?.toggleDigimonDevEvolvePrompt() } }
@@ -1319,7 +1333,14 @@ private final class PetHost: NSHostingView<PetView> {
             height: 143 * scale
         )
     }
+    private var spriteState: PetState {
+        if let live = model?.live, live.draggingPet, let drag = live.asset?.dragAnimation {
+            return drag
+        }
+        return petState
+    }
     private func syncWideSprite() {
+        let petState = spriteState
         guard let asset = model?.live.asset, asset.isWideSprite,
               model?.live.digimonEvolutionSequence == nil,
               appliedPreferences?.enabled == true, !fullscreen, panel.isVisible else {
@@ -1411,7 +1432,7 @@ private final class PetHost: NSHostingView<PetView> {
             self.wideLoadedRow = loadedRow
             self.wideLoadedExtraRows = loadedExtraRows
             self.wideLoadedAssetHash = assetHash
-            let resolved = PetSpriteView.resolveState(self.petState, asset: asset, loadedRow: loadedRow, loadedExtraRows: loadedExtraRows, uniformTiming: uniform)
+            let resolved = PetSpriteView.resolveState(self.spriteState, asset: asset, loadedRow: loadedRow, loadedExtraRows: loadedExtraRows, uniformTiming: uniform)
             layerView.configure(
                 images: images,
                 state: resolved,

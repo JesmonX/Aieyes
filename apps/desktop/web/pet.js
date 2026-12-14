@@ -240,10 +240,17 @@
     renderDigimonHud();
     schedule();
   }
+  let dragStart = null;
+  function setDragging(active) {
+    if (active === (dragStart !== null)) return;
+    dragStart = active ? performance.now() : null;
+    schedule();
+  }
   function paint(force = true) {
     if (evolving) { paintEvolution(performance.now()); return; }
     if (!state || !sprite) return;
-    const index = frame(state, Math.max(0, performance.now() - start), reduced.matches);
+    const drag = dragStart !== null && assetMeta?.dragAnimation;
+    const index = frame(drag || state, Math.max(0, performance.now() - (drag ? dragStart : start)), reduced.matches);
     const density = (window.devicePixelRatio || 1) * scale,width = Math.round(132 * density),height = Math.round(143 * density);
     const signature = [assetKey, index, width, height, frames.length].join(':');
     if (!force && signature === painted) return;
@@ -269,7 +276,8 @@
   function schedule() {
     paint(false);
     if ((enabled || evolving) && !document.hidden && !reduced.matches) {
-      window.AieyesPetVfx?.update({ enabled, digimon, state, scale, reduced: reduced.matches, spriteEl: sprite, startMs: start });
+      if (dragStart !== null && assetMeta?.dragAnimation) window.AieyesPetVfx?.reset();
+      else window.AieyesPetVfx?.update({ enabled, digimon, state, scale, reduced: reduced.matches, spriteEl: sprite, startMs: start });
       window.AieyesPetVfx?.tick(performance.now());
       if (timer === null) timer = requestAnimationFrame(tick);
     } else {
@@ -294,7 +302,7 @@
       const anchorHeight = (Number(result.pet.anchorHeight) > 0 && Number(result.pet.anchorHeight) <= cellHeight) ? Number(result.pet.anchorHeight) : cellHeight;
       const anchorX = Math.max(0, Math.min(cellWidth - anchorWidth, Number(result.pet.anchorX) || 0));
       const anchorY = Math.max(0, Math.min(cellHeight - anchorHeight, Number(result.pet.anchorY) || 0));
-      assetMeta = { cellWidth, cellHeight, anchorWidth, anchorHeight, anchorX, anchorY, isWide: anchorWidth < cellWidth || anchorHeight < cellHeight };
+      assetMeta = { dragAnimation: result.pet.dragAnimation, cellWidth, cellHeight, anchorWidth, anchorHeight, anchorX, anchorY, isWide: anchorWidth < cellWidth || anchorHeight < cellHeight };
       const cols = Math.max(1, Math.trunc(Number(result.pet.columns)) || 8);
       // Crop at native resolution before interpolation. Adjacent atlas frames and
       // invisible RGB pixels must not bleed into a scaled frame's transparent edge.
@@ -370,5 +378,5 @@
   reduced.addEventListener('change', schedule);document.addEventListener('visibilitychange', schedule);
   window.addEventListener('resize', paint);
   window.addEventListener('pagehide', () => {cancelAnimationFrame(timer);timer = null;window.AieyesPetVfx?.reset();});
-  window.AieyesPet = { update, frame, celebrate, playEvolution };
+  window.AieyesPet = { update, frame, celebrate, playEvolution, setDragging };
 })();

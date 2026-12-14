@@ -69,6 +69,8 @@ pub struct ImportedPet {
     pub row_frames: Vec<u8>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub row_durations_ms: Vec<Vec<u64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drag_animation: Option<crate::pets::PetState>,
     pub source: Option<String>,
     pub creator: Option<String>,
     #[serde(default)]

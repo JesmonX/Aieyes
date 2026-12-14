@@ -240,8 +240,10 @@
     if (!start || !(event.buttons & 1) || dragged) return;
     if (Math.hypot(event.clientX - start.x, event.clientY - start.y) < 5) return;
     dragged = true;start = null;
+    window.AieyesPet?.setDragging(true);
     try {await window.__TAURI__.window.getCurrentWindow().startDragging();}
     catch (error) {dragged = false;start = null;failure(error);return;}
+    finally {window.AieyesPet?.setDragging(false);}
     // Keep the panel closed right after a drag; the ball settles onto a nearby edge.
     suppress = Date.now() + SUPPRESS;
     action('snap');
@@ -261,8 +263,8 @@
     if (event.target?.closest?.('input,textarea,[contenteditable=true]')) return;
     event.preventDefault();action('menu');
   });
-  document.addEventListener('pointerup', () => {start = null;});
-  document.addEventListener('pointercancel', () => {start = null;dragged = false;});
+  document.addEventListener('pointerup', () => {start = null;window.AieyesPet?.setDragging(false);});
+  document.addEventListener('pointercancel', () => {start = null;dragged = false;window.AieyesPet?.setDragging(false);});
   ball.addEventListener('keydown', (event) => {
     if (event.shiftKey && event.key === 'F10' || event.key === 'ContextMenu') {event.preventDefault();action('menu');}
   });
