@@ -212,3 +212,4 @@ dialog[open]{opacity:1;scale:1;transition:opacity .2s ease,scale .25s cubic-bezi
 .showcase:not(.is-live) :is(.surface-switch,.platform-switch,.tour){visibility:hidden}
 :lang(zh-CN) .tour-title strong{font-weight:400}
 @media(max-width:700px),(max-width:1000px) and (pointer:coarse){.tour{margin-top:16px}.tour-text{min-height:4.95em}.stage-window{border-radius:9px}}
+@media(min-width:701px) and (max-width:800px) and (pointer:fine){.header{padding:0 16px}.header nav{gap:10px;white-space:nowrap}.header .language{padding-left:0}}
