@@ -167,6 +167,8 @@ fn references(home: &Path) -> Result<String> {
 }
 fn owned(path: &Path, name: &str, marker: &str) -> Result<bool> {
     let m = regular(path)?;
+    #[cfg(not(unix))]
+    let _ = m;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

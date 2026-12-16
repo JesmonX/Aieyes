@@ -64,6 +64,7 @@ jobs:
         shell: bash
         run: node scripts/prepare-wakeup.cjs --debug
       - name: Desktop shell tests
+        shell: bash
         run: |
           cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked --no-default-features --features "${{ matrix.features }}" -- -D warnings
           cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --no-default-features --features "${{ matrix.features }}"

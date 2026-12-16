@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::Write,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Stdio},
 };
 
@@ -78,16 +78,18 @@ fn cursor_native_observer_is_silent_preserves_config_and_projects_lifecycle_only
     );
     assert!(config["hooks"]["preToolUse"][1]["command"].is_string());
     assert!(config["hooks"]["preToolUse"][1].get("hooks").is_none());
-    let helper: PathBuf = fs::read_dir(home.join(".aieyes"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .find(|p| {
-            p.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("aieyes-session-hook-")
-        })
-        .unwrap();
+    let helper = dunce::canonicalize(
+        root.join("data/runtime")
+            .join(format!("aieyes-core{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
+    assert!(
+        config["hooks"]["preToolUse"][1]["command"]
+            .as_str()
+            .unwrap()
+            .contains(helper.to_str().unwrap()),
+        "Cursor hooks must invoke the shared runtime in the configured data directory"
+    );
     let payload = |turn: &str| json!({"conversation_id":"session","generation_id":turn,"tool_call_id":"call","tool_name":"Shell","prompt":"PRIVATE_PROMPT","tool_input":{"command":"PRIVATE_COMMAND"},"tool_output":"PRIVATE_OUTPUT","user_email":"PRIVATE_EMAIL","transcript_path":"PRIVATE_PATH"});
     observed(&helper, &home, "sessionStart", payload(""));
     for (kind, phase) in [

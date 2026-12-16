@@ -62,17 +62,23 @@ function measure() {
       const frame = page.frames().find((f) => f.url().includes('/app/'));
       await frame.evaluate(() => AieyesApp.ready);
       await frame.waitForFunction(() => state.settings && state.dashboard && !state.dashboardPending);
-      if (platform === 'windows') {
+      {
+        // The shared selected tint may be translucent. Use an opaque paint fixture
+        // so matching text and backdrop colors must measure exactly 1:1 on both hosts.
         const label = frame.locator('aside nav button.active > span:not([data-ui-icon])').first();
         const original = await label.evaluate(el => {
-          const value = { style: el.getAttribute('style'), text: el.textContent.trim() };
+          const value = { style: el.getAttribute('style'), parentStyle: el.parentElement.getAttribute('style'), text: el.textContent.trim() };
+          el.parentElement.style.setProperty('--win-selected', 'rgb(23, 101, 179)');
           el.style.color = getComputedStyle(el.parentElement, '::before').backgroundColor;
           return value;
         });
         try {
           assert((await frame.evaluate(measure)).some(row => row.text === original.text && row.ratio === 1), 'Matching label and painted background colors must still fail contrast');
         } finally {
-          await label.evaluate((el, style) => style === null ? el.removeAttribute('style') : el.setAttribute('style', style), original.style);
+          await label.evaluate((el, original) => {
+            if (original.style === null) el.removeAttribute('style');else el.setAttribute('style', original.style);
+            if (original.parentStyle === null) el.parentElement.removeAttribute('style');else el.parentElement.setAttribute('style', original.parentStyle);
+          }, original);
         }
       }
       for (const selector of PAGES) {

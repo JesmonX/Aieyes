@@ -657,8 +657,7 @@ unsafe fn argb(alpha: u8, [r, g, b]: [u8; 3]) -> u32 {
 
 unsafe fn draw_ring_arc(
     graphics: *mut GpGraphics,
-    cx: f32,
-    cy: f32,
+    (cx, cy): (f32, f32),
     radius: f32,
     line_width: f32,
     start_deg: f32,
@@ -805,8 +804,7 @@ unsafe fn draw_orbit_nodes(
                     let span = 180.0 - 2.0 * half;
                     draw_ring_arc(
                         graphics,
-                        cx,
-                        cy,
+                        (cx, cy),
                         ring_r,
                         ring_width,
                         180.0 + half,
@@ -815,8 +813,7 @@ unsafe fn draw_orbit_nodes(
                     );
                     draw_ring_arc(
                         graphics,
-                        cx,
-                        cy,
+                        (cx, cy),
                         ring_r,
                         ring_width,
                         180.0 - half,
@@ -836,8 +833,7 @@ unsafe fn draw_orbit_nodes(
                         );
                         draw_ring_arc(
                             graphics,
-                            cx,
-                            cy,
+                            (cx, cy),
                             ring_r,
                             ring_width,
                             180.0 + half,
@@ -856,8 +852,7 @@ unsafe fn draw_orbit_nodes(
                         );
                         draw_ring_arc(
                             graphics,
-                            cx,
-                            cy,
+                            (cx, cy),
                             ring_r,
                             ring_width,
                             180.0 - half,
@@ -869,8 +864,7 @@ unsafe fn draw_orbit_nodes(
                 Ring::Single { top } => {
                     draw_ring_arc(
                         graphics,
-                        cx,
-                        cy,
+                        (cx, cy),
                         ring_r,
                         ring_width,
                         0.0,
@@ -889,8 +883,7 @@ unsafe fn draw_orbit_nodes(
                         );
                         draw_ring_arc(
                             graphics,
-                            cx,
-                            cy,
+                            (cx, cy),
                             ring_r,
                             ring_width,
                             270.0,
@@ -909,7 +902,7 @@ unsafe fn draw_orbit_nodes(
                     } else {
                         crate::pet_orbit::provider_rgb(&agent.display_provider, dark)
                     };
-                    draw_ring_arc(graphics, cx, cy, ring_r, 1.8, 0.0, 360.0, argb(160, rgb));
+                    draw_ring_arc(graphics, (cx, cy), ring_r, 1.8, 0.0, 360.0, argb(160, rgb));
                 }
                 Ring::Empty => {
                     let mut dash_pen = null_mut();
