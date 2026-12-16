@@ -62,11 +62,11 @@ function fixture(){
   await page.emulateMedia({colorScheme:'light'});assert.equal(await page.locator('html').getAttribute('data-theme'),'dark','Explicit dark remains dark on a light system');
   if(surface==='index.html'){
    await page.evaluate(()=>{samplingFixture.settings=structuredClone(state.settings);state.page='settings';state.settingsTab='general';render();});
-   assert.equal(await page.locator('[name=appearanceTheme]').inputValue(),'dark','Appearance opens with the current saved theme');
-   assert.equal(await page.locator('[name=appearanceAccent]').inputValue(),'purple','Appearance opens with the current saved accent');
-   await page.locator('[name=appearanceTheme]').selectOption('light');
+   assert.equal(await page.locator('[name=appearanceTheme]:checked').inputValue(),'dark','Appearance opens with the current saved theme');
+   assert.equal(await page.locator('[name=appearanceAccent]:checked').inputValue(),'purple','Appearance opens with the current saved accent');
+   await page.locator('[name=appearanceTheme][value=light]').check();
    await page.waitForFunction(()=>!state.generalSavePending&&!state.settingsSaving&&!state.settingsCommitting&&samplingFixture.settings.appearance?.theme==='light');
-   await page.locator('[name=appearanceAccent]').selectOption('teal');
+   await page.locator('[name=appearanceAccent][value=teal]').check();
    await page.waitForFunction(()=>!state.generalSavePending&&!state.settingsSaving&&!state.settingsCommitting&&samplingFixture.settings.appearance?.accent==='teal');
    assert.deepEqual(await page.evaluate(()=>samplingFixture.settings.appearance),{theme:'light',accent:'teal',chartPalette:'classic',chartContrast:'high',style:'default',language:'zh-CN'});assert.equal(await page.locator('html').getAttribute('data-theme'),'light');
    await page.screenshot({path:path.join(out,'settings-theme.png')});

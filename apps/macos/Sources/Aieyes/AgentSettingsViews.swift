@@ -85,14 +85,15 @@ private struct AgentEntrySelector: View {
         Task { await model.orderAgents(ids) }
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        // The Agent tabs and their two actions share one row; narrow widths wrap the tabs, not the buttons.
+        HStack(alignment: .center, spacing: 12) {
             FlowLayout(spacing: 6) {
                 ForEach(entries) { agent in
                     Button { model.settingsAgent = agent.provider } label: { Label { Text(Format.provider(agent.provider)) } icon: { ProviderMark(provider: agent.provider, size: 20) } }
                         .buttonStyle(.chip(selected: model.settingsAgent == agent.provider, in: agentChips, font: AppFont.body))
                 }
-            }.motion(.spring, value: model.settingsAgent)
-            HStack { Spacer(); Button(L("更多 Agent")) { selecting = true }; Button(L("管理 Agent")) { managing = true } }
+            }.motion(.spring, value: model.settingsAgent).frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 8) { Button(L("更多 Agent")) { selecting = true }; Button(L("管理 Agent")) { managing = true } }.fixedSize()
         }
         .popover(isPresented: $selecting) {
             VStack(alignment: .leading) {
@@ -436,7 +437,7 @@ struct AccountsSettingsView: View {
                 }.id("accounts").background(ScrollMemory(key: "settings.agent." + (provider ?? "all")))
                 let types = quotaTypes
                 if types.count > 1 || types.contains(where: model.settings.hidesQuotaType) {
-                    PersistentSection(key: sectionKey("quota-display"), title: L("额度显示"), initiallyExpanded: false) {
+                    PersistentSection(key: sectionKey("quota-display"), title: L("额度显示"), detail: quotaDisplaySummary(types), initiallyExpanded: false) {
                         Text(L("应用于此 Agent 的所有账户。隐藏后仍会查询额度。")).font(AppFont.secondary).foregroundStyle(.secondary)
                         ForEach(types) { type in
                             Toggle(L(type.label), isOn: Binding(get: { !model.settings.hidesQuotaType(type) }, set: { value in
@@ -446,7 +447,7 @@ struct AccountsSettingsView: View {
                     }.id("quota-display")
                 }
                 if let apiProvider = CoreContract.featureProvider(provider ?? "codex", "api") {
-                    PersistentSection(key: sectionKey("api"), title: L("API 连接"), initiallyExpanded: false) {
+                    PersistentSection(key: sectionKey("api"), title: L("API 连接"), detail: apiSummary(apiProvider), initiallyExpanded: false) {
                         if apiProvider == "codex" { CodexAPISettingsSection(model: model) }
                         else { NativeAPISettingsSection(model: model, provider: apiProvider) }
                     }.id("api")
@@ -455,12 +456,12 @@ struct AccountsSettingsView: View {
                     PersistentSection(key: sectionKey("native-api"), title: L("原生 API 连接"), initiallyExpanded: false) { NativeConnectionsSection(model: model, provider: provider, kind: "api") }
                 }
                 if let provider, let agent = model.machineConfiguration(provider) {
-                    PersistentSection(key: sectionKey("machines"), title: L("机器与目录"), detail: L("{0} 台机器", agent.machineIds.count), initiallyExpanded: false) {
+                    PersistentSection(key: sectionKey("machines"), title: L("机器与目录"), detail: machinesSummary(agent), initiallyExpanded: false) {
                         AgentMachinesSection(model: model, agent: agent)
                     }.id("machines")
                 }
                 if let provider, model.settings.agentSupports(provider, "valuation") {
-                    PersistentSection(key: sectionKey("valuation"), title: L("估值与采样"), initiallyExpanded: false) {
+                    PersistentSection(key: sectionKey("valuation"), title: L("估值与采样"), detail: valuationSummary(provider), initiallyExpanded: false) {
                         Button(L("管理估值与采样")) { showingValuation = true }
                     }.id("valuation")
                 }
@@ -481,6 +482,25 @@ struct AccountsSettingsView: View {
         .sheet(item: $deleting, onDismiss: { Task { cleanup = (try? await model.engine.call("accounts.cleanup.list")) ?? [] } }) { account in DeleteArchivedAccountView(model: model, account: account) }
     }
     private func sectionKey(_ section: String) -> String { "settings.section." + (provider ?? "all") + "." + section }
+    // Folded sections name their current setting, so it can be read without opening each one.
+    private func quotaDisplaySummary(_ types: [QuotaType]) -> String {
+        let shown = types.filter { !model.settings.hidesQuotaType($0) }.map { L($0.label) }
+        return shown.isEmpty ? L("全部隐藏") : L("显示 {0}", shown.joined(separator: "、"))
+    }
+    private func apiSummary(_ apiProvider: String) -> String {
+        let count = apiProvider == "codex" ? (model.settings.codexApis ?? []).count
+            : (model.settings.nativeConnections ?? []).filter { CoreContract.sameAgent($0.provider, apiProvider) && $0.kind == "api" }.count
+        return count == 0 ? L("未添加") : L("{0} 个连接", count)
+    }
+    private func machinesSummary(_ agent: AgentConfiguration) -> String {
+        let directories = model.settings.sources.filter { CoreContract.sameAgent($0.provider, agent.provider) && agent.machineIds.contains($0.hostId ?? "local") && $0.isDirectorySource }.count
+        let machines = agent.machineIds.map(model.machineName).joined(separator: "、")
+        return [machines.isEmpty ? nil : machines, L("{0} 个目录", directories)].compactMap { $0 }.joined(separator: " · ")
+    }
+    private func valuationSummary(_ provider: String) -> String {
+        let on = model.settings.sources.contains { CoreContract.sameAgent($0.provider, provider) && $0.autoValuation?.enabled == true }
+        return on ? L("自动估值 已开启") : L("自动估值 已关闭")
+    }
     private func agentSection(_ agent: AgentConfiguration) -> some View {
         let accounts = model.settings.accounts.filter { CoreContract.sameAgent($0.provider, agent.provider) && $0.archived != true }
         return Section {
@@ -592,9 +612,12 @@ private struct AccountStatusSummary: View {
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
         let _ = interfaceLanguage;
-        VStack(alignment: .leading) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(account.name)
-            Text(model.accountDeviceCounts(account.key).inlineSummary).font(AppFont.secondary).foregroundStyle(.secondary).lineLimit(1).help(model.accountCounts(account))
+            // One tag per machine instead of "signed in a/b · in use c/d".
+            AccountDeviceTags(tags: model.accountMachineIDs(account.provider).map { machine in
+                AccountDeviceTags.Tag(id: machine, name: model.machineName(machine), state: AccountDeviceTags.state(status.rows.filter { $0.machineId == machine }))
+            }).help(model.accountCounts(account))
             if let identity = status.rows.first(where: { $0.current == true && $0.identity != nil })?.identity {
                 Text(identity.summary).font(AppFont.secondary).foregroundStyle(.secondary).textSelection(.enabled)
             }

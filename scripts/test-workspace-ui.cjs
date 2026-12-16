@@ -109,7 +109,7 @@ async function checkScopedViews(page) {
     return navigatePage('sessions');
   });
   assert.match(await page.locator('[data-session-list="running"] h2').textContent(), /当前会话2/);
-  for (const id of ['running', 'waiting']) assert.equal(await page.locator(`[data-session-tile="${id}"] .stat-value`).textContent(), '1');
+  for (const id of ['running', 'waiting']) assert.equal(await page.locator(`[data-session-phase="${id}"] b`).textContent(), '1');
 }
 
 (async()=>{
@@ -138,11 +138,11 @@ async function checkScopedViews(page) {
     });
     assert.equal(migration.panel.accountKey,'','Legacy account filters are cleared so shared Agent usage stays visible');
     assert.equal(migration.overview.days,1);assert.equal(migration.overview.model,'');assert.equal(migration.panel.days,1);assert.equal(migration.analysis.days,90);assert.equal(migration.legacy.days,7,'Migration preserves the old record');
-    assert.equal(await page.locator('.brand #sidebar-toggle img').count(),1,'The eye owns the navigation toggle');
+    assert.equal(await page.locator('.brand > #sidebar-toggle').count(),1,'A separate icon button beside the brand toggles navigation');assert.equal(await page.locator('.brand .eye').evaluate(el=>el.closest('button')),null,'The logo is not a control');
     assert.equal(await page.locator('aside > #sidebar-toggle').count(),0,'No independent toggle row remains');
     await page.locator('#sidebar-toggle').focus();await page.keyboard.press('Space');
     assert.equal(await page.locator('#sidebar-toggle').getAttribute('aria-expanded'),'false');
-    assert.equal(await page.locator('#sidebar-toggle').isVisible(),true,'The eye remains available when collapsed');
+    assert.equal(await page.locator('#sidebar-toggle').isVisible(),true,'The toggle remains available when collapsed');
     await page.reload();await page.evaluate(()=>AieyesApp.ready);
     assert.equal(await page.locator('#sidebar-toggle').getAttribute('aria-expanded'),'false','Collapse preference survives reload');
     await page.locator('#sidebar-toggle').click();
@@ -341,7 +341,7 @@ async function checkScopedViews(page) {
     await page.evaluate(()=>loadDashboard());
     assert.equal(await page.locator('[data-persist-disclosure="quota-group:codex"] > summary').evaluate(el=>el===document.activeElement),true,'Background refresh preserves group focus');
     await page.evaluate(()=>renderLiveSessions({sessions:[{id:'wait',provider:'codex',machine:'本机',phase:'needsInput',updatedAt:Date.now()/1000}],sources:[]}));
-    assert.equal(await page.locator('#live-sessions').isVisible(),true);assert.match(await page.locator('#live-sessions summary').textContent(),/等待输入 1/);
+    assert.equal(await page.locator('#live-sessions').isVisible(),true);assert.match(await page.locator('#live-sessions summary').textContent(),/Codex 正在等你回复.*Codex · 本机 · 已等待 \d+ 秒/,'the folded strip names who is waiting and for how long');
     // Project and turn time: running turns tick, finished turns freeze, unknown turns fall back to the update time.
     await page.evaluate(()=>{document.querySelector('#live-sessions').open=true;const now=Date.now();renderLiveSessions({sessions:[
       {id:'run',provider:'codex',machine:'本机',phase:'working',updatedAt:now/1000,workspace:'/work/aieyes',turnStartedAt:now-75000},

@@ -19,7 +19,7 @@
       this.data = copy(data);this.methods = Object.fromEntries(methods.map(m => [m.name, m]));this.providers = providers;this.hooks = hooks;
       this.revisions = Object.fromEntries(['settings', 'usage', 'quotas', 'estimates', 'prices', 'sources', 'accounts'].map(k => [k, 1]));
       this.listeners = new Map();this.monitorVersion = 0;this.delay = 0;this.fail = 'none';
-      this.desktop = { platform: data.platform, page: 'agent', panelPage: 'agent', mode: 'pet', effectiveMode: 'pet', nativePet: true, petEnabled: false, showCount: true, hidden: false, panelOpen: true, panelPinned: false, panelWidth: 'standard', petScale: 1, ...copy(data.desktop), material: 'opaque', materials: { main: 'opaque', floating: 'opaque' }, sessions: copy(data.sessions), activeCount: data.sessions.filter(s => s.phase !== 'complete').length, summary: '预览会话 · 模拟数据' };
+      this.desktop = { platform: data.platform, page: 'agent', panelPage: 'agent', mode: 'pet', effectiveMode: 'pet', nativePet: true, petEnabled: false, showCount: true, hidden: false, panelOpen: true, panelPinned: false, panelWidth: 'standard', petScale: 1, petHideInFullscreen: true, ...copy(data.desktop), material: 'opaque', materials: { main: 'opaque', floating: 'opaque' }, sessions: copy(data.sessions), activeCount: data.sessions.filter(s => s.phase !== 'complete').length, summary: '预览会话 · 模拟数据' };
       this.updates = { currentVersion: data.version, phase: 'idle', automatic: true, prompt: false, message: '预览模式：更新查询和安装不会访问网络。' };
     }
     listen(name, callback) {const set = this.listeners.get(name) || new Set();set.add(callback);this.listeners.set(name, set);return () => {set.delete(callback);if (!set.size) this.listeners.delete(name);};}
@@ -285,7 +285,9 @@
         case 'desktop_panel_ready': return null;
         case 'desktop_main_ready': return null;
         case 'desktop_mode': this.desktop.mode = p.mode;this.desktop.effectiveMode = p.mode;this.emit('desktop:status', this.desktop);return this.desktop;
+        case 'desktop_pet_playback_speed': this.desktop.petPlaybackSpeed = p.speed;this.emit('desktop:status', this.desktop);return this.desktop;
         case 'desktop_pet_uniform_timing': this.desktop.petUniformTiming = p.enabled;this.emit('desktop:status', this.desktop);return this.desktop;
+        case 'desktop_pet_hide_in_fullscreen': this.desktop.petHideInFullscreen = p.enabled;this.emit('desktop:status', this.desktop);return this.desktop;
         case 'desktop_pet_scale': this.desktop.petScale = p.scale;this.emit('desktop:status', this.desktop);return this.desktop;
         case 'desktop_panel_width': if (!['standard', 'compact'].includes(p.width)) throw new Error('未知面板宽度');this.desktop.panelWidth = p.width;this.emit('desktop:status', this.desktop);return this.desktop;
         case 'desktop_materials': this.desktop.materialPreferences = {main:p.main, floating:p.floating};this.desktop.materials = {main:p.main === 'default'?'mica':p.main, floating:p.floating === 'default'?'acrylic':p.floating};this.emit('desktop:status', this.desktop);return this.desktop;
@@ -318,24 +320,26 @@
     }
     async invoke(command, args = {}) {
       const method = command === 'engine_call' ? args.method : command,p = command === 'engine_call' ? args.params || {} : args;
-      const entry = { method, params: redact(copy(p)), startedAt: Date.now() };let before;
+      const entry = { method, params: redact(copy(p)), startedAt: Date.now() };let before,beforeDesktop;
       try {
         if (this.delay) await new Promise(resolve => setTimeout(resolve, this.delay));
         if (this.hooks.active && !this.hooks.active()) throw new Error('预览已切换，请重新操作');
         const mutation = command === 'engine_call' && this.methods[method]?.invalidates.length > 0;
+        if (this.fail === 'save' && command === 'desktop_pet_hide_in_fullscreen') throw new Error('模拟保存失败：数据未写入，输入已保留');
         if (this.fail === 'save' && mutation && !/^(sources\.(scan|rescan)|quotas\.refresh|hosts\.)/.test(method)) throw new Error('模拟保存失败：数据未写入，输入已保留');
         if (this.fail === 'query' && /^(dashboard|quotas\.refresh|hosts\.(sample|monitor\.refresh)|network\.test)/.test(method)) throw new Error('模拟查询失败：连接不可用，请重试');
-        const desktopChange = ['desktop_mode', 'desktop_pet_scale', 'desktop_panel_width', 'system_autostart', 'desktop_pet_uniform_timing', 'desktop_panel_pin', 'desktop_action'].includes(command);
+        const desktopChange = ['desktop_mode', 'desktop_pet_scale', 'desktop_pet_hide_in_fullscreen', 'desktop_pet_playback_speed', 'desktop_panel_width', 'system_autostart', 'desktop_pet_uniform_timing', 'desktop_panel_pin', 'desktop_action'].includes(command);
         if (mutation || desktopChange) before = copy(this.data);
+        if (desktopChange) beforeDesktop = copy(this.desktop);
         const result = copy(command === 'engine_call' ? this.engine(method, p) : this.native(command, p));
-        if (desktopChange) {this.data.desktop = Object.fromEntries(['mode','effectiveMode','petScale','panelWidth','autostart','petUniformTiming','hidden','showCount','panelPinned'].map(k => [k, this.desktop[k]]));this.persist();}
+        if (desktopChange) {this.data.desktop = Object.fromEntries(['mode','effectiveMode','petScale','petPlaybackSpeed','panelWidth','autostart','petUniformTiming','petHideInFullscreen','hidden','showCount','panelPinned'].map(k => [k, this.desktop[k]]));this.persist();}
         if (mutation) {
           this.persist();
           const revisions = this.methods[method].invalidates;for (const key of revisions) this.revisions[key] = (this.revisions[key] || 0) + 1;
           this.emit('runtime:changed', { revisions: copy(this.revisions), operationId: args.operationId });
         }
         entry.result = redact(result);return result;
-      } catch (error) {if (before) this.data = before;entry.error = error.message;throw error;}
+      } catch (error) {if (before) this.data = before;if (beforeDesktop) {this.desktop = beforeDesktop;this.emit('desktop:status', this.desktop);}entry.error = error.message;throw error;}
       finally {entry.duration = Date.now() - entry.startedAt;this.hooks.log?.(entry);}
     }
   }

@@ -122,16 +122,28 @@ struct TrendLine: View {
     var series: TrendSeries
     var tint: Color
     var height = TrendLine.compactHeight
+    /// Names the two ends of the window under the line: "60 min ago" and "now".
+    var axis = false
     /// Beside a caption or inside a row of text.
     static let compactHeight: CGFloat = 16
     /// Beside a tile's headline value.
     static let tileHeight: CGFloat = 20
+    /// The narrowest line that still fits both end labels.
+    static let axisMinimumWidth: CGFloat = 76
+    @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
-        ZStack {
-            TrendLineShape(series: series, part: .area).fill(tint.opacity(0.14))
-            TrendLineShape(series: series).stroke(tint.opacity(0.75), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-            TrendLineShape(series: series, part: .marker).fill(tint)
-        }.frame(height: height).contentShape(Rectangle()).help(series.summary)
+        let _ = interfaceLanguage
+        VStack(spacing: 1) {
+            ZStack {
+                TrendLineShape(series: series, part: .area).fill(tint.opacity(0.14))
+                TrendLineShape(series: series).stroke(tint.opacity(0.75), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                TrendLineShape(series: series, part: .marker).fill(tint)
+            }.frame(height: height)
+            if axis {
+                HStack(spacing: 2) { Text(L("60 分钟前")); Spacer(minLength: 2); Text(L("现在")) }
+                    .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8).accessibilityHidden(true)
+            }
+        }.contentShape(Rectangle()).help(series.summary)
             .accessibilityElement().accessibilityLabel(series.summary)
     }
 }

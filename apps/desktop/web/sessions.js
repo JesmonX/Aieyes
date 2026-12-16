@@ -47,11 +47,18 @@
     if (Number.isFinite(u.updatedAtMs)) lines.push(AieyesI18n.t("用量记录时间：{0}", new Date(u.updatedAtMs).toLocaleString(AieyesI18n.locale, AieyesI18n.clock)));
     return lines.join('\n');
   };
-  const usageHTML = (s) => `<small class="${s.usage ? 'session-usage' : 'session-usage-unavailable'}" title="${escape(usageHelp(s))}">${escape(usageText(s) || AieyesI18n.t("Token 暂未记录"))}</small>`;
+  // Rows without a Token record show nothing rather than a placeholder line.
+  const usageHTML = (s) => usageText(s) ? `<small class="session-usage" title="${escape(usageHelp(s))}">${escape(usageText(s))}</small>` : '';
+  // A session waiting for input has waited since its last update.
+  const waited = (s, now = Date.now()) => s.phase === 'needsInput' && Number.isFinite(s.updatedAt) && s.updatedAt > 0 ? Math.max(0, now / 1000 - s.updatedAt) : null;
+  // Waiting time reads in whole units, as on macOS (Format.waited): seconds, then minutes, then hours.
+  const waitedAmount = (seconds) => seconds < 60 ? AieyesI18n.t("{0} 秒", Math.floor(seconds)) : seconds < 3600 ? AieyesI18n.t("{0} 分钟", Math.floor(seconds / 60)) : AieyesI18n.t("{0} 小时", Math.floor(seconds / 3600));
+  const waitedText = (s, now) => {const seconds = waited(s, now);return seconds == null ? '' : AieyesI18n.t("已等待 {0}", waitedAmount(Math.max(0, seconds)));};
   const detailText = (s, now) => {const time = elapsed(s, now);return [project(s), identity(s) ? '#' + identity(s) : null, time == null ? null : AieyesI18n.t("本轮 {0}", elapsedText(time))].filter(Boolean).concat(time == null ? [updatedText(s)] : []).join(' · ');};
   const threadLink = (s) => s.machineId === 'local' && (s.provider === 'chatgpt-work' || s.provider === 'codex' && ['codex_desktop', 'codex_work_desktop'].includes(s.client)) && typeof s.nativeSession === 'string' && /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(s.nativeSession) ? 'codex://threads/' + s.nativeSession : null;
   const canFocus = (s) => s.machineId === 'local' && (Number.isInteger(s.pid) && s.pid > 0 || !!threadLink(s));
   const focusHelp = (s) => threadLink(s) ? AieyesI18n.t("打开此会话") : AieyesI18n.t("切换到会话所在的终端或 IDE");
+  const focusLabel = (s) => threadLink(s) ? AieyesI18n.t("打开此会话") : AieyesI18n.t("切换到终端");
   // Only running turns tick, and only while the list is visible.
   // A one-second timer runs only while a rendered turn is still counting.
   let tickTimer = 0;
@@ -77,7 +84,7 @@
   }
   document.addEventListener('click', (event) => {const row = event.target instanceof Element ? event.target.closest('[data-focus-session]') : null;if (row) void focusSession(row.dataset.focusSession);});
   document.addEventListener('keydown', (event) => {const row = event.target instanceof Element ? event.target.closest('[data-focus-session]') : null;if (row && (event.key === 'Enter' || event.key === ' ')) {event.preventDefault();void focusSession(row.dataset.focusSession);}});
-  globalThis.AieyesSessions = { visibility() {if (latest) renderLiveSessions(latest);}, tick, elapsed, elapsedText, detailText, usageText, usageHelp, usageHTML, identity, canFocus, focusHelp, threadLink, focusSession, phaseLabel, phaseKey, updatedText, updatedTime, active: (phase) => activePhases.includes(phase), session: id => byId.get(id), snapshot: () => latest };
+  globalThis.AieyesSessions = { visibility() {if (latest) renderLiveSessions(latest);}, tick, elapsed, elapsedText, detailText, usageText, usageHelp, usageHTML, identity, canFocus, focusHelp, focusLabel, threadLink, focusSession, phaseLabel, phaseKey, updatedText, updatedTime, waited, waitedText, project, active: (phase) => activePhases.includes(phase), session: id => byId.get(id), snapshot: () => latest };
   globalThis.renderLiveSessions = (info) => {
     latest = info;
     byId = new Map((info.sessions ?? []).map(row => [row.id, row]));
@@ -103,9 +110,27 @@
     const active = info.sessions.filter((s) => s.phase !== 'idle');
     const failures = (info.sources || []).filter((s) => s.state !== 'healthy' && (!state.provider || AieyesUI.sameAgent(s.provider, state.provider)));
     const processSources = [...new Map((info.sources || []).filter((s) => typeof s.processRunning === 'boolean' && (!state.provider || AieyesUI.sameAgent(s.provider, state.provider))).map((s) => [s.provider + ':' + s.machineId, s])).values()];
-    summary.textContent = active.length ? AieyesI18n.t("{0} 个会话", active.length) : info.unavailable ? AieyesI18n.t("会话状态待确认") : processSources.length ? AieyesI18n.t("IDE 运行状态") : AieyesI18n.t("暂无活跃会话");
+    // A waiting session is named in the collapsed strip, with how long it has waited and a way to answer it.
+    const waiting = active.find((s) => s.phase === 'needsInput'),waitingCount = active.filter((s) => s.phase === 'needsInput').length;
+    const baseText = active.length ? AieyesI18n.t("{0} 个会话", active.length) : info.unavailable ? AieyesI18n.t("会话状态待确认") : processSources.length ? AieyesI18n.t("IDE 运行状态") : AieyesI18n.t("暂无活跃会话");
+    if (waiting) {
+      const who = project(waiting) || window.AieyesContract.providers[waiting.provider] || waiting.source || 'Agent';
+      const where = [window.AieyesContract.providers[waiting.provider] || waiting.source, waiting.machine || AieyesI18n.t("本机"), waitedText(waiting)].filter(Boolean).join(' · ');
+      const html = `<b>${escape(AieyesI18n.t("{0} 正在等你回复", who))}</b><small>${escape(where)}</small>`;
+      if (summary._html !== html) {summary._html = html;summary.innerHTML = html;}
+      summary.dataset.waiting = 'true';
+    } else {summary._html = null;summary.textContent = baseText;delete summary.dataset.waiting;}
     let counts = container.querySelector('.session-counts');if (!counts) {counts = document.createElement('span');counts.className = 'session-counts';container.querySelector('summary > .muted')?.remove();container.querySelector('summary').append(counts);}
-    counts.innerHTML = Object.keys(phases).filter((key) => active.some((s) => s.phase === key)).map((key) => `<span data-phase="${key}" data-attention="${['needsInput', 'failed'].includes(key)}"><i class="phase-dot" aria-hidden="true"></i>${phaseLabel(key)} ${active.filter((s) => s.phase === key).length}</span>`).join('');
+    counts.innerHTML = Object.keys(phases).filter((key) => active.some((s) => s.phase === key) && !(waiting && key === 'needsInput' && waitingCount === 1)).map((key) => `<span data-phase="${key}" data-attention="${['needsInput', 'failed'].includes(key)}"><i class="phase-dot" aria-hidden="true"></i>${phaseLabel(key)} ${active.filter((s) => s.phase === key).length}</span>`).join('') + (waiting ? `<span class="session-total">${escape(baseText)}</span>` : '');
+    // The answer button sits beside the strip, outside <summary>, so pressing it never toggles the list.
+    let shell = container.parentElement?.classList.contains('live-sessions-shell') ? container.parentElement : null;
+    if (!shell && waiting) {shell = document.createElement('div');shell.className = 'live-sessions-shell';container.before(shell);shell.append(container);}
+    let answer = shell?.querySelector(':scope > .session-answer');
+    if (waiting && canFocus(waiting)) {
+      if (!answer) {answer = document.createElement('button');answer.type = 'button';answer.className = 'primary session-answer';shell.append(answer);}
+      answer.dataset.focusSession = waiting.id;answer.title = focusHelp(waiting);answer.innerHTML = escape(focusLabel(waiting)) + uiIcon('expand');
+      container.dataset.answer = 'true';
+    } else {answer?.remove();delete container.dataset.answer;}
     if (!container.dataset.persisted) {container.dataset.persisted = 'true';const key = 'aieyes.sessions.' + (PANEL ? 'panel' : 'overview');try {container.open = localStorage.getItem(key) === 'true';} catch (_) {}container.addEventListener('toggle', () => {try {localStorage.setItem(key, String(container.open));} catch (_) {}});}
 
     const indicator = document.querySelector('#session-indicator');
@@ -115,7 +140,7 @@
       const symbol = uiIcon(phaseKey(s.phase)),label = phaseLabel(s.phase);
       // Local sessions open the terminal or IDE that runs them; SSH sessions are information only.
       const focus = canFocus(s) ? ` role="button" tabindex="0" data-focus-session="${escape(s.id)}" title="${escape(focusHelp(s))}"` : '';
-      return `<div class="live-row" data-phase="${escape(s.phase)}"${focus}><span class="phase-mark" data-phase="${escape(s.phase)}" aria-hidden="true">${symbol}</span><div><strong>${escape((window.AieyesContract.providers[s.provider] || s.source || 'Agent') + ' · ' + (s.machine || AieyesI18n.t("本机")))}</strong><small class="session-detail" title="${escape([s.workspace, s.nativeSession, updatedText(s)].filter(Boolean).join('\n'))}"${elapsed(s) != null && !(s.turnEndedAt > 0) ? ` data-turn-ticking="${escape(s.id)}"` : ''}>${escape(detailText(s))}</small>${usageHTML(s)}</div><span>${label}</span>${canFocus(s) ? `<span class="session-jump-mark" aria-hidden="true">${uiIcon('expand')}</span>` : ''}</div>`;
+      return `<div class="live-row" data-phase="${escape(s.phase)}"${focus}><span class="phase-mark" data-phase="${escape(s.phase)}" aria-hidden="true">${symbol}</span><div><strong>${escape((window.AieyesContract.providers[s.provider] || s.source || 'Agent') + ' · ' + (s.machine || AieyesI18n.t("本机")))}</strong><small class="session-detail" title="${escape([s.workspace, s.nativeSession, updatedText(s)].filter(Boolean).join('\n'))}"${elapsed(s) != null && !(s.turnEndedAt > 0) ? ` data-turn-ticking="${escape(s.id)}"` : ''}>${escape(detailText(s))}</small>${usageHTML(s)}</div><span>${label}${s.phase === 'needsInput' && waited(s) != null ? `<small class="session-waiting">${escape(waitedText(s))}</small>` : ''}</span>${canFocus(s) ? `<span class="session-jump-mark" aria-hidden="true">${uiIcon('expand')}</span>` : ''}</div>`;
     }).join('') + processSources.map((s) => {
       const provider = window.AieyesContract.providers[s.provider] ?? s.provider;
       const machine = s.machineId === 'local' ? AieyesI18n.t("本机") : state.settings?.hosts?.find((h) => h.id === s.machineId)?.name || s.machineId;

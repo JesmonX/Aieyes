@@ -78,12 +78,15 @@ struct CreditBalanceLabel: View {
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
         let _ = interfaceLanguage;
-        HStack(spacing: 4) {
+        // "Credits balance 990.13 ≈ $237.63": a coin, never ©, and the dollar value once a valuation has settled.
+        HStack(spacing: 5) {
             // A static label: the accent would read as a link.
-            Label(L("余额"), systemImage: "c.circle").foregroundStyle(.secondary)
-            Text(compact ? Format.creditPrimary(balance) : String(Format.creditBalance(balance, estimate: estimate).dropFirst(L("余额 ").count)))
-                .monospacedDigit().lineLimit(compact ? 1 : nil)
-        }.font(AppFont.secondary).help(Format.creditBalance(balance, estimate: estimate))
+            CoinMark().foregroundStyle(.secondary)
+            Text(L("Credits 余额")).foregroundStyle(.secondary)
+            Text(Format.creditPrimary(balance)).monospacedDigit().lineLimit(1)
+            if let dollars = Format.creditDollars(balance, estimate: estimate) { Text(L("≈ {0}", dollars)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1) }
+        }.font(AppFont.secondary).fixedSize(horizontal: compact, vertical: false).help(Format.creditBalance(balance, estimate: estimate))
+            .accessibilityElement(children: .combine)
     }
 }
 struct QuotaResetLabel: View {

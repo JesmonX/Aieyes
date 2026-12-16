@@ -29,7 +29,7 @@ for verifier in dock-presence palette selection sessions session-interaction ses
 done
 build_native_verifier prices
 AIEYES_CORE_PATH="$PROJECT_DIR/scripts/pricing-test-core.py" AIEYES_PRICING_ISOLATION=1 .build/verify-prices
-for verifier in macos-ui configuration wakeups setup-guide updates credit-format reset-format server-format configuration-lane; do
+for verifier in macos-ui configuration wakeups setup-guide updates credit-format reset-format server-format configuration-lane platform-consistency; do
   build_native_verifier "$verifier"
   ".build/verify-$verifier"
 done

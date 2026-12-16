@@ -20,7 +20,9 @@ struct WakeupsView: View {
                     if store.loading { ProgressView().controlSize(.small) }
                 }
                 if let error = store.listError { ErrorNotice(message: error) }
-                if store.records.isEmpty && !store.loading && store.listError == nil { Text(L("尚未配置定时任务")).foregroundStyle(.secondary) }
+                if store.records.isEmpty && !store.loading && store.listError == nil {
+                    EmptyState(icon: "alarm", title: L("让 5 小时额度窗口提前开始计时"), message: L("在你开始工作前，按设定时刻向所选账户发一条很短的请求。窗口提前开始，也就提前重置。"), actionTitle: L("新建任务"), action: { editing = WakeTask() })
+                }
             }
             ForEach(store.records) { record in Section { taskCard(record) } }
         }.formStyle(AdaptiveGroupedFormStyle()).background(OverlayScrollStyle()).font(AppFont.body).disabled(model.installingUpdate).task { await store.load() }
@@ -41,11 +43,15 @@ struct WakeupsView: View {
     private func taskCard(_ r: WakeRecord) -> some View {
         let needsDeploy = r.deployment == nil || r.deployment?.state == "deployment-unconfirmed" || store.statuses[r.id]?.installed == false
         let identity = r.task.identity(in: model.settings)
+        let status = store.statuses[r.id]
+        let health = WakeTaskHealth.resolve(r.deployment, status: status)
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(r.task.name).font(AppFont.section); Spacer()
                 if store.operating.contains(r.id) || store.refreshing.contains(r.id) { ProgressView().controlSize(.small) }
-                Text(r.deployment.map { $0.state == "settings-pending" ? L("部署待同步") : $0.state == "pending-removal" ? L("待移除") : $0.state == "deployment-unconfirmed" ? L("部署待确认") : $0.enabled ? L("已部署") : L("已停用") } ?? L("未部署")).foregroundStyle(.secondary)
+                Text(health.label).font(AppFont.caption).foregroundStyle(health.color)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(health.color.opacity(0.12), in: Capsule())
             }
             if !identity.label.isEmpty {
                 HStack(spacing: 6) {
@@ -55,6 +61,12 @@ struct WakeupsView: View {
             }
             Text("\(r.task.times.joined(separator: "、")) · \(r.task.model) · \(r.task.effort.isEmpty ? L("默认推理强度") : r.task.effort)").textSelection(.enabled)
             if let d = r.deployment { Text(d.target + " · " + (store.statuses[r.id]?.timezone ?? d.timezone) + (d.changed ? L(" · 草稿待部署") : "")).font(AppFont.secondary).foregroundStyle(.secondary) }
+            SurfaceTimeline(interval: 60) { context in
+                VStack(alignment: .leading, spacing: 8) {
+                    WakeTimelineView(layout: WakeTimelineLayout(times: r.task.times, timezone: status?.timezone ?? r.deployment?.timezone, history: status?.history ?? [], now: context.date))
+                    WakeRunSummary(deployment: r.deployment, status: status, now: context.date)
+                }
+            }
             HStack {
                 Button(L("编辑")) { editing = r.task }
                 Button(r.deployment == nil ? L("部署") : needsDeploy ? L("重新部署") : r.deployment?.changed == true ? L("更新部署") : L("查看运行结果")) { store.perform(needsDeploy || r.deployment?.changed == true ? "deploy" : "status", r.id) }.buttonStyle(.aieyesTinted)
@@ -75,7 +87,6 @@ struct WakeupsView: View {
                 HStack { ErrorNotice(message: error, context: L("状态读取失败")).textSelection(.enabled); Button(L("重试状态")) { Task { await store.readStatus(r.id) } }.disabled(store.refreshing.contains(r.id)) }.font(AppFont.secondary).foregroundStyle(Palette.warn)
             }
             if let status = store.statuses[r.id] {
-                Text((status.installed ? L("系统任务已安装") : L("系统任务缺失")) + " · " + (r.deployment?.enabled == false ? L("已暂停") : status.nextRunAt == nil ? L("下次执行待确认") : L("下次 ") + Format.date(status.nextRunAt))).font(AppFont.secondary)
                 DisclosureGroup(L("最近运行记录（{0}）" , status.history.count)) {
                     ForEach(status.history) { run in VStack(alignment: .leading) { Text(Format.date(run.startedAt) + " · " + L(run.label)); Text(run.model + " / " + (run.effort.isEmpty ? L("默认") : run.effort)).foregroundStyle(.secondary) }.font(AppFont.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4) }
                 }

@@ -5,6 +5,7 @@ pub mod agent_api;
 pub mod agy_auth;
 mod agy_identity;
 pub mod antigravity;
+mod archive;
 pub mod automatic;
 mod buddy_auth;
 pub mod capacity;
@@ -77,6 +78,7 @@ pub mod settings;
 mod sqlite_ro;
 pub mod ssh;
 mod ssh_config;
+mod storage;
 pub mod store;
 pub mod subscriptions;
 mod task_history;
@@ -172,10 +174,15 @@ impl Engine {
         let _ = std::thread::Builder::new()
             .name("aieyes-store-maintenance".into())
             .spawn(move || {
-                let result =
-                    store::Store::open(&root).and_then(|store| store.maintain_quota_history());
-                if let Err(error) = result {
-                    eprintln!("Aieyes: 数据库维护失败，将在下次启动时重试：{error:#}");
+                loop {
+                    let result = store::Store::open(&root).and_then(|store| {
+                        store.maintain_quota_history()?;
+                        storage::maintain(&store)
+                    });
+                    if let Err(error) = result {
+                        eprintln!("Aieyes: 数据库维护失败，将稍后重试：{error:#}");
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(3600));
                 }
             });
     }
@@ -700,8 +707,16 @@ impl Engine {
                 params["lineId"].as_str(),
                 params["stageId"].as_str().context("请指定数码兽阶段")?,
             ),
+            "storage.summary"
+            | "storage.status"
+            | "storage.cancel"
+            | "storage.restore"
+            | "storage.remotePolicy"
+            | "storage.preview"
+            | "storage.cleanup"
+            | "storage.policy" => storage::call(&self.store, method, &params),
             "sessions.hooks.status" | "sessions.hooks.repair" | "sessions.hooks.remove" => {
-                session_hooks::call(&self.store.settings()?, method, &params)
+                session_hooks::call(&self.store.root, &self.store.settings()?, method, &params)
             }
             "pets.import" => {
                 let input = params

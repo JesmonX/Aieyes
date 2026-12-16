@@ -49,10 +49,12 @@
     const dot = latest(s),label = AieyesUI.escapeHTML(summary(s));
     return `<svg class="host-trend${className ? ' ' + className : ''}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${label}"><title>${label}</title>${area ? `<path class="host-trend-area" d="${area}"/>` : ''}<path class="host-trend-line" d="${line}"/>${dot ? `<path class="host-trend-dot" d="M${x(dot)} ${y(dot)}L${x(dot)} ${y(dot)}"/>` : ''}</svg>`;
   }
-  // The trend for one tile or GPU header, or '' when there is no line to draw yet.
+  // The trend for one tile or GPU header, or '' when there is no line to draw yet. Its two ends are
+  // labelled so the line reads as "the last 60 minutes up to now".
   function tile(hostId, metric, className = '') {
     const s = series(history.get(hostId) ?? [], metric);
-    return hasLine(s) ? svg(s, className) : '';
+    if (!hasLine(s)) return '';
+    return `<span class="host-trend-frame">${svg(s, className)}<span class="host-trend-axis" aria-hidden="true"><span>${AieyesI18n.t("60 分钟前")}</span><span>${AieyesI18n.t("现在")}</span></span></span>`;
   }
   // Fetches the minute history at most every 20 s (a minute changes once a minute); a change
   // repaints the server cards.

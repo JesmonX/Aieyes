@@ -101,6 +101,7 @@ impl Store {
         std::fs::create_dir_all(root)?;
         let db = Connection::open(root.join("aieyes.sqlite"))?;
         db.busy_timeout(std::time::Duration::from_millis(5000))?;
+        crate::archive::setup(&db)?;
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
         CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY,value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY,provider TEXT NOT NULL,account_id TEXT NOT NULL,model TEXT NOT NULL,stamp INTEGER NOT NULL,payload TEXT NOT NULL,cost REAL NOT NULL,priced_tokens INTEGER NOT NULL,price TEXT);
@@ -118,9 +119,6 @@ impl Store {
         CREATE TABLE IF NOT EXISTS source_status(source_id TEXT PRIMARY KEY,payload TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS price_history(id INTEGER PRIMARY KEY,model_id TEXT NOT NULL,fetched_at INTEGER NOT NULL,payload TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS price_model ON price_history(model_id,fetched_at);
-        CREATE TABLE IF NOT EXISTS quota_history(id INTEGER PRIMARY KEY,account_key TEXT NOT NULL,stamp INTEGER NOT NULL,payload TEXT NOT NULL);
-        CREATE INDEX IF NOT EXISTS quota_history_account ON quota_history(account_key,stamp);
-        CREATE INDEX IF NOT EXISTS quota_history_stamp ON quota_history(stamp);
         CREATE TABLE IF NOT EXISTS estimates(kind TEXT NOT NULL CHECK(kind IN ('quota','credits')),id TEXT NOT NULL,account_key TEXT NOT NULL,status TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(kind,id));
         DROP INDEX IF EXISTS estimates_active;
         CREATE UNIQUE INDEX IF NOT EXISTS estimates_manual_active ON estimates(kind,account_key) WHERE status IN ('active','pending') AND COALESCE(json_extract(payload,'$.samplingMode'),'')!='automatic';
@@ -1595,7 +1593,13 @@ impl Store {
                 "DELETE FROM quota_history WHERE id IN (SELECT id FROM quota_history WHERE stamp<?1 LIMIT 5000)",
                 [now() - QUOTA_HISTORY_RETENTION],
             )?;
-            if removed == 0 {
+            if removed == 0
+                && !self.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM quota_history WHERE stamp<?1)",
+                    [now() - QUOTA_HISTORY_RETENTION],
+                    |r| r.get::<_, bool>(0),
+                )?
+            {
                 break;
             }
         }
@@ -1613,7 +1617,7 @@ impl Store {
             .db
             .query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
         // Rewriting the whole file only pays off with real free space to return.
-        if free * 5 >= pages {
+        if free * 5 >= pages && crate::storage::has_space(self, 2)? {
             self.db.execute_batch("VACUUM")?;
         }
         self.db.execute(

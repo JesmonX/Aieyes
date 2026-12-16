@@ -38,7 +38,7 @@ async function verify(page, url) {
   }, failed);
   await click('nav [data-page=sessions]');
   await emit(false);
-  await click('[data-session-provider=codex]');
+  await click('.session-agent-menu > summary');await click('[data-session-provider=codex]');
   await emit(true);
   await page.locator('.session-failures').waitFor();
   assert(await page.locator('[data-session-list=processes]').isVisible());
@@ -109,8 +109,11 @@ async function verify(page, url) {
   assert(await search.evaluate(el => el === document.activeElement));
   await search.fill('刷新');
   await click('[data-settings-tab=hosts]');
-  assert.equal(await search.inputValue(), '');
+  assert.equal(await search.count(), 0, 'only the general settings page carries the search box');
   assert(await page.locator('#settings-panel').isVisible());
+  await click('#sidebar-settings-search');
+  assert.equal(await search.inputValue(), '');
+  assert(await search.evaluate(el => el === document.activeElement), 'the sidebar entry opens and focuses the search box');
   for (const [term, selector] of [['服务器后台','#field-serverRefreshSeconds'], ['会话提示音','[name=needsInputSound]']]) {
     await search.fill(term);
     await search.press('Enter');
@@ -253,6 +256,8 @@ async function verifyAuditFixes(page, url) {
   await page.setViewportSize({width:1120,height:800});
   await open('general', 'appearance');
   for (const [word, selector] of [['我的桌宠','#pet-library'], ['数码兽','#digimon-settings'], ['导入桌宠','#pet-import-input'], ['导入并使用','#pet-import-input']]) {
+    // Results can open pages without their own search box; the sidebar entry brings it back.
+    if (!await page.locator('#settings-search').count()) await page.locator('#sidebar-settings-search').click();
     await page.fill('#settings-search', word);
     await page.locator('[data-settings-result]').first().click();
     await page.waitForFunction(selector => document.querySelector(selector)?.contains(document.activeElement), selector);

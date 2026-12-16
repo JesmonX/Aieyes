@@ -14,7 +14,7 @@ struct QuotaNotificationSettingsView: View {
         HStack(spacing: 10) {
             Toggle(title, isOn: Binding(get: { model.settingsDraft.sessionSounds?[keyPath: enabled] ?? true }, set: { value in
                 var preferences = model.settingsDraft.sessionSounds ?? SessionSoundSettings(); preferences[keyPath: enabled] = value; model.settingsDraft.sessionSounds = preferences
-            }))
+            })).settingsSearchTarget(kind == "needsInput" ? "会话提示音" : "任务完成提示音")
             Picker(kind == "needsInput" ? L("等待输入音色") : L("任务完成音色"), selection: Binding(get: { (model.settingsDraft.sessionSounds ?? SessionSoundSettings()).tone(for: kind) }, set: { value in
                 var preferences = model.settingsDraft.sessionSounds ?? SessionSoundSettings(); preferences[keyPath: tone] = value; model.settingsDraft.sessionSounds = preferences
             })) {
@@ -44,6 +44,7 @@ struct QuotaNotificationSettingsView: View {
         }
         Section(L("订阅额度重置提醒")) {
             Toggle(L("提前重置时提醒"), isOn: binding(\.unexpected, fallback: true))
+                .settingsSearchTarget("订阅额度重置提醒")
             Toggle(L("到期重置时提醒"), isOn: binding(\.natural, fallback: false))
             DisclosureGroup(L("检测条件")) {
                 Text(L("账户可单独设置提醒规则。退出应用或电脑休眠时暂停检测。")).font(AppFont.secondary).foregroundStyle(.secondary)
@@ -54,6 +55,7 @@ struct QuotaNotificationSettingsView: View {
             Text(L(service.permission)).font(AppFont.secondary)
             HStack {
                 Button(L("发送测试通知")) { Task { await service.test() } }
+                    .settingsSearchTarget("系统通知")
                 HelpNote(title: L("系统通知"), text: L("通知显示和声音由系统通知及专注模式设置控制。"))
             }
             if let message = service.testMessage { Text(L(message)).font(AppFont.secondary).foregroundStyle(.secondary) }

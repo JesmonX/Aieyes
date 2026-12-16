@@ -6,6 +6,8 @@ import json
 import pathlib
 import sqlite3
 import time
+import zlib
+import functools
 
 
 def session_evidence(db, session_id, sources, accounts):
@@ -79,10 +81,14 @@ def session_evidence(db, session_id, sources, accounts):
 def diagnose(database, days=30, session_id=None):
     path = pathlib.Path(database).expanduser().resolve()
     db = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)
+    @functools.lru_cache(maxsize=1)
+    def decode_page(data):
+        return json.loads(zlib.decompress(data))
+    db.create_function('history_item', 2, lambda data, slot: decode_page(data)[slot])
     db.execute('PRAGMA query_only=ON')
     db.execute('BEGIN')
     try:
-        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type IN ('table','view')")}
         stored = db.execute("SELECT value FROM kv WHERE key='settings'").fetchone()
         settings = json.loads(stored[0]) if stored else {}
         sources = [s for s in settings.get('sources', []) if s.get('provider') == 'codex']

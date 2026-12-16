@@ -17,6 +17,7 @@ struct ServerAlertSettingsSection: View {
         let _ = interfaceLanguage
         Section(L("服务器告警")) {
             Toggle(L("CPU 或内存持续偏高时发送系统通知"), isOn: binding(\.enabled))
+                .settingsSearchTarget("服务器告警")
             // Thresholds also drive the webhook server alert, so they stay visible either way.
             threshold(L("CPU 阈值"), binding(\.cpuPercent))
             threshold(L("内存阈值"), binding(\.memoryPercent))
@@ -53,6 +54,7 @@ struct WebhookSettingsView: View {
         let _ = interfaceLanguage
         Section("Webhook") {
             Toggle(L("发送 Webhook 通知"), isOn: binding(\.enabled))
+                .settingsSearchTarget("发送 Webhook 通知")
             Text(L("事件发生时向接收地址发送一条消息：会话消息包含 Agent、机器与项目文件夹名，额度消息包含账户与额度窗口，服务器消息包含主机与使用率。")).font(AppFont.secondary).foregroundStyle(.secondary)
         }
         Section(L("接收地址")) {
@@ -81,6 +83,7 @@ struct WebhookSettingsView: View {
         } message: { Text(L("移除后不再向该地址发送消息。")) }
         Section(L("通知事件")) {
             Toggle(L("订阅额度重置"), isOn: binding(\.quotaReset))
+                .settingsSearchTarget("通知事件")
             Toggle(L("会话等待输入"), isOn: binding(\.sessionNeedsInput))
             Toggle(L("会话完成"), isOn: binding(\.sessionComplete))
             Toggle(L("会话执行失败"), isOn: binding(\.sessionFailed))

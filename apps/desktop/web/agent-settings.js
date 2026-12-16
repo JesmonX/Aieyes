@@ -41,6 +41,29 @@
     const ids = machines(a.provider),rows = (id) => statuses(a, id);
     return { total: ids.length, logged: ids.filter((id) => rows(id).some(loggedIn)).length, using: ids.filter((id) => rows(id).some((r) => r.current === true)).length, pending: ids.some((id) => !rows(id).length || rows(id).some((r) => r.current == null || r.credential == null || r.error)) };
   }
+  // One chip per machine: where the account is signed in and where it is the one in use.
+  function deviceState(a, id) {
+    const rows = statuses(a, id);
+    if (rows.some((r) => r.current === true)) return ['using', AieyesI18n.t("正在使用")];
+    if (rows.some(loggedIn)) return ['signed', AieyesI18n.t("已登录 · 未使用")];
+    if (!rows.length || rows.some((r) => r.current == null || r.credential == null || r.error)) return ['pending', AieyesI18n.t("状态待确认")];
+    return ['out', AieyesI18n.t("未登录")];
+  }
+  function deviceChipsHTML(a) {
+    const ids = machines(a.provider);
+    if (!ids.length) return `<span class="device-chip" data-state="none">${AieyesI18n.t("暂无可用机器")}</span>`;
+    return ids.map((id) => {const [code, label] = deviceState(a, id);return `<span class="device-chip" data-state="${code}" title="${e(deviceName(id) + ' · ' + label)}"><span class="device-chip-name">${e(deviceName(id))}</span> · ${e(label)}</span>`;}).join('');
+  }
+  // "本机 · 训练服务器 · 3 个目录"; the count stays when there are more than two machines.
+  function machinesSummary(agent) {
+    const ids = machines(agent.provider),names = ids.map(deviceName),dirs = state.settings.sources.filter((src) => AieyesUI.sameAgent(src.provider, agent.provider) && ids.includes(machineId(src))).length;
+    const where = !ids.length ? AieyesI18n.t("{0} 台机器", 0) : names.length > 2 ? AieyesI18n.t("{0} 台机器", names.length) : names.join(' · ');
+    return dirs ? [where, AieyesI18n.t("{0} 个目录", dirs)].join(' · ') : where;
+  }
+  function valuationSummary(provider) {
+    const rows = state.settings.sources.filter((src) => AieyesUI.sameAgent(src.provider, provider) && AieyesUI.supports(src.provider, 'valuation', state.settings));
+    return rows.some((src) => src.autoValuation?.enabled) ? AieyesI18n.t("自动估值 已开启") : AieyesI18n.t("自动估值 已关闭");
+  }
   function counts(a) {const c = deviceCounts(a);return AieyesI18n.t("已登录 {0}/{1} · 使用中 {2}/{3}", c.logged, c.total, c.using, c.total) + (c.pending ? AieyesI18n.t(" · 有设备待确认") : '');}
   function countsHTML(key) {const a = state.settings.accounts.find((a) => accountKey(a) === key);if (!a) return '';const c = deviceCounts(a);return `<span class="device-count-line" title="${c.pending ? AieyesI18n.t("部分机器状态待确认；离线时显示上次检查结果") : AieyesI18n.t("已登录：已保存凭据；使用中：机器当前选用的账户")}">${AieyesI18n.t("已登录 {0}/{1} · 使用中 {2}/{3}", c.logged, c.total, c.using, c.total)}</span>`;}
   let repaintPending = false;
@@ -59,7 +82,7 @@
     requestAnimationFrame(() => {
       repaintPending = false;
       document.querySelectorAll('[data-device-counts]').forEach((el) => updateHTML(el, countsHTML(el.dataset.deviceCounts)));
-      document.querySelectorAll('[data-account-summary]').forEach((el) => {const a = state.settings.accounts.find((a) => accountKey(a) === el.dataset.accountSummary);if (a) updateText(el, counts(a));});
+      document.querySelectorAll('[data-account-summary]').forEach((el) => {const a = state.settings.accounts.find((a) => accountKey(a) === el.dataset.accountSummary);if (a) updateHTML(el, deviceChipsHTML(a));});
       document.querySelectorAll('[data-account-identity]').forEach((el) => {const row = statusRows.find((r) => r.accountKey === el.dataset.accountIdentity && r.current === true && r.identity);updateText(el, row ? identityText(row) : '');el.hidden = !row;});
       document.querySelectorAll('[data-machine-current]').forEach((el) => {updateText(el, machineState(el.dataset.provider, el.dataset.machineCurrent).text);el.title = el.textContent;});
       document.querySelectorAll('[data-device-summary]').forEach((el) => {const a = state.settings.accounts.find((a) => accountKey(a) === el.dataset.account);if (a) updateText(el, statusText(statuses(a, el.dataset.deviceSummary)));});
@@ -339,6 +362,7 @@
   function bindSelector() {
     document.querySelectorAll('[data-manage-agents]').forEach(button => button.onclick = manageEntries);
     const more = document.querySelector('.agent-more');if (!more) return;
+    document.querySelectorAll('[data-agent-empty-pick]').forEach((button) => button.onclick = () => {more.open = true;more.scrollIntoView({ block: 'nearest' });});
     const search = more.querySelector('[data-agent-search]');
     function positionPicker() {
       if (!more.open) return;
@@ -392,7 +416,7 @@
   function integrationsHTML() {
     state.settingsAgent = AieyesUI.agentProvider(state.settingsAgent);
     const agent = configurations().find((a) => a.provider === state.settingsAgent) ?? configurations()[0];
-    if (!agent || (!entryIds().length && !detailKey)) return capabilityMatrixHTML() + selectorHTML(null) + `<div class="empty">${AieyesI18n.t("添加要接入的 Agent")}</div>`;
+    if (!agent || (!entryIds().length && !detailKey)) return capabilityMatrixHTML() + selectorHTML(null) + `<div class="card agent-empty">${AieyesUI.emptyStateHTML({ icon: 'sources', title: AieyesI18n.t("还没有接入 Agent"), message: AieyesI18n.t("接入后，Aieyes 读取它在本机或服务器上的日志统计用量；登录账户后还能显示额度和重置时间。"), action: `<button type="button" class="primary" data-agent-empty-pick>${AieyesI18n.t("选择要接入的 Agent…")}</button>` })}</div>`;
     state.settingsAgent = agent.provider;
     let body;
     if (directorySelection) body = agentsHTML();else
@@ -407,18 +431,20 @@
       body += section('accounts', AieyesI18n.t("账户"), AieyesI18n.t("{0} 个账户", state.settings.accounts.filter(a => AieyesUI.sameAgent(a.provider, agent.provider) && !a.archived).length), accountsHTML(false), true);
       const quotaTypes = quotaDisplayChoices(agent.provider), hidden = state.settings.hiddenQuotaTypes ?? [];
       if (quotaTypes.length > 1 || quotaTypes.some(type => hidden.some(row => row.provider === type.provider && row.id === type.id))) {
-        body += section('quota-display', AieyesI18n.t("额度显示"), '', `<p class="muted tiny">${AieyesI18n.t("应用于此 Agent 的所有账户。隐藏后仍会查询额度。")}</p><div class="quota-display-options">${quotaTypes.map(type => `<label><input type="checkbox" role="switch" data-quota-display="${e(type.id)}" ${hidden.some(row => row.provider === type.provider && row.id === type.id) ? '' : 'checked'} ${state.settingsSaving ? 'disabled' : ''}>${e(AieyesI18n.message(type.label))}</label>`).join('')}</div>`);
+        // Collapsed sections still say how they are set up.
+        const shownTypes = quotaTypes.filter(type => !hidden.some(row => row.provider === type.provider && row.id === type.id)).map(type => AieyesI18n.message(type.label));
+        body += section('quota-display', AieyesI18n.t("额度显示"), shownTypes.length ? AieyesI18n.t("显示 {0}", shownTypes.join(AieyesI18n.t("、"))) : AieyesI18n.t("全部隐藏"), `<p class="muted tiny">${AieyesI18n.t("应用于此 Agent 的所有账户。隐藏后仍会查询额度。")}</p><div class="quota-display-options">${quotaTypes.map(type => `<label><input type="checkbox" role="switch" data-quota-display="${e(type.id)}" ${hidden.some(row => row.provider === type.provider && row.id === type.id) ? '' : 'checked'} ${state.settingsSaving ? 'disabled' : ''}>${e(AieyesI18n.message(type.label))}</label>`).join('')}</div>`);
       }
       const apiProvider = AieyesUI.featureProvider(agent.provider, 'api');
       if (apiProvider) {
         const nativeApiSources = state.settings.sources.filter((s) => s.provider === apiProvider && !s.hostId && !s.subscription && s.machineBinding !== 'unbound');
         const protocol = apiProvider === 'claude' ? 'Anthropic Messages' : 'Chat Completions';
-        body += section('api', AieyesI18n.t("API 连接"), apiProvider === 'codex' ? AieyesI18n.t("{0} 个连接", (state.settings.codexApis ?? []).length) : AieyesI18n.t("自定义模型"), apiProvider === 'codex' ? window.AieyesCodexAPI?.html() ?? '' : `<div class="actions native-api-actions">${nativeApiSources.map((s) => `<button type="button" data-native-api="${e(s.id)}">${AieyesI18n.t("{0} · 配置 API", e(s.name))}</button>`).join('')}${!nativeApiSources.length ? `<p class="muted">${AieyesI18n.t("先在机器与目录中添加本机数据目录。")}</p>` : ''}${helpHTML(AieyesI18n.t("API 连接"), AieyesI18n.t("验证 {0} 端点后，保存到本机 {1} 配置并设为默认模型。已有配置会备份，Key 保存在原生配置文件中。", protocol, providers[apiProvider]))}</div>`);
+        body += section('api', AieyesI18n.t("API 连接"), apiProvider === 'codex' ? ((state.settings.codexApis ?? []).length ? AieyesI18n.t("{0} 个连接", (state.settings.codexApis ?? []).length) : AieyesI18n.t("未添加")) : AieyesI18n.t("自定义模型"), apiProvider === 'codex' ? window.AieyesCodexAPI?.html() ?? '' : `<div class="actions native-api-actions">${nativeApiSources.map((s) => `<button type="button" data-native-api="${e(s.id)}">${AieyesI18n.t("{0} · 配置 API", e(s.name))}</button>`).join('')}${!nativeApiSources.length ? `<p class="muted">${AieyesI18n.t("先在机器与目录中添加本机数据目录。")}</p>` : ''}${helpHTML(AieyesI18n.t("API 连接"), AieyesI18n.t("验证 {0} 端点后，保存到本机 {1} 配置并设为默认模型。已有配置会备份，Key 保存在原生配置文件中。", protocol, providers[apiProvider]))}</div>`);
       }
       const nativeApis = window.AieyesAccountScan?.list(agent.provider, 'api') ?? '';
       if (nativeApis) body += section('native-api', AieyesI18n.t("原生 API 连接"), '', nativeApis);
-      if (AieyesUI.agentSupports(agent.provider, 'machines', state.settings)) body += section('machines', AieyesI18n.t("机器与目录"), AieyesI18n.t("{0} 台机器", agent.machineIds.length), agentsHTML(true));
-      if (AieyesUI.agentSupports(agent.provider, 'valuation', state.settings)) body += section('valuation', AieyesI18n.t("估值与采样"), '', `<button type="button" data-agent-estimates="${e(agent.provider)}">${AieyesI18n.t("管理估值与采样")}</button>`);
+      if (AieyesUI.agentSupports(agent.provider, 'machines', state.settings)) body += section('machines', AieyesI18n.t("机器与目录"), machinesSummary(agent), agentsHTML(true));
+      if (AieyesUI.agentSupports(agent.provider, 'valuation', state.settings)) body += section('valuation', AieyesI18n.t("估值与采样"), valuationSummary(agent.provider), `<button type="button" data-agent-estimates="${e(agent.provider)}">${AieyesI18n.t("管理估值与采样")}</button>`);
       body += '</section>';
     }
     return `<div class="settings-layout agent-settings-layout">${capabilityMatrixHTML()}${selectorHTML(agent)}<div class="settings-subpage" data-agent-section="${e(agent.provider)}">${body}</div></div>`;
@@ -450,7 +476,7 @@
     if (detail) return detailsHTML(detail);
     const row = (a) => {
       const identity = identityText(statusRows.find((r) => r.accountKey === accountKey(a) && r.current === true && r.identity));
-      return `<div class="list-row"><div class="row-body"><strong>${e(a.name)}</strong><small data-account-summary="${e(accountKey(a))}">${e(counts(a))}</small><small data-account-identity="${e(accountKey(a))}" class="account-identity"${identity ? '' : ' hidden'}>${e(identity)}</small></div><button data-account-edit="${e(accountKey(a))}">${AieyesI18n.t("设置")}</button></div>`;
+      return `<div class="list-row"><div class="row-body"><strong>${e(a.name)}</strong><span class="device-chips" data-account-summary="${e(accountKey(a))}">${deviceChipsHTML(a)}</span><small data-account-identity="${e(accountKey(a))}" class="account-identity"${identity ? '' : ' hidden'}>${e(identity)}</small></div><button data-account-edit="${e(accountKey(a))}">${AieyesI18n.t("设置")}</button></div>`;
     };
     const groups = configurations().filter((config) => config.provider === state.settingsAgent);
     const archived = state.settings.accounts.filter((a) => a.archived && AieyesUI.sameAgent(a.provider, state.settingsAgent));
@@ -461,7 +487,7 @@
       const extras = (config.provider === 'claude' ? claudeKeychainHTML() : '') + (config.provider === 'copilot' ? copilotAuthHTML(config.enabled) : '') + (['qoder', 'qoder-cn'].includes(config.provider) ? qoderCliHTML(config.enabled, config.provider) : '') + usagePagesHTML(config.provider);
       const listHTML = active.length
         ? active.map(row).join('') + extras + (addButton ? `<div class="account-list-foot">${addButton}${disabledAddHint}</div>` : '')
-        : `<div class="account-list-empty"><p class="muted">${AieyesI18n.t("尚未添加账户")}</p>${addButton}${disabledAddHint}</div>` + extras;
+        : `<div class="account-list-empty">${AieyesUI.emptyStateHTML({ compact: true, icon: 'account', title: AieyesI18n.t("尚未添加账户"), message: linkOnly(config.provider) ? '' : AieyesI18n.t("登录账户后，总览显示它的额度和重置时间。"), action: addButton + disabledAddHint })}</div>` + extras;
       return `<section class="card account-agent-group" id="agent-accounts"><div class="account-list-box">${listHTML}</div>${['workbuddy', 'codebuddy'].includes(config.provider) ? `<details class="account-secondary-disclosure"><summary><span>${AieyesI18n.t("登录查看余额（可选）")}</span></summary><div class="account-secondary-body"><p class="muted">${AieyesI18n.t("可选登录，使用非公开接口；可随时退出登录。仅用于查看余额。")}</p><button data-buddy-login="${e(config.provider)}" ${config.enabled ? '' : 'disabled'}>${AieyesI18n.t("登录查看余额")}</button></div></details>` : ''}${window.AieyesAccountScan?.list(config.provider, 'login') ?? ''}</section>`;
     }).join('') + (
     includeAPI && state.settingsAgent === 'codex' ? window.AieyesCodexAPI?.html() ?? '' : '') + (
@@ -557,7 +583,7 @@
     const quota = state.dashboard?.quotas?.find((q) => q.provider === a.provider && q.accountId === a.id);
     const connectAction = linkOnly(a.provider) ? `<button type="button" data-usage-page="${e(a.provider)}">${AieyesI18n.t("打开官方用量页")}</button>` : !['codex', 'antigravity'].includes(a.provider) ? `<button data-account-connect="${e(accountKey(a))}">${a.provider === 'deepseek' ? AieyesI18n.t("更新 API Key") : window.AieyesContract.subscriptions[a.provider] ? AieyesI18n.t("更新额度凭据") : AieyesI18n.t("连接机器")}</button>` : '';
     const content = `<div class="between account-detail-bar"><button type="button" id="account-detail-back" class="back-link">${uiIcon('back')}${AieyesI18n.t("返回账户")}</button><button id="account-status-refresh" ${statusLoading ? 'disabled' : ''}>${statusLoading ? AieyesI18n.t("检查中…") : AieyesI18n.t("刷新设备状态")}</button></div>
-      <section class="card account-config"><div class="account-config-head"><h2>${providerMark(a.provider)} <span class="account-config-title">${e(a.name)}</span></h2><p class="muted tiny" data-account-summary="${e(accountKey(a))}">${e(counts(a))}</p></div>
+      <section class="card account-config"><div class="account-config-head"><h2>${providerMark(a.provider)} <span class="account-config-title">${e(a.name)}</span></h2><p class="device-chips" data-account-summary="${e(accountKey(a))}">${deviceChipsHTML(a)}</p></div>
       <label>${AieyesI18n.t("账户名称")}<input id="account-name" data-account-field="name" data-account="${e(accountKey(a))}" value="${e(draftValue(a, 'name', a.name))}"></label>
       ${hasQuota && quota?.error ? `<div class="error">${AieyesUI.errorHTML(quota.error, AieyesI18n.t("额度查询失败"))}</div>` : ''}
       ${hasQuota ? `<div class="account-setting-rows"><div class="setting-row"><label><input type="checkbox" role="switch" data-account-quota="${e(accountKey(a))}" ${draftValue(a, 'quotaEnabled', a.quotaEnabled) ? 'checked' : ''}>${AieyesI18n.t("显示并查询额度")}</label>${connectAction}</div><div class="setting-row"><div class="account-panel-toggle"><label><input type="checkbox" role="switch" data-account-panel="${e(accountKey(a))}" ${isSelected ? 'checked' : ''} ${!a.quotaEnabled ? 'disabled' : ''}>${AieyesI18n.t("在面板显示")}</label><span class="tiny muted account-panel-count" role="status">${AieyesI18n.t("已选 {0} 个账户", selected[a.provider]?.length ?? 0)}</span>${helpHTML(AieyesI18n.t("面板账户"), AieyesI18n.t("自动模式显示每类前 5 个账户。手动模式可留空；新增账户默认加入面板，可随时取消。"))}</div><button data-account-panel-manage>${AieyesI18n.t("调整面板选择")}</button></div></div>` : connectAction ? `<div class="actions">${connectAction}</div>` : ''}

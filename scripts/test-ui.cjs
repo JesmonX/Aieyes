@@ -287,7 +287,7 @@ const output = path.resolve(__dirname, '../.local/ui-previews');
     await page.waitForFunction(()=>document.querySelector('.resource-block > strong')?.textContent==='42%');
     assert.equal(await page.locator('.resource-block').count(),2);
     assert.deepEqual(await page.locator('.resource-block > strong').allTextContents(),['42%','75%']);
-    assert.equal(await page.locator('.host-status').textContent(),'正常');
+    assert.match(await page.locator('.host-status').textContent(),/^正常 · (刚刚采样|\d+ 秒前采样)$/,'the status names the state and the sample age');
     await page.locator('.server-card .server-more > summary').click();
     for(const group of ['cpu','memory','gpu','filesystems','disk','network'])await page.locator(`[data-metric="host1:${group}"]>summary`).click();
     assert.equal(await page.locator('.resource-bar[aria-label="忙碌率"]').getAttribute('aria-valuenow'),'100');
@@ -306,7 +306,7 @@ const output = path.resolve(__dirname, '../.local/ui-previews');
     await page.screenshot({animations:'disabled',path:path.join(output,'servers-dark-compact.png'),fullPage:true});
     for(const [kind,label] of [['stale','数据已延迟'],['partial','部分采集失败'],['failed','连接失败'],['paused','已暂停'],['waiting','等待采样']]){
       await page.evaluate(kind=>{state.settings.hosts[0].monitoringEnabled=kind!=='paused';state.hosts=kind==='waiting'?[]:[{id:'host1',error:kind==='failed'?'连接失败':null,sample:{...window.fixtureHosts[0].sample,timestamp:Date.now()/1000-(kind==='stale'?20:0),errors:kind==='partial'?{gpu:'Unavailable'}:{}}}];renderServers();},kind);
-      assert.equal(await page.locator('.host-status').textContent(),label);
+      assert.equal((await page.locator('.host-status').textContent()).split(' · ')[0],label);
     }
 
     // Startup queries configured accounts without any manual action.

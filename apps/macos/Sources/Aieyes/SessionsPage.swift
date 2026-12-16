@@ -6,6 +6,8 @@ struct SessionsPage: View {
     let model: AppModel
     @StateObject private var status: SessionStripStore
     @AppStorage("detail.sessions.provider") private var provider = "all"
+    /// One segment of all / waiting / working / recently ended.
+    @AppStorage("detail.sessions.phase") private var phaseFilter = "all"
     @State private var focusMessage: String?
     @State private var focusGeneration = 0
     @State private var focusingID: String?
@@ -43,27 +45,28 @@ struct SessionsPage: View {
         let matches: (String) -> Bool = { selection == "all" || CoreContract.sameAgent($0, selection) }
         let visible = sessions.filter { matches($0.provider) }
         let running = running(visible), ended = ended(visible)
+        let waiting = running.filter { $0.phase == .needsInput }, working = running.filter { $0.phase != .needsInput }
+        let filter = ["all", "needsInput", "working", "ended"].contains(phaseFilter) ? phaseFilter : "all"
         let sources = status.snapshot.sources.filter { matches($0.provider) }
         let failures = sources.filter { $0.state != "healthy" }
         var seen = Set<String>()
         let processSources = sources.filter { $0.processRunning != nil && seen.insert($0.machineId + ":" + $0.provider).inserted }
         ScrollView {
             VStack(alignment: .leading, spacing: DesignTokens.spaceSection) {
-                if providers.count > 1 {
-                    EdgeFadingScroller(selection: selection) {
-                        HStack(spacing: 4) {
-                            chip("all", selection: selection, title: L("全部"))
-                            ForEach(providers, id: \.self) { chip($0, selection: selection, title: Format.provider($0)) }
-                        }.motion(.spring, value: selection)
-                    }
+                if !sessions.isEmpty {
+                    filterBar(filter: filter, counts: [visible.count, waiting.count, working.count, ended.count], providers: providers, selection: selection)
+                }
+                if let focusMessage {
+                    Text(focusMessage).font(AppFont.secondary).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading).transition(.opacity)
+                        .accessibilityIdentifier("session-focus-result")
                 }
                 if status.snapshot.readFailed {
                     Surface { Label(L("会话读取失败"), systemImage: "exclamationmark.triangle").foregroundStyle(Palette.warn) }
                 }
                 if !visible.isEmpty {
-                    summary(running: running, ended: ended)
-                    list(L("当前会话"), running, empty: L("当前没有会话"), live: true)
-                    list(L("最近结束"), ended, empty: L("暂无最近结束的会话"), live: false)
+                    if filter != "ended" { list(L("当前会话"), filter == "needsInput" ? waiting : filter == "working" ? working : running, empty: filter == "needsInput" ? L("没有等待输入的会话") : L("当前没有会话")) }
+                    if filter == "all" || filter == "ended" { list(L("最近结束"), ended, empty: L("暂无最近结束的会话")) }
                 } else if !status.snapshot.readFailed && failures.isEmpty && processSources.isEmpty {
                     Surface {
                         EmptyState(icon: "terminal", title: L("暂无会话动态"), message: L("在终端或 IDE 中启动 Agent 后，会话会显示在这里"),
@@ -103,28 +106,39 @@ struct SessionsPage: View {
         .font(AppFont.body).aieyesAccent()
     }
 
-    private func chip(_ key: String, selection: String, title: String) -> some View {
-        Button(title) { provider = key }
-            .buttonStyle(.chip(selected: selection == key, tint: key == "all" ? Palette.accent : Palette.category(key), in: chips)).id(key)
+    /// The phase counts are the filter: one segment each for all, waiting, working and recently ended.
+    /// The Agent choice is a menu on the right.
+    private func filterBar(filter: String, counts: [Int], providers: [String], selection: String) -> some View {
+        let segments = HStack(spacing: 4) {
+            ForEach(Array(zip(["all", "needsInput", "working", "ended"], [L("全部"), L("等待输入"), L("进行中"), L("最近结束")]).enumerated()), id: \.offset) { index, segment in
+                Button { phaseFilter = segment.0 } label: {
+                    HStack(spacing: 6) {
+                        Text(segment.1)
+                        // The waiting count is the one that asks for action.
+                        Text("\(counts[index])").monospacedDigit()
+                            .foregroundStyle(segment.0 == "needsInput" && counts[index] > 0 ? Palette.warn : Color.secondary)
+                    }
+                }.buttonStyle(.chip(selected: filter == segment.0, in: chips, font: AppFont.body)).id(segment.0)
+                    .accessibilityLabel(segment.1 + " " + String(counts[index]))
+            }
+        }.motion(.spring, value: filter)
+        let agents = Picker("Agent", selection: Binding(get: { selection }, set: { provider = $0 })) {
+            Text(L("全部 Agent")).tag("all")
+            ForEach(providers, id: \.self) { Text(Format.provider($0)).tag($0) }
+        }.labelsHidden().fixedSize()
+        // One row, so the sliding selection has a single matched source; narrow windows scroll the segments.
+        return HStack(spacing: 12) {
+            EdgeFadingScroller(selection: filter) { segments }
+            if providers.count > 1 { agents }
+        }
     }
 
-    private func summary(running: [LiveSession], ended: [LiveSession]) -> some View {
-        HStack(spacing: 12) {
-            StatCard(title: L("进行中"), value: String(running.filter { $0.phase.active && $0.phase != .needsInput }.count), detail: "", icon: SessionPhase.working.symbol, accent: Palette.accent)
-            StatCard(title: L("等待输入"), value: String(running.filter { $0.phase == .needsInput }.count), detail: "", icon: SessionPhase.needsInput.symbol, accent: Palette.warn)
-            StatCard(title: L("最近结束"), value: String(ended.count), detail: "", icon: SessionPhase.complete.symbol, accent: Palette.ok)
-        }.fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func list(_ title: String, _ sessions: [LiveSession], empty: String, live: Bool) -> some View {
+    private func list(_ title: String, _ sessions: [LiveSession], empty: String) -> some View {
         Surface(title: title, spacing: 0) {
             if sessions.isEmpty { Text(empty).font(AppFont.secondary).foregroundStyle(.secondary).padding(.top, DesignTokens.spaceCardContent) }
             ForEach(Array(sessions.enumerated()), id: \.element.id) { index, session in
                 if index > 0 { Divider().opacity(0.5) }
                 row(session)
-            }
-            if live, let focusMessage {
-                Text(focusMessage).font(AppFont.secondary).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8).transition(.opacity)
             }
         }
     }
@@ -141,7 +155,7 @@ struct SessionsPage: View {
             Spacer(minLength: 12)
             VStack(alignment: .trailing, spacing: 3) {
                 Text(session.phase.label).foregroundStyle(.primary)
-                SurfaceTimeline(interval: session.turnEndedAt == nil && session.phase.active ? 1 : 60) { context in
+                SurfaceTimeline(interval: session.phase == .needsInput || session.turnEndedAt == nil && session.phase.active ? 1 : 60) { context in
                     Text(timing(session, now: context.date)).font(AppFont.secondary).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
                 }
             }
@@ -157,6 +171,7 @@ struct SessionsPage: View {
 
     /// "Turn 3m12s", or the last update time when no turn timing is known.
     private func timing(_ session: LiveSession, now: Date) -> String {
+        if let waiting = session.waitingText(at: now) { return waiting }
         let updated = session.updatedAt.formatted(Date.FormatStyle(date: .omitted, time: .shortened).locale(AieyesLocale.locale))
         guard let elapsed = session.turnElapsed(at: now) else { return L("最后更新 ") + updated }
         let turn = L("本轮 {0}", LiveSession.elapsedText(elapsed))

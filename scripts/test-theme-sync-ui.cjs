@@ -47,9 +47,9 @@ function fixture(){
     await panel.evaluate(()=>render());await expectTheme('dark');await panel.evaluate(()=>loadDashboard());await expectTheme('dark');
     await pickTheme(panel,'light');await expectTheme('light');
     await main.evaluate(()=>{state.page='settings';state.settingsTab='general';render();});
-    await pickTheme(panel,'dark');await expectTheme('dark');assert.equal(await main.locator('[name=appearanceTheme]').inputValue(),'dark');
-    await main.locator('[name=appearanceTheme]').selectOption('light');await main.waitForFunction(()=>!state.generalSavePending&&!state.settingsSaving&&!state.settingsCommitting);await expectTheme('light');
-    await main.locator('[name=appearanceTheme]').selectOption('system');await main.waitForFunction(()=>!state.generalSavePending&&!state.settingsSaving&&!state.settingsCommitting);
+    await pickTheme(panel,'dark');await expectTheme('dark');assert.equal(await main.locator('[name=appearanceTheme]:checked').inputValue(),'dark');
+    await main.locator('[name=appearanceTheme][value=light]').check();await main.waitForFunction(()=>!state.generalSavePending&&!state.settingsSaving&&!state.settingsCommitting);await expectTheme('light');
+    await main.locator('[name=appearanceTheme][value=system]').check();await main.waitForFunction(()=>!state.generalSavePending&&!state.settingsSaving&&!state.settingsCommitting);
     for(const page of [main,panel]){await page.emulateMedia({colorScheme:'dark'});await page.waitForFunction(()=>document.documentElement.dataset.theme==='dark');assert.equal(await page.evaluate(()=>state.settings.appearance.theme),'system');}
     // Following the system stays one choice away instead of being lost to a two-state switch.
     assert.equal(await panel.locator('[data-theme-choice=system]').getAttribute('aria-checked'),'true');
@@ -66,13 +66,13 @@ function fixture(){
     assert(pushed.length&&pushed.every((p)=>p==='dark/zh-CN'),`Native appearance after a stale cache: ${pushed}`);
     // A sibling theme change also updates an inactive appearance page, preserving a failed local edit.
     await main.evaluate(()=>{state.page='settings';state.settingsTab='general';render();});
-    failSave=true;await main.locator('[name=appearanceAccent]').selectOption('blue');
+    failSave=true;await main.locator('[name=appearanceAccent][value=blue]').check();
     await main.waitForFunction(()=>!state.generalSavePending&&state.saveError==='模拟主题保存失败');
     await openGeneralPage(main, 'network');failSave=false;
     await pickTheme(panel,'light');await expectTheme('light');
     await openGeneralPage(main, 'appearance');
-    assert.equal(await main.locator('[name=appearanceTheme]').inputValue(),'light','Inactive appearance page adopts the saved sibling theme');
-    assert.equal(await main.locator('[name=appearanceAccent]').inputValue(),'blue','Failed local appearance edit is retained');
+    assert.equal(await main.locator('[name=appearanceTheme]:checked').inputValue(),'light','Inactive appearance page adopts the saved sibling theme');
+    assert.equal(await main.locator('[name=appearanceAccent]:checked').inputValue(),'blue','Failed local appearance edit is retained');
     await main.locator('#settings-retry-save').click();
     await main.waitForFunction(()=>!state.generalSavePending&&!state.settingsSaving&&!state.settingsCommitting&&!state.saveError);
     assert.deepEqual((await rpc('settings.get')).appearance,{theme:'light',accent:'blue',chartPalette:'classic',chartContrast:'high',style:'default',language:'zh-CN',settingsAgentIds:null});

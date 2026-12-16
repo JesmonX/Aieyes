@@ -8,6 +8,7 @@
     window.AieyesPetAnimation?.setUniform(info.petUniformTiming);
     if (info.digimon) window.AieyesDigimonSettings?.update(info.digimon);
     const timing = document.querySelector("#pet-uniform"); if(timing) timing.checked = !!info.petUniformTiming;
+    const fullscreen = document.querySelector('#pet-hide-fullscreen');if (fullscreen) fullscreen.checked = info.petHideInFullscreen !== false;
     window.AieyesI18n?.setHourCycle(info.hourCycle);
     window.AieyesAgentSettings?.updateSession(info);
     document.body.dataset.platform = info.platform;
@@ -32,8 +33,15 @@
     if (effective) effective.textContent = effectiveText(info);
     const count = document.querySelector('#desktop-count');if (count) count.checked = !!info.showCount;
     showPanelWidth(info.panelWidth);
-    const hide = document.querySelector('#hide-ball');
-    if (hide && document.activeElement !== hide) hide.textContent = info.hidden ? AieyesI18n.t("恢复显示桌宠") : AieyesI18n.t("暂时隐藏桌宠");
+    showPetSpeed(info);
+  }
+  let speedSaving = false;
+  function showPetSpeed(info) {
+    const speed = info?.petPlaybackSpeed ?? (info?.digimon?.enabled ? 'twoThirds' : 'normal');
+    for (const radio of document.querySelectorAll('[name=petPlaybackSpeed]')) {
+      if (!speedSaving) radio.checked = radio.value === speed;
+      radio.disabled = speedSaving || !!info?.petUniformTiming;
+    }
   }
   function showPanelWidth(width = 'standard') {
     for (const button of document.querySelectorAll('[data-panel-width]')) {const on = button.dataset.panelWidth === width;button.setAttribute('aria-pressed', String(on));button.tabIndex = on ? 0 : -1;}
@@ -125,7 +133,17 @@
       return (countSetting ? `<div class="card">${countSetting}</div>` : '') + (window.AieyesOrbitInteraction?.settingsHTML() ?? '');
     },
     petSettingsHTML() {
-      return `<div class="card"><div class="between"><h2>${AieyesI18n.t("桌面显示")}</h2>${helpHTML(AieyesI18n.t("桌面显示"), AieyesI18n.t("单击打开面板，悬停查看状态，拖动松手后贴边。隐藏后可从托盘菜单恢复。"))}</div><div class="form-row" data-field-size="choice"><label for="desktop-mode">${AieyesI18n.t("显示方式")}</label><select id="desktop-mode"><option value="pet">${AieyesI18n.t("桌面宠物")}</option><option value="tray">${AieyesI18n.t("系统状态栏 / 托盘")}</option></select></div><div class="form-row pet-scale-control" data-settings-section="pet-scale"><label for="pet-scale">${AieyesI18n.t("桌宠缩放")}</label><div class="pet-scale-fields"><input id="pet-scale" type="range" min="0.5" max="2" step="0.05" value="1"><output id="pet-scale-value" for="pet-scale">100%</output><button type="button" id="reset-pet-scale">${AieyesI18n.t("恢复 100%")}</button></div></div><div class="setting-item"><p class="muted tiny" id="desktop-effective">${escape(current ? effectiveText(current) : AieyesI18n.t("正在检测桌面…"))}</p></div><details class="settings-details"><summary>${AieyesI18n.t("调试")}</summary><label><input type="checkbox" id="pet-uniform">${AieyesI18n.t("匀速动画（调试）")}</label><p class="muted tiny">${AieyesI18n.t("所有动作每帧 100ms，用于检查停顿")}</p></details><div class="desktop-actions"><button type="button" id="reset-ball">${AieyesI18n.t("重置桌宠位置")}</button><button type="button" id="hide-ball">${AieyesI18n.t("暂时隐藏桌宠")}</button><button type="button" id="quit-app">${AieyesI18n.t("退出 Aieyes")}</button></div></div>`;
+      return `<div class="card"><div class="between"><h2>${AieyesI18n.t("桌面显示")}</h2>${helpHTML(AieyesI18n.t("桌面显示"), AieyesI18n.t("单击打开面板，悬停查看状态，拖动松手后贴边。隐藏后可从托盘菜单恢复。"))}</div><div class="form-row" data-field-size="choice"><label for="desktop-mode">${AieyesI18n.t("显示方式")}</label><select id="desktop-mode"><option value="pet">${AieyesI18n.t("桌面宠物")}</option><option value="tray">${AieyesI18n.t("系统状态栏 / 托盘")}</option></select></div><div class="form-row pet-scale-control" data-settings-section="pet-scale"><label for="pet-scale">${AieyesI18n.t("桌宠缩放")}</label><div class="pet-scale-fields"><input id="pet-scale" type="range" min="0.5" max="2" step="0.05" value="1"><output id="pet-scale-value" for="pet-scale">100%</output><button type="button" id="reset-pet-scale">${AieyesI18n.t("恢复 100%")}</button></div></div>
+        ${current?.platform === 'windows' ? `<div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="pet-hide-fullscreen">${AieyesI18n.t("全屏时隐藏")}</label></div>` : ''}
+        <div class="form-row" data-field-size="visual" data-settings-section="pet-speed">
+          <span class="form-row-label" id="pet-speed-label">${AieyesI18n.t("桌宠动画速度")}</span>
+          <div class="choice-segmented" role="radiogroup" aria-labelledby="pet-speed-label">
+            <label><input type="radio" name="petPlaybackSpeed" value="normal">1×</label>
+            <label><input type="radio" name="petPlaybackSpeed" value="twoThirds">2/3×</label>
+            <label><input type="radio" name="petPlaybackSpeed" value="half">0.5×</label>
+          </div>
+        </div>
+        <div class="setting-item"><p class="muted tiny" id="desktop-effective">${escape(current ? effectiveText(current) : AieyesI18n.t("正在检测桌面…"))}</p></div><details class="settings-details"><summary>${AieyesI18n.t("调试")}</summary><label><input type="checkbox" id="pet-uniform">${AieyesI18n.t("匀速动画（调试）")}</label><p class="muted tiny">${AieyesI18n.t("所有动作每帧 100ms，用于检查停顿")}</p></details></div>`;
     },
     bindSettings() {
       window.AieyesDigimonSettings?.bind();
@@ -145,6 +163,13 @@
       }
       if (current) update(current);
       const timing = document.querySelector('#pet-uniform');
+      const fullscreen = document.querySelector('#pet-hide-fullscreen');
+      if (fullscreen) fullscreen.onchange = async () => {
+        fullscreen.disabled = true;
+        try {update(await invoke('desktop_pet_hide_in_fullscreen', {enabled: fullscreen.checked}));}
+        catch (error) {fullscreen.checked = current?.petHideInFullscreen !== false;notify(String(error), 'error');}
+        finally {fullscreen.disabled = false;}
+      };
       if(timing) timing.onchange = async () => { timing.disabled=true; try { update(await invoke('desktop_pet_uniform_timing',{enabled:timing.checked})); } catch(error) { timing.checked=!!current?.petUniformTiming; notify(String(error),'error'); } finally { timing.disabled=false; } };
       const count = document.querySelector('#desktop-count');if (count) {count.checked = !!current?.showCount;count.onchange = async () => {count.disabled = true;try {await invoke('desktop_action', { action: 'toggle-count' });update(await invoke('desktop_info'));} catch (error) {count.checked = !!current?.showCount;notify(String(error), 'error');} finally {count.disabled = false;}};}
       const select = document.querySelector('#desktop-mode');
@@ -160,13 +185,15 @@
         catch (error) {select.value = current?.mode || 'pet';notify(String(error), 'error');} finally
         {select.disabled = false;}
       };
-      document.querySelector('#reset-ball').onclick = () => invoke('desktop_action', { action: 'reset-position' }).catch((e) => notify(String(e), 'error'));
-      const hide = document.querySelector('#hide-ball');
-      if (hide) {
-        hide.textContent = current?.hidden ? AieyesI18n.t("恢复显示桌宠") : AieyesI18n.t("暂时隐藏桌宠");
-        hide.onclick = () => invoke('desktop_action', { action: current?.hidden ? 'show-ball' : 'hide-ball' }).catch((e) => notify(String(e), 'error'));
+      for (const radio of document.querySelectorAll('[name=petPlaybackSpeed]')) {
+        radio.onchange = async () => {
+          speedSaving = true;
+          showPetSpeed(current);
+          try {update(await invoke('desktop_pet_playback_speed', {speed: radio.value}));}
+          catch (error) {notify(String(error), 'error');}
+          finally {speedSaving = false;showPetSpeed(current);}
+        };
       }
-      document.querySelector('#quit-app').onclick = () => invoke('desktop_action', { action: 'quit' }).catch((e) => notify(String(e), 'error'));
     }
   };
   async function boot() {

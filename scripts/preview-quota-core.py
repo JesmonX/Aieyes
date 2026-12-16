@@ -103,6 +103,11 @@ if scenario:
         settings['sources'].append(dict(source('zcode'),enabled=False))
         settings['agents']=[dict(provider=p,enabled=p!='zcode',machineIds=['local']) for p in ['codex','antigravity','zcode']]
         dashboard['automaticEstimateSummaries']=[dict(estimate,id='rolling-preview',kind='quota',samplingMode='rolling',status='active',sampleCount=12,lookbackDays=90,halfLifeDays=7,calculationNote='滚动估值 · 最近 90 天 · 权重每 7 天减半 · 12 个有效额度片段')]
+    # Already-filtered reachable addresses, as the core returns them: IPv4 first, then IPv6.
+    for i, entry in enumerate(hosts):
+        entry['sample']['addresses'] = [dict(interface='eth0', family='ipv4', address='10.20.0.%d' % (11 + i))] + \
+            ([dict(interface='eth1', family='ipv4', address='192.168.8.%d' % (21 + i))] if i == 0 else []) + \
+            [dict(interface='eth0', family='ipv6', address='2001:db8:20::%x' % (0x11 + i))]
     dashboard['sources'] = [dict(src,status=dict(updatedAt=stamp,error='模拟读取失败' if scenario == 'failure' else None)) for src in settings['sources']]
     dashboard['quotas'] = quotas
     dashboard['quotaOrder'] = [q['provider']+':'+q['accountId'] for q in quotas]

@@ -92,6 +92,11 @@ struct LiveSession: Identifiable, Decodable, Equatable {
     }
     /// Last path component of the working directory, shown as the project name.
     var project: String? { workspace.map { URL(fileURLWithPath: $0).lastPathComponent }.flatMap { $0.isEmpty || $0 == "/" ? nil : $0 } }
+    /// Waiting starts at the phase transition, independently of the current turn's duration.
+    func waitingText(at now: Date) -> String? {
+        guard phase == .needsInput, updatedAt.timeIntervalSince1970.isFinite, updatedAt.timeIntervalSince1970 > 0 else { return nil }
+        return L("已等待 {0}", Format.waited(max(0, now.timeIntervalSince(updatedAt))))
+    }
     /// Elapsed time of the current turn, including tool and user waits; frozen once the turn ends.
     /// Unknown sessions show none, since their turn may have ended unobserved.
     func turnElapsed(at now: Date) -> TimeInterval? {

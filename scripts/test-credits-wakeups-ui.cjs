@@ -24,7 +24,7 @@ function fixture(){
   if(method==='wakeups.deploy'){f.tasks[0].deployment={task:f.tasks[0].task,deployedAt:now,enabled:true,state:'deployed',timezone:'CST +0800',target:'本机',changed:false};return f.tasks[0];}
   if(method==='wakeups.remove'){if(f.failRemoval){f.tasks[0].deployment.state='pending-removal';throw Error('服务器不可达，自动任务尚未确认移除');}f.tasks[0].deployment=null;return f.tasks[0];}
   if(method==='wakeups.disable'||method==='wakeups.enable'){f.tasks[0].deployment.enabled=method.endsWith('.enable');return f.tasks[0];}
-  if(method==='wakeups.status')return {installed:true,enabled:true,timezone:'CST +0800',nextRunAt:now+1000,history:[{startedAt:now,endedAt:now+1,status:'success',model:'cheap-model',effort:'low'}]};
+  if(method==='wakeups.status')return f.wakeStatus??{installed:true,enabled:true,timezone:'CST +0800',nextRunAt:now+1000,history:[{startedAt:now,endedAt:now+1,status:'success',model:'cheap-model',effort:'low'}]};
   if(method==='wakeups.run')return {started:true};
   return {};
  }}};
@@ -35,7 +35,7 @@ function fixture(){
  try{browser=await chromium.launch({headless:true});
  for(const surface of ['index.html','floating.html']){
   const page=await browser.newPage({locale:'zh-CN',viewport:{width:surface==='index.html'?1120:450,height:850}}),errors=[];page.on('pageerror',e=>errors.push(String(e)));await page.addInitScript(fixture);await page.goto(`http://127.0.0.1:${server.address().port}/${surface}`);await page.waitForFunction(()=>typeof state!=='undefined'&&state.dashboard&&!state.busy);
-  assert.equal(await page.getByText('1234.13 credits',{exact:true}).count(),1);assert.equal(await page.locator('.bank .bank-count').filter({hasText:'2 次可用'}).count(),1);
+  assert.equal(await page.locator('.credit-balance:visible strong').getByText('1234.13',{exact:true}).count(),1,'the balance reads as an amount after its Credits label');assert.equal(await page.locator('.bank .bank-count').filter({hasText:'2 次可用'}).count(),1);
   const card=()=>page.locator('#content .quota-card');
   await card().locator('.quota-title').click();
   assert.equal(await card().locator('[data-credit-estimate]').textContent(),'credits 估值');
@@ -100,7 +100,7 @@ function fixture(){
   await page.emulateMedia({colorScheme:'light'});
   await card().locator('.quota-disclosure summary').click();
   await page.locator('[data-credit-estimate]:visible').click();await page.locator('#estimate-confirm').check();await page.locator('#estimate-start').click();await page.locator('#estimate-stop').waitFor();assert.match(await page.locator('#quota-dialog').textContent(),/1000 credit ≈ \$200.00 USD/);assert.doesNotMatch(await page.locator('#quota-dialog').textContent(),/500 credits/);await page.locator('#estimate-stop').click();await page.locator('#estimate-start').waitFor();await page.locator('#quota-close').click();
-  await page.waitForFunction(()=>document.querySelector('#content .credit-row')?.textContent.includes('≈'));assert.match(await card().locator('.credit-row').textContent(),/余额 1234.13 credits ≈ \$246.83 USD/);
+  await page.waitForFunction(()=>document.querySelector('#content .credit-row')?.textContent.includes('≈'));assert.match(await card().locator('.credit-row').textContent(),/Credits 余额 1234.13 ≈ \$246.83/);
   const previews=path.resolve(__dirname,'../.local/ui-previews');fs.mkdirSync(previews,{recursive:true});
   for(const colorScheme of ['light','dark']){
    await page.emulateMedia({colorScheme});await page.evaluate(()=>{document.querySelector('.panel-body')?.scrollTo(0,0);(window.pageScroller?.()??document.scrollingElement).scrollTo(0,0);});
@@ -187,7 +187,22 @@ await page.locator('#editor-form button[type=submit]').click();await page.waitFo
    assert.equal(await page.locator('[data-wake-time="1"][data-time-part="hour"]').inputValue(),'13');
    assert.equal(await page.locator('[data-wake-time="1"][data-time-part="minute"]').inputValue(),'30');
    await discardEditor(page);
-   assert.equal(await page.evaluate(()=>testFeature.calls.filter(c=>c.method==='wakeups.deploy').length),0,'saving does not deploy');await page.locator('[data-wake-action=deploy]').click();await page.locator('.wake-more summary').click();await page.locator('[data-wake-action=disable]').waitFor();await page.locator('[data-wake-action=disable]').click();await page.locator('.wake-more summary').click();await page.locator('[data-wake-action=enable]').waitFor();await page.locator('[data-wake-action=enable]').click();await page.locator('[data-wake-action=status]').click();await page.locator('#quota-dialog').getByText('已完成',{exact:true}).waitFor();await page.locator('#quota-close').click();
+   assert.equal(await page.evaluate(()=>testFeature.calls.filter(c=>c.method==='wakeups.deploy').length),0,'saving does not deploy');await page.locator('[data-wake-action=deploy]').click();
+   await page.waitForFunction(()=>document.querySelector('.wake-result'));
+   assert.equal(await page.locator('.wake-point.done').count(),0,'Unidentified successes cannot confirm a scheduled slot');
+   await page.evaluate(()=>{
+     const now=Date.now(), date=new Date(now+8*3600000).toISOString().slice(0,10);
+     const success={startedAt:now/1000,status:'success',model:'cheap-model',effort:'low'};
+     testFeature.wakeStatus={installed:true,enabled:true,timezone:'CST +0800',history:[
+       {...success,scheduledSlot:null}, {...success,scheduledSlot:'2000-01-01:13:30'},
+       {...success,scheduledSlot:date+':00:00'}
+     ]};
+   });
+   await page.click('#wake-refresh');
+   await page.locator('.wake-point.done[title="00:00"]').waitFor();
+   assert.equal(await page.locator('.wake-point.done').count(),1);
+   await page.evaluate(()=>delete testFeature.wakeStatus);
+   await page.locator('.wake-more summary').click();await page.locator('[data-wake-action=disable]').waitFor();await page.locator('[data-wake-action=disable]').click();await page.locator('.wake-more summary').click();await page.locator('[data-wake-action=enable]').waitFor();await page.locator('[data-wake-action=enable]').click();await page.locator('[data-wake-action=status]').click();await page.locator('#quota-dialog').getByText('已完成',{exact:true}).waitFor();await page.locator('#quota-close').click();
    await page.evaluate(()=>testFeature.failRemoval=true);await page.locator('.wake-more summary').click();await page.locator('.wake-more [data-wake-action=remove]').click();await page.locator('#editor-form button[type=submit]').click();await page.getByText('待移除',{exact:true}).waitFor();assert.match(await page.locator('#content').textContent(),/尚未确认移除/);await discardEditor(page);await page.evaluate(()=>testFeature.failRemoval=false);await page.locator('.wake-more summary').click();await page.locator('.wake-more [data-wake-action=remove]').click();await page.locator('#editor-form button[type=submit]').click();await page.locator('[data-wake-action=delete]').waitFor({state:'attached'});assert.doesNotMatch(await page.locator('#content').textContent(),/尚未确认移除/,'successful removal clears its own retained error');
    fs.mkdirSync(path.resolve(__dirname,'../.local/wakeup-review'),{recursive:true});await page.screenshot({path:path.resolve(__dirname,'../.local/wakeup-review/desktop.png')});
   }

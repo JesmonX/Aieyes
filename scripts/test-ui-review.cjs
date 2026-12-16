@@ -77,10 +77,11 @@ function fixture() {
     assert.equal(await help.evaluate(el=>el.open),false);assert.equal(await helpButton.getAttribute('aria-expanded'),'false');
     assert.equal(await helpButton.evaluate(el=>el===document.activeElement),true,'Esc returns focus to the menu button');
     await page.locator('#refresh').focus();await page.keyboard.press('ArrowDown');
-    assert.equal(await page.evaluate(()=>document.activeElement.dataset.refresh),'scan');
+    assert.equal(await page.evaluate(()=>document.activeElement.hasAttribute('data-refresh-page')),true,'the split refresh menu starts with this page');
+    await page.keyboard.press('ArrowDown');assert.equal(await page.evaluate(()=>document.activeElement.dataset.refresh),'scan');
     assert.deepEqual(await page.locator('#refresh-menu button').evaluateAll(items=>[...new Set(items.map(item=>item.tabIndex))]),[-1],'refresh menu items are not tab stops');
     await page.keyboard.press('End');assert.equal(await page.evaluate(()=>document.activeElement.dataset.refresh),'hosts');
-    await page.keyboard.press('Home');assert.equal(await page.evaluate(()=>document.activeElement.dataset.refresh),'scan');
+    await page.keyboard.press('Home');assert.equal(await page.evaluate(()=>document.activeElement.hasAttribute('data-refresh-page')),true);
     await page.keyboard.press('Tab');assert.equal(await page.locator('#refresh-menu').evaluate(el=>el.hidden),true,'Tab leaves and closes the refresh menu');
     assert.equal(await page.locator('#refresh').getAttribute('aria-expanded'),'false');
     // Critical small-text tokens and the primary action remain legible in both themes.
@@ -121,9 +122,9 @@ function fixture() {
     await page.locator('#editor-form button[type=submit]').click();await page.waitForFunction(()=>!document.querySelector('#editor').open);
     assert.equal(await page.locator('[data-edit=host]').evaluate(el=>el===document.activeElement),true,'Save must return focus to the rebuilt row');
     await page.evaluate(()=>{state.settings.sources=[{id:'remote',name:'远端记录',provider:'codex',path:'~/.codex',accountId:'',hostId:'host',enabled:true}];review.settings=structuredClone(state.settings);state.settingsDraft=null;state.settingsBaseline=null;renderSettings();});
-    await page.locator('[data-remove=host]').click();assert.match(await page.locator('#editor-fields').textContent(),/远端记录/);
+    await page.locator('.host-row-menu > summary').first().click();await page.locator('[data-remove=host]').click();assert.match(await page.locator('#editor-fields').textContent(),/远端记录/);
     assert.equal(await page.evaluate(()=>state.settings.hosts.length),1);await discardEditor(page);
-    await page.locator('[data-remove=host]').click();await page.locator('#editor-form button[type=submit]').click();await page.waitForFunction(()=>!document.querySelector('#editor').open&&!state.settingsSaving);
+    await page.locator('.host-row-menu > summary').first().click();await page.locator('[data-remove=host]').click();await page.locator('#editor-form button[type=submit]').click();await page.waitForFunction(()=>!document.querySelector('#editor').open&&!state.settingsSaving);
     assert.deepEqual(await page.evaluate(()=>[state.settings.hosts.length,state.settings.sources[0].hostId,state.settings.sources[0].enabled,state.settings.sources[0].machineBinding]),[0,'host',false,'unbound']);
     assert.equal(await page.locator('#add-item').evaluate(el=>el===document.activeElement),true,'Removing the last host returns focus to Add host');
     await page.evaluate(()=>{review.empty=false;});await page.locator('[data-page=analysis]').click();await page.evaluate(()=>loadDashboard());
@@ -213,11 +214,11 @@ function fixture() {
     assert.equal(await panel.locator('.resource-block > strong').first().textContent(),'91%');
     await panel.locator('.server-card .server-more > summary').click();await panel.locator('[data-metric="host:cpu"] > summary').focus();
     await panel.evaluate(()=>{window.previousCard=document.querySelector('.server-card');state.serverBusy=true;state.hosts[0].sample.timestamp=Date.now()/1000-11;reviewTimers.find(timer=>timer.ms===1000).fn();});
-    assert.equal(await panel.locator('.host-status').textContent(),'数据已延迟');
+    assert.match(await panel.locator('.host-status').textContent(),/^数据已延迟 · \d+ 秒前采样$/);
     assert.equal(await panel.locator('.server-card').evaluate(el=>el===window.previousCard),true,'Aging must not recreate the server card');
     assert.equal(await panel.locator('[data-metric="host:cpu"] > summary').evaluate(el=>el===document.activeElement),true);
     await panel.evaluate(async()=>{state.serverBusy=false;await reviewEmit('desktop:hosts-error','后台采样 RPC 失败');});
-    assert.equal(await panel.locator('.host-status').textContent(),'连接失败');
+    assert.match(await panel.locator('.host-status').textContent(),/^连接失败 · 上次成功 \d{1,2}:\d{2} · 后台采样 RPC 失败$/,'the status names the failure, the last success and the reason');
     await panel.waitForFunction(()=>document.querySelector('.resource-block > strong')?.textContent==='91%');
     assert.equal(await panel.locator('.resource-block > strong').first().textContent(),'91%');
     const panelSuccess=await panel.evaluate(()=>state.lastSuccessfulUpdate);

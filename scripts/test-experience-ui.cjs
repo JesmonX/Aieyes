@@ -27,7 +27,7 @@ const {fixture} = require('./workspace-ui-fixture.cjs');
     await navigationFixture.emit('desktop:status', {...info, sessions, sources: [], ...extra});
   }, {sessions, extra});
   // The general pages this platform carries, in the order of the shared index.
-  const GENERAL_PAGES = ['外观', '面板', '会话', '启动与系统', '网络代理', '刷新与历史', '通知', 'Webhook', '聊天渠道', '高级', '更新与关于'];
+  const GENERAL_PAGES = ['外观', '面板', '会话', '通知', 'Webhook', '聊天渠道', '启动与系统', '网络代理', '刷新与历史', '存储空间', '高级', '更新与关于'];
   try {
     // aieyes:// settings links accept the same general page keys as the settings index.
     {
@@ -81,7 +81,9 @@ const {fixture} = require('./workspace-ui-fixture.cjs');
       ];
       await status(page, sessions);
       await page.locator('[data-session-list=running] .session-row').first().waitFor();
-      assert.deepEqual(await page.locator('.session-stats .stat-value').allInnerTexts(), ['1', '1', '1']);
+      // One phase filter with counts (全部 · 等待输入 · 进行中 · 最近结束); the Agent filter is a menu.
+      const pickAgent = async key => {await page.locator('.session-agent-menu > summary').click();await page.locator(`[data-session-provider=${key}]`).click();};
+      assert.deepEqual(await page.locator('.session-phase-switch b').allInnerTexts(), ['3', '1', '1', '1']);
       assert.deepEqual(await page.locator('[data-session-list=running] .session-row').evaluateAll(rows => rows.map(row => row.dataset.phase)), ['needsInput', 'working'], 'waiting sessions lead');
       assert.deepEqual(await page.locator('[data-session-list=running] .session-info strong').allInnerTexts(), ['beta', 'alpha']);
       assert.deepEqual(await page.locator('[data-session-list=ended] .session-info strong').allInnerTexts(), ['gamma']);
@@ -97,9 +99,9 @@ const {fixture} = require('./workspace-ui-fixture.cjs');
       assert.match(await page.locator('[data-session-timing=s3]').innerText(), /^本轮 1m00s · /);
       assert(!/turnTokens|null|undefined/.test(await page.locator('.session-page').innerText()), 'unknown usage parts are omitted');
       assert.equal(await page.locator('[data-session-provider]').count(), 3);
-      await page.locator('[data-session-provider=codex]').click();
-      assert.deepEqual(await page.locator('.session-stats .stat-value').allInnerTexts(), ['1', '0', '1']);
-      assert.equal(await page.locator('[data-session-provider=codex]').getAttribute('aria-pressed'), 'true');
+      await pickAgent('codex');
+      assert.deepEqual(await page.locator('.session-phase-switch b').allInnerTexts(), ['2', '0', '1', '1']);
+      assert.equal(await page.locator('[data-session-provider=codex]').getAttribute('aria-checked'), 'true');
       // The same rows stay in place while only the timing text ticks.
       const row = await page.locator('[data-session-list=running] .session-row').first().elementHandle();
       await status(page, sessions.map(s => ({...s, updatedAt: s.updatedAt})));
@@ -114,12 +116,12 @@ const {fixture} = require('./workspace-ui-fixture.cjs');
         sources: [{provider: 'antigravity', machineId: 'local', state: 'degraded', error: '近期会话过多，显示最近 256 个'}],
       };
       await status(page, sessions.map(s => s.id === 's2' ? {...s, provider: 'antigravity'} : s), partial);
-      await page.locator('[data-session-provider=all]').click();
+      await pickAgent('all');
       assert.deepEqual(await page.locator('[data-session-list=running] .session-info strong').allInnerTexts(), ['beta', 'alpha']);
       assert.deepEqual(await page.locator('[data-session-list=ended] .session-info strong').allInnerTexts(), ['gamma']);
       assert.match(await page.locator('.session-failures').innerText(), /Antigravity.*近期会话过多/);
       assert.equal(await page.locator('.session-unavailable').count(), 0);
-      await page.locator('[data-session-provider=codex]').click();
+      await pickAgent('codex');
       assert.deepEqual(await page.locator('[data-session-list=running] .session-info strong').allInnerTexts(), ['alpha']);
       assert.equal(await page.locator('.session-unavailable, .session-failures').count(), 0);
       await status(page, [], partial);
@@ -153,6 +155,9 @@ const {fixture} = require('./workspace-ui-fixture.cjs');
       assert.deepEqual(await page.locator('[data-settings-result] strong').allInnerTexts(), ['机器与采集']);
       await search.press('Enter');
       assert.equal(await page.evaluate(() => [state.page, state.settingsTab].join()), 'settings,hosts');
+      assert.equal(await page.locator('#settings-search').count(), 0, 'pages other than General have no search box of their own');
+      assert(await page.locator('#settings-panel').isVisible(), 'a query left from General does not hide the next page');
+      await page.locator('#sidebar-settings-search').click();
       assert.equal(await page.locator('#settings-search').inputValue(), '', 'opening a result clears the query');
       await page.locator('#settings-search').fill('sampling');
       await page.locator('[data-settings-result]').first().click();
@@ -363,7 +368,7 @@ const {fixture} = require('./workspace-ui-fixture.cjs');
       assert.equal(number[1], '1,800', 'a rolling number ends on the rendered text');
       const refresh = page.locator('#content [data-refresh-status]').first();
       await page.evaluate(() => {const key = document.querySelector('#content [data-refresh-status]').dataset.refreshStatus;state.refreshState[key] = {busy: true};updateHeadingIndicators();state.refreshState[key] = {success: Date.now()};updateHeadingIndicators();});
-      const settled = await refresh.evaluate(el => el.querySelector('svg')?.dataset.winAnimating ?? '');
+      const settled = await refresh.evaluate(el => el.querySelector('.heading-status-mark')?.dataset.winAnimating ?? '');
       if (reducedMotion === 'no-preference') {
         assert.deepEqual(kinds.filter(kind => ['ring', 'refresh'].includes(kind)), ['refresh', 'ring'], 'the changed ring sweeps and its tile brightens');
         assert.match(number[0], /^1,[2-8]\d\d$/, 'the number counts through intermediate values');
@@ -430,7 +435,7 @@ const {fixture} = require('./workspace-ui-fixture.cjs');
       await page.locator('[data-page=sessions]').click();
       assert(await page.locator('#whats-new').isHidden(), 'the banner belongs to the overview');
       await page.locator('[data-page=agent]').click();
-      await page.locator('[data-whats-new-open]').click();
+      await page.locator('#whats-new [data-whats-new-open]').click();
       await page.locator('[data-settings-section=release-notes]').waitFor();
       assert.equal(await page.evaluate(() => [state.page, state.generalTab].join()), 'settings,updates');
       assert.equal(await page.locator('.release-notes-items li').count(), notes.chinese.items.length);

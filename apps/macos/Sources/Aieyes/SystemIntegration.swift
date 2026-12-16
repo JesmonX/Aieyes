@@ -110,6 +110,7 @@ struct SystemIntegrationSettings: View {
         let _ = interfaceLanguage
         Section(L("启动")) {
             Toggle(L("登录时启动 Aieyes"), isOn: Binding(get: { loginItem.enabled }, set: { loginItem.set($0) }))
+                .settingsSearchTarget("登录时启动 Aieyes")
                 .disabled(!loginItem.available)
             if loginItem.needsApproval {
                 HStack(spacing: 8) {
@@ -122,10 +123,12 @@ struct SystemIntegrationSettings: View {
         }
         Section("Dock") {
             Toggle(L("在 Dock 图标上显示等待输入的会话数"), isOn: $dockBadge)
+                .settingsSearchTarget("在 Dock 图标上显示等待输入的会话数")
             Text(L("打开窗口时 Dock 显示 Aieyes 图标，徽标为等待输入的会话数。")).font(AppFont.secondary).foregroundStyle(.secondary)
         }
         Section(L("应用链接")) {
             Text(L("其他应用、脚本和快捷指令可以用下面的链接打开面板或页面。链接只用于导航。")).font(AppFont.secondary).foregroundStyle(.secondary)
+                .settingsSearchTarget("应用链接", focusesControl: false)
             ForEach(links, id: \.self) { link in
                 HStack {
                     Text(verbatim: link).font(.system(size: DesignTokens.fontSecondary, design: .monospaced)).textSelection(.enabled)

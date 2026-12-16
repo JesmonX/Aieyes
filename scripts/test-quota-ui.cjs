@@ -63,7 +63,7 @@ function fixture(){
      assert.equal(await page.locator('[data-quota="codex:c"]:visible').count(),1,'An empty grouped quota preserves other accounts');
      assert.equal(await page.locator('.overview-usage:visible').count(),1,'An empty grouped quota preserves the overview');
      assert.equal(await card.locator('[data-retry-quota]').count(),empty.error?1:0,'Failed empty quotas retain retry');
-     if(empty.error)assert.match(await card.locator('.error-detail').textContent(),/额度查询失败/);
+     if(empty.error)assert.match(await card.locator('.quota-error-text').textContent(),/额度查询失败/);
      assert.equal(await card.locator('.quota-meter').count(),empty.meters.length,'Meter-only grouped quotas retain their balance');
    }
    await page.evaluate(async original=>{quotaFixture.rows[1]=original;await loadDashboard();},originalGroupedQuota);
@@ -158,7 +158,7 @@ function fixture(){
    await agy.locator('.quota-title').click();assert.equal(await agy.locator('.quota-reset:visible').count(),6,'Collapsed accounts retain reset summaries');assert.equal(await agy.locator('.resource-bar:visible').count(),6,'Collapsed AGY accounts retain all model windows');await agy.locator('.quota-title').click();assert.equal(await agy.locator('.resource-bar:visible').count(),6,'Expanding restores all model groups');
    if(surface==='index.html'){
    // Account order is a settings page: the heading button opens it and the order is saved from there.
-   await page.locator('#order-quotas').click();await page.locator('#quota-order-list [data-order]').first().waitFor();
+   await page.locator('.quota-sort-menu > summary').first().click();await page.locator('#order-quotas').click();await page.locator('#quota-order-list [data-order]').first().waitFor();
    assert.equal(await page.evaluate(()=>[state.page,state.settingsTab,state.generalTab].join()),'settings,general,panel');assert.equal(await page.locator('#quota-dialog[open]').count(),0);
    assert(await page.locator('#quota-order-save').isDisabled(),'an unchanged order has nothing to save');
    await page.locator('[data-order="antigravity:a"] [data-direction="-1"]').click();assert(!await page.locator('#quota-order-save').isDisabled());
@@ -178,7 +178,7 @@ function fixture(){
    } else {
    // The panel hands account order to the settings page of the main window.
    await page.evaluate(()=>{const invoke=window.__TAURI__.core.invoke;window.orderActions=[];window.__TAURI__.core.invoke=(command,args)=>{if(command==='desktop_action')window.orderActions.push(args.action);return invoke(command,args);};});
-   await page.locator('#order-quotas').click();await page.waitForFunction(()=>window.orderActions.length===1);
+   await page.locator('.quota-sort-menu > summary').first().click();await page.locator('#order-quotas').click();await page.waitForFunction(()=>window.orderActions.length===1);
    assert.deepEqual(JSON.parse((await page.evaluate(()=>window.orderActions[0])).slice('settings-target:'.length)),{category:'general',section:'panel',focus:'order'});
    assert.equal(await page.locator('#quota-dialog[open]').count(),0,'the panel opens no order dialog');
    await page.evaluate(async()=>{await api('quotas.order.set',{keys:['antigravity:a','codex:c'],operationId:crypto.randomUUID()});await loadDashboard();});

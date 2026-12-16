@@ -59,7 +59,11 @@
     const signature = JSON.stringify([host, result?.sampleSession && result?.sampleVersion != null ? [result.sampleSession, result.sampleVersion] : result, window.AieyesHostTrend?.revision ?? 0]);if (card.signature === signature) return;
     card.signature = signature;
     const sample = result?.sample;
-    patch(card.heading, `<div><h2 style="margin:0">${escapeHTML(host.name || host.target)}</h2><div class="sub">${escapeHTML(host.target)}</div></div><div class="server-card-actions"><button type="button" data-host-settings="${escapeHTML(host.id)}" aria-label="${AieyesI18n.t("{0}的监控设置", escapeHTML(host.name || host.target))}">${AieyesI18n.t("监控设置")}</button><button type="button" class="host-status" data-host-status="${escapeHTML(host.id)}"><i aria-hidden="true"></i><span data-host-status-label></span></button></div>`);
+    // Status is text under the name (with the sample age or failure reason); refreshing is its own button.
+    const addresses = (sample?.addresses ?? []).filter((a) => a && typeof a.address === 'string');
+    const addressHTML = addresses.length ? `<div class="server-addresses" role="list" aria-label="${AieyesI18n.t("网络地址")}">${addresses.map((a) => `<button type="button" role="listitem" class="address-chip" data-copy-address="${escapeHTML(a.address)}" data-family="${a.family === 'ipv6' ? 'ipv6' : 'ipv4'}" title="${escapeHTML(AieyesI18n.t("{0} · {1} · 点击复制", a.interface || '—', a.family === 'ipv6' ? 'IPv6' : 'IPv4'))}"><span class="address-family" aria-hidden="true">${a.family === 'ipv6' ? 'v6' : 'v4'}</span>${escapeHTML(a.address)}</button>`).join('')}</div>` : '';
+    const name = escapeHTML(host.name || host.target);
+    patch(card.heading, `<div class="server-identity"><h2 style="margin:0">${name}</h2><div class="sub"><span class="server-target">${escapeHTML(host.target)}</span><span class="host-status" data-host-status="${escapeHTML(host.id)}"><i aria-hidden="true"></i><span data-host-status-label></span></span></div>${addressHTML}</div><div class="server-card-actions"><button type="button" class="host-reason" data-host-reason="${escapeHTML(host.id)}" hidden>${AieyesI18n.t("查看原因")}</button><button type="button" data-host-settings="${escapeHTML(host.id)}" aria-label="${AieyesI18n.t("{0}的监控设置", name)}">${AieyesI18n.t("监控设置")}</button><button type="button" class="host-refresh" data-host-refresh="${escapeHTML(host.id)}" aria-label="${AieyesI18n.t("立即采样这台主机")}" title="${AieyesI18n.t("立即采样这台主机")}">${uiIcon('refresh')}</button></div>`);
     // A host without any reading is one row: name, status/refresh and settings; errors stay expandable below.
     card.el.toggleAttribute('data-compact', !sample);
     patch(card.summary, sample ? serverSummary(host, sample) : '');
@@ -111,6 +115,13 @@
     for (const list of lists) list.paint();updateHostStatuses(snapshot);
   }
   document.addEventListener('click', (event) => {const button = event.target.closest('[data-host-settings]');if (button) {event.preventDefault();event.stopPropagation();void openSettings({ category: 'hosts', hostId: button.dataset.hostSettings });}});
+  document.addEventListener('click', async (event) => {
+    const chip = event.target.closest('[data-copy-address]');
+    if (chip) {try {await navigator.clipboard.writeText(chip.dataset.copyAddress);notify(AieyesI18n.t("已复制 {0}", chip.dataset.copyAddress));} catch (_) {notify(AieyesI18n.t("复制失败"), 'error');}return;}
+    // "See why" opens the card's error details in place.
+    const reason = event.target.closest('[data-host-reason]');
+    if (reason) {const card = reason.closest('.server-card'),details = card?.querySelector('[data-server-health] .error-details') ?? card?.querySelector('.server-more');if (details) {details.open = true;details.scrollIntoView({ block: 'nearest' });details.querySelector('summary')?.focus({ preventScroll: true });}}
+  });
   document.addEventListener('scroll', request, { capture: true, passive: true });window.addEventListener('resize', request);
   document.addEventListener('visibilitychange', () => {if (!document.hidden) request();});
   new MutationObserver(() => {if (root && !root.isConnected) clear();}).observe(document.body, { childList: true, subtree: true });

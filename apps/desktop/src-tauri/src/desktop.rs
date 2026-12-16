@@ -101,6 +101,14 @@ struct Position {
     x: i32,
     y: i32,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PetPlaybackSpeed {
+    Normal,
+    TwoThirds,
+    Half,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Preferences {
@@ -110,6 +118,8 @@ struct Preferences {
     hidden: bool,
     pet_scale: f64,
     pet_uniform_timing: bool,
+    pet_hide_in_fullscreen: bool,
+    pet_playback_speed: Option<PetPlaybackSpeed>,
     main_material: String,
     floating_material: String,
     main_window: Option<MainWindowPreferences>,
@@ -125,6 +135,8 @@ impl Default for Preferences {
             hidden: false,
             pet_scale: 1.0,
             pet_uniform_timing: false,
+            pet_hide_in_fullscreen: true,
+            pet_playback_speed: None,
             main_material: "default".into(),
             floating_material: "default".into(),
             main_window: None,
@@ -2479,24 +2491,33 @@ fn window_corners() -> &'static str {
     }
     "round"
 }
-// Apply the default to the outgoing snapshot only. Native and web players
-// share this timing, including skill selection and one-shot transitions.
-fn apply_digimon_speed(info: &mut Value) {
-    if info["digimon"]["enabled"] != true || info["petUniformTiming"] == true {
+// Scale only the outgoing snapshot so repeated refreshes never compound the speed.
+fn apply_pet_speed(info: &mut Value, preference: Option<PetPlaybackSpeed>) {
+    let speed = preference.unwrap_or(if info["digimon"]["enabled"] == true {
+        PetPlaybackSpeed::TwoThirds
+    } else {
+        PetPlaybackSpeed::Normal
+    });
+    info["petPlaybackSpeed"] = json!(speed);
+    if speed == PetPlaybackSpeed::Normal || info["petUniformTiming"] == true {
         return;
     }
-    fn slow(times: &mut Value) {
+    let slow = |times: &mut Value| {
         let mut round_up = true;
         if let Some(frames) = times.as_array_mut() {
             for frame in frames {
                 if let Some(ms) = frame.as_u64() {
+                    if speed == PetPlaybackSpeed::Half {
+                        *frame = Value::from(ms.saturating_mul(2));
+                        continue;
+                    }
                     let odd = ms % 2 != 0;
                     *frame = Value::from(ms.saturating_add(ms / 2 + u64::from(odd && round_up)));
                     round_up ^= odd;
                 }
             }
         }
-    }
+    };
     let pet = &mut info["pet"];
     if pet["row"] != 0 {
         for key in ["frameDurationsMs", "altFrameDurationsMs"] {
@@ -2577,6 +2598,7 @@ pub fn desktop_info(app: AppHandle) -> Result<Value, String> {
         "petAsset": state.pet_asset["pet"], "petError": state.pet_asset["error"],
         "digimon": state.digimon_status,
         "petUniformTiming": state.preferences.pet_uniform_timing,
+        "petHideInFullscreen": state.preferences.pet_hide_in_fullscreen,
         "pet": pet,
         "petOrbit": state.orbit_agents,
         "orbitAgent": state.orbit_agent,
@@ -2590,7 +2612,7 @@ pub fn desktop_info(app: AppHandle) -> Result<Value, String> {
         "recovery": state.recovery,
         "accent": state.accent,
     });
-    apply_digimon_speed(&mut info);
+    apply_pet_speed(&mut info, state.preferences.pet_playback_speed);
     Ok(info)
 }
 #[tauri::command]
@@ -2657,6 +2679,24 @@ pub fn desktop_mode(app: AppHandle, mode: Mode) -> Result<Value, String> {
     Ok(info)
 }
 #[tauri::command]
+pub fn desktop_pet_playback_speed(
+    app: AppHandle,
+    speed: PetPlaybackSpeed,
+) -> Result<Value, String> {
+    {
+        let desktop = app.state::<Desktop>();
+        let mut state = desktop.state.lock().map_err(|_| "显示状态不可用")?;
+        let previous = state.preferences.pet_playback_speed;
+        state.preferences.pet_playback_speed = Some(speed);
+        if let Err(error) = write_preferences(&desktop.path, &state.preferences) {
+            state.preferences.pet_playback_speed = previous;
+            return Err(error.to_string());
+        }
+    }
+    emit_shell(&app);
+    desktop_info(app)
+}
+#[tauri::command]
 pub fn desktop_pet_uniform_timing(app: AppHandle, enabled: bool) -> Result<Value, String> {
     {
         let desktop = app.state::<Desktop>();
@@ -2665,6 +2705,21 @@ pub fn desktop_pet_uniform_timing(app: AppHandle, enabled: bool) -> Result<Value
         state.preferences.pet_uniform_timing = enabled;
         if let Err(error) = write_preferences(&desktop.path, &state.preferences) {
             state.preferences.pet_uniform_timing = previous;
+            return Err(error.to_string());
+        }
+    }
+    emit_shell(&app);
+    desktop_info(app)
+}
+#[tauri::command]
+pub fn desktop_pet_hide_in_fullscreen(app: AppHandle, enabled: bool) -> Result<Value, String> {
+    {
+        let desktop = app.state::<Desktop>();
+        let mut state = desktop.state.lock().map_err(|_| "显示状态不可用")?;
+        let previous = state.preferences.pet_hide_in_fullscreen;
+        state.preferences.pet_hide_in_fullscreen = enabled;
+        if let Err(error) = write_preferences(&desktop.path, &state.preferences) {
+            state.preferences.pet_hide_in_fullscreen = previous;
             return Err(error.to_string());
         }
     }
@@ -4351,6 +4406,8 @@ pub(crate) fn helper_status(app: &AppHandle, info: Value) {
         state.pin = info["panelPinned"] == true;
         state.preferences.pet_scale = info["petScale"].as_f64().unwrap_or(1.0);
         state.preferences.pet_uniform_timing = info["petUniformTiming"] == true;
+        state.preferences.pet_hide_in_fullscreen =
+            info["petHideInFullscreen"].as_bool().unwrap_or(true);
         state.preferences.show_count = info["showCount"] == true;
         state.pet_asset = json!({"pet":info["petAsset"]});
         let previous_orbit = open_orbit_size(&state);
@@ -4429,13 +4486,17 @@ mod tests {
         let mut normal = info.clone();
         normal["digimon"]["enabled"] = json!(false);
         let original = normal.clone();
-        apply_digimon_speed(&mut normal);
+        apply_pet_speed(&mut normal, None);
+        assert_eq!(
+            normal.as_object_mut().unwrap().remove("petPlaybackSpeed"),
+            Some(json!("normal"))
+        );
         assert_eq!(normal, original);
         let mut idle = info.clone();
         idle["pet"]["row"] = json!(0);
-        apply_digimon_speed(&mut idle);
+        apply_pet_speed(&mut idle, None);
         assert_eq!(idle["pet"]["frameDurationsMs"], json!([55, 95]));
-        apply_digimon_speed(&mut info);
+        apply_pet_speed(&mut info, None);
         assert_eq!(info["pet"]["frameDurationsMs"], json!([83, 142]));
         assert_eq!(
             info["pet"]["extraRows"][0]["frameDurationsMs"],
@@ -4450,6 +4511,21 @@ mod tests {
             json!([83, 142])
         );
     }
+    #[test]
+    fn explicit_speed_overrides_defaults_and_respects_debug_timing() {
+        let mut info = json!({"digimon":{"enabled":true},"pet":{"row":1,"frameDurationsMs":[55,95],"altFrameDurationsMs":[110]}});
+        apply_pet_speed(&mut info, Some(PetPlaybackSpeed::Normal));
+        assert_eq!(info["pet"]["frameDurationsMs"], json!([55, 95]));
+        info["digimon"]["enabled"] = json!(false);
+        apply_pet_speed(&mut info, Some(PetPlaybackSpeed::Half));
+        assert_eq!(info["pet"]["frameDurationsMs"], json!([110, 190]));
+        assert_eq!(info["pet"]["altFrameDurationsMs"], json!([220]));
+        info["petUniformTiming"] = json!(true);
+        apply_pet_speed(&mut info, Some(PetPlaybackSpeed::TwoThirds));
+        assert_eq!(info["petPlaybackSpeed"], "twoThirds");
+        assert_eq!(info["pet"]["frameDurationsMs"], json!([110, 190]));
+    }
+
     fn auto_opened_orbit() -> ShellState {
         let mut state = ShellState::new(Preferences::default());
         state.panel = true;
@@ -4888,6 +4964,21 @@ mod tests {
             serde_json::to_value(preferences).unwrap()["hidden"]
                 .as_bool()
                 .unwrap()
+        );
+    }
+    #[test]
+    fn fullscreen_pet_preference_defaults_on_and_preserves_an_explicit_choice() {
+        let mut preferences: Preferences = serde_json::from_str(r#"{"mode":"pet"}"#).unwrap();
+        assert!(preferences.pet_hide_in_fullscreen);
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("desktop.json");
+        preferences.pet_hide_in_fullscreen = false;
+        write_preferences(&path, &preferences).unwrap();
+        let restored: Preferences = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(!restored.pet_hide_in_fullscreen);
+        assert_eq!(
+            serde_json::to_value(restored).unwrap()["petHideInFullscreen"],
+            false
         );
     }
     #[test]

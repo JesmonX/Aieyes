@@ -637,18 +637,24 @@ for line in sys.stdin:
         precondition(model.dashboard.summary.total == 123_456 && model.panelDashboard.summary.total == 123_456 && model.dashboardError == nil)
         // Pending mapping input participates in save/reprice and survives failure.
         model.mappingModel = "half"
+        let pending = ModelPrice(id: "fixture/price", name: "Pending")
+        model.priceCatalog.stage(pending, key: pending.id)
+        let priceWrites = try calls("prices.save")
         let savesBeforeHalf = try calls("settings.patch")
         await model.saveAndReprice()
+        let priceWritesAfterHalf = try calls("prices.save")
+        precondition(priceWritesAfterHalf == priceWrites && model.priceCatalog.staged[pending.id] == pending)
+        model.priceCatalog.discardStaged()
         let savesAfterHalf = try calls("settings.patch")
         precondition(savesBeforeHalf == savesAfterHalf && model.mappingModel == "half" && model.settingsDirty)
         model.mappingModel = "audit-alias"; model.mappingID = "provider/model"
         try Data().write(to: root.appendingPathComponent("fail-reprice"))
         await model.saveAndReprice()
         precondition(model.settings.modelMappings["audit-alias"] == "provider/model" && model.mappingModel == "audit-alias" && model.mappingID == "provider/model")
-        precondition(model.settingsMessage?.contains("重算失败") == true)
+        precondition(model.repricePending && model.settingsMessage?.contains("重算失败") == true)
         try FileManager.default.removeItem(at: root.appendingPathComponent("fail-reprice"))
         await model.saveAndReprice()
-        precondition(model.mappingModel.isEmpty && model.mappingID.isEmpty && !model.settingsDirty)
+        precondition(!model.repricePending && model.mappingModel.isEmpty && model.mappingID.isEmpty && !model.settingsDirty)
         model.settingsDraft.refreshSeconds = 321
         await model.setTheme("dark")
         precondition(model.settings.appearance?.theme == "dark" && model.settingsDraft.appearance?.theme == "dark")

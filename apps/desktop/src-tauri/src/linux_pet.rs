@@ -528,6 +528,10 @@ impl NativePet {
                         s.shapes.clear();
                         s.shape_key.clear();
                     }
+                } else if asset == s.asset
+                    && crate::pet_frames::DragClips::timing_changed(&s.info, &info)
+                {
+                    s.drag_clips = crate::pet_frames::DragClips::from_asset(&info["petAsset"]);
                 }
                 let next_orbit = crate::pet_orbit::parse_agents(&info);
                 if s.orbit_agents.is_empty() && !next_orbit.is_empty() {

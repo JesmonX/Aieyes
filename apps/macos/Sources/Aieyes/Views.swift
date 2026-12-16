@@ -377,6 +377,7 @@ struct RootView: View, Equatable {
     @AppStorage private var sessionsExpanded: Bool
     @AppStorage(NativePanelKey.accounts.rawValue) private var panelAccounts = "{}"
     @AppStorage private var quotaStyle: String
+    @AppStorage(QuotaSort.storageKey) private var quotaSortRaw = QuotaSort.custom.rawValue
     @Namespace private var agentChips
     @Namespace private var serverChips
     private var usageDashboard: Dashboard { compact ? model.panelDashboard : activePage == "analysis" ? model.dashboard : model.overviewDashboard }
@@ -471,10 +472,14 @@ struct RootView: View, Equatable {
                     HStack(spacing:24) { todayHeading; todayReading; Spacer(minLength:8); analysisAction }
                     VStack(alignment:.leading,spacing:8) { HStack { todayHeading; Spacer(); analysisAction }; todayReading }
                 }
+                if dashboardReady && usageDashboard.summary.total > 0 { TokenComposition(tokens: usageDashboard.summary.tokens, barWidth: compact ? 120 : 200) }
             }
             quotaSection
         }
-        if !model.runningEstimates.isEmpty { Button(model.samplingSummary + L(" · 管理采样")) { model.openSettings(.init(category: "general", section: "advanced")) }.font(AppFont.caption) }
+        if !model.runningEstimates.isEmpty { samplingNotice }
+    }
+    private var samplingNotice: some View {
+        SamplingNotice(count: model.runningEstimates.count, attention: model.samplingNeedsAttention) { model.openSettings(.init(category: "general", section: "advanced")) }
     }
     private var todayHeading: some View { HStack(spacing:6) { Text(L("今日用量")).font(AppFont.caption).foregroundStyle(.secondary); RefreshIndicator(model:model,key:"scan") }.fixedSize() }
     /// The first read has not arrived: the same row as a skeleton, so no zero shows and nothing moves when it lands.
@@ -542,9 +547,7 @@ struct RootView: View, Equatable {
             if !compact { CacheSummaryCard(tokens: usageDashboard.summary.tokens) }
         } else if !dashboardReady && !model.settings.sources.isEmpty { usageSkeleton }
         else if !model.settings.sources.isEmpty { usageEmptyState }
-        if !model.runningEstimates.isEmpty {
-            Button { model.openSettings(.init(category: "general", section: "advanced")) } label: { HStack { Text(model.samplingSummary); Spacer(); Text(L("管理采样")); Image(systemName: "chevron.right") }.font(AppFont.secondary) }.buttonStyle(.plain).foregroundStyle(model.samplingNeedsAttention ? Palette.warn : Palette.accent)
-        }
+        if !model.runningEstimates.isEmpty { samplingNotice }
         if hasUsageData {
             if compact {
                 DisclosureGroup(filters.dateRange == nil ? L("近 {0} 天趋势与每日明细" , max(7, filters.days)) : L("所选日期趋势与每日明细"), isExpanded: $trendExpanded) { UsageChart(days: recentDays, rows: recentRows, cost: false, modelNames: usageDashboard.modelDisplayNames ?? [:]).equatable().frame(minHeight: 220); DailyUsage(days: recentDays, rows: recentRows, compact: true, modelNames: usageDashboard.modelDisplayNames ?? [:]).equatable() }.font(AppFont.secondary)
@@ -642,19 +645,37 @@ struct RootView: View, Equatable {
     private var displayedQuotas: [Quota] { usageDashboard.quotas.compactMap(model.settings.visibleQuota) }
     private var quotaProviders: [String] {
         let order = usageDashboard.quotaOrder ?? []
-        return CoreContract.agentProviders.filter { provider in displayedQuotaAccounts.contains { CoreContract.sameAgent($0.provider, provider) } }.sorted { left, right in
+        let custom = CoreContract.agentProviders.filter { provider in displayedQuotaAccounts.contains { CoreContract.sameAgent($0.provider, provider) } }.sorted { left, right in
             let leftRank = order.firstIndex { CoreContract.sameAgent(String($0.split(separator: ":", maxSplits: 1).first ?? ""), left) } ?? Int.max
             let rightRank = order.firstIndex { CoreContract.sameAgent(String($0.split(separator: ":", maxSplits: 1).first ?? ""), right) } ?? Int.max
             return leftRank == rightRank ? (CoreContract.agentProviders.firstIndex(of: left) ?? 0) < (CoreContract.agentProviders.firstIndex(of: right) ?? 0) : leftRank < rightRank
         }
+        guard quotaSort != .custom else { return custom }
+        // Groups follow the first account each contributes to the sorted list.
+        let sorted = quotaSort.ordered(custom.flatMap(customQuotaAccounts).map(\.key), quotas: quotaLookup)
+        let accounts = Dictionary(displayedQuotaAccounts.map { ($0.key, $0.provider) }, uniquingKeysWith: { first, _ in first })
+        return custom.sorted { left, right in
+            let rank: (String) -> Int = { provider in sorted.firstIndex { accounts[$0].map { CoreContract.sameAgent($0, provider) } == true } ?? Int.max }
+            let (a, b) = (rank(left), rank(right))
+            return a != b ? a < b : (custom.firstIndex(of: left) ?? 0) < (custom.firstIndex(of: right) ?? 0)
+        }
     }
+    private var quotaSort: QuotaSort { QuotaSort(rawValue: quotaSortRaw) ?? .custom }
+    private var quotaLookup: [String: Quota] { Dictionary(displayedQuotas.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) }
     private var quotaColumns: Int { compact ? 1 : workspaceCardColumns }
     /// Dial or two-column rings; nil keeps the account cards.
     private var ringStyle: QuotaCardStyle? { QuotaCardStyle(rawValue: quotaStyle).flatMap { $0 == .card ? nil : $0 } }
-    private func quotaAccounts(_ provider: String) -> [AgentAccount] {
+    private func customQuotaAccounts(_ provider: String) -> [AgentAccount] {
         displayedQuotaAccounts.filter { CoreContract.sameAgent($0.provider, provider) }.sorted {
             (usageDashboard.quotaOrder?.firstIndex(of: $0.key) ?? Int.max) < (usageDashboard.quotaOrder?.firstIndex(of: $1.key) ?? Int.max)
         }
+    }
+    /// One group's accounts in the chosen sort; the custom order breaks ties.
+    private func quotaAccounts(_ provider: String) -> [AgentAccount] {
+        let accounts = customQuotaAccounts(provider)
+        guard quotaSort != .custom else { return accounts }
+        let byKey = Dictionary(accounts.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        return quotaSort.ordered(accounts.map(\.key), quotas: quotaLookup).compactMap { byKey[$0] }
     }
     /// Brings one account's card into the overview for `AccountFocusScroller`: widens the Agent
     /// filter when it hides the account and opens the account's group. Returns the scroll target.
@@ -694,6 +715,7 @@ struct RootView: View, Equatable {
     private var quotaHeading: some View {
         HStack(spacing: 8) {
             Text(L("账户额度")).font(compact ? AppFont.section : AppFont.title)
+            if !displayedQuotaAccounts.isEmpty { Text(L("{0} 个账户", displayedQuotaAccounts.count)).font(AppFont.caption).foregroundStyle(.secondary).monospacedDigit() }
             RefreshIndicator(model: model, key: "quotas")
             if ringStyle != nil { QuotaRingLegend().padding(.leading, 4) }
         }.fixedSize()
@@ -701,7 +723,8 @@ struct RootView: View, Equatable {
     private func quotaActions(labels: Bool = false) -> some View {
         HStack(spacing: 8) {
             QuotaStylePicker(showsLabels: labels, selection: $quotaStyle)
-            Button { model.openSettings(.init(category: "general", section: "panel")) } label: { Image(systemName: "arrow.up.arrow.down") }.help(L("调整账户顺序")).accessibilityLabel(L("调整账户顺序"))
+            // The main window names the order on the button; the panel keeps the icon.
+            QuotaSortMenu(showsTitle: !compact) { model.openSettings(.init(category: "general", section: "panel")) }
             QuotaRefreshButton(model: model)
         }.fixedSize()
     }
@@ -727,14 +750,13 @@ struct RootView: View, Equatable {
             }
             if displayedQuotaAccounts.isEmpty, let account = candidateQuotaAccounts.first {
                 Surface {
-                    Text(L("额度类型已全部隐藏")).font(AppFont.section)
-                    Button(L("额度显示")) { model.openSettings(.init(provider: account.provider, section: "quota-display")) }
+                    EmptyState(icon: "eye.slash", title: L("额度类型已全部隐藏"), message: L("选择需要显示的额度类型，即可在这里查看剩余额度。"), actionTitle: L("额度显示"), action: { model.openSettings(.init(provider: account.provider, section: "quota-display")) }, compact: compact)
                 }
             } else if displayedQuotaAccounts.isEmpty && onlyFreeQuotaHidden {
-                Surface { Text(L("免费账户的额度卡片已隐藏")).font(AppFont.section); Button(L("高级设置")) { model.openSettings(.init(category: "general", section: "advanced")) } }
+                Surface { EmptyState(icon: "eye.slash", title: L("免费账户的额度卡片已隐藏"), message: L("可在高级设置中重新显示免费账户的额度。"), actionTitle: L("高级设置"), action: { model.openSettings(.init(category: "general", section: "advanced")) }, compact: compact) }
             } else if displayedQuotaAccounts.isEmpty {
                 let candidates = !model.quotaCardAccounts(usageDashboard.quotas).isEmpty
-                Surface { Text(L("尚未显示账户")).font(AppFont.section); Button(compact && candidates ? L("选择面板账户") : L("接入账户")) { if compact && candidates { model.openSettings(.init(category: "general", section: "panel")) } else { model.openSettings(.init(section: "accounts")) } } }
+                Surface { EmptyState(icon: "person.crop.circle", title: L("尚未显示账户"), message: compact && candidates ? L("选择要在面板中查看的账户。") : L("接入账户后，可在这里查看订阅额度与重置时间。"), actionTitle: compact && candidates ? L("选择面板账户") : L("接入账户"), action: { if compact && candidates { model.openSettings(.init(category: "general", section: "panel")) } else { model.openSettings(.init(section: "accounts")) } }, compact: compact) }
             }
             QuotaErrorNotice(model: model)
         }
@@ -1282,7 +1304,7 @@ struct ModelChart: View, Equatable {
     }
 }
 
-@MainActor private final class HeatmapLayout {
+@MainActor final class HeatmapLayout {
     let days: [Aggregate], cost: Bool, leading: Int, maximum: Double, labels: [String: String]
     var monthStarts: [Int] {
         let starts = days.indices.filter { $0 == 0 || days[$0].key.hasSuffix("-01") }
@@ -1304,7 +1326,7 @@ struct ModelChart: View, Equatable {
         var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         let parts = days.first?.key.split(separator: "-").compactMap { Int($0) } ?? []
         let date = parts.count == 3 ? calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2], hour: 12)) : nil
-        leading = date.map { (Calendar.current.component(.weekday, from: $0) + 5) % 7 } ?? 0
+        leading = date.map { (calendar.component(.weekday, from: $0) + 5) % 7 } ?? 0
         maximum = max(1, days.map { cost ? $0.cost : $0.total }.max() ?? 1)
         labels = Dictionary(days.map { ($0.key, $0.key + " · " + (cost ? String(format: "%.6f USD", $0.cost) : Format.compact($0.total) + " Token")) }, uniquingKeysWith: { _, new in new })
     }
@@ -1661,10 +1683,11 @@ struct QuotaCard: View, Equatable {
     @ViewBuilder private var balanceContent: some View {
         if let wallet = quota.extraUsage {
             VStack(alignment: .leading, spacing: 8) {
+                // Left-aligned like the other balance lines, with the same coin.
                 ViewThatFits(in: .horizontal) {
-                    HStack { Text(L("额外用量余额")).font(AppFont.secondary).foregroundStyle(.secondary).fixedSize(); Spacer(); Text(wallet.amount(wallet.balance)).font(AppFont.section).monospacedDigit().fixedSize().numericTransition(value: wallet.balance) }
-                    VStack(alignment: .leading, spacing: 4) { Text(L("额外用量余额")).font(AppFont.secondary).foregroundStyle(.secondary); Text(wallet.amount(wallet.balance)).font(AppFont.section).monospacedDigit().fixedSize(horizontal: false, vertical: true).numericTransition(value: wallet.balance) }
-                }
+                    HStack(spacing: 5) { CoinMark().foregroundStyle(.secondary); Text(L("额外用量余额")).font(AppFont.secondary).foregroundStyle(.secondary).fixedSize(); Text(wallet.amount(wallet.balance)).font(AppFont.section).monospacedDigit().fixedSize().numericTransition(value: wallet.balance) }
+                    VStack(alignment: .leading, spacing: 4) { HStack(spacing: 5) { CoinMark().foregroundStyle(.secondary); Text(L("额外用量余额")).font(AppFont.secondary).foregroundStyle(.secondary) }; Text(wallet.amount(wallet.balance)).font(AppFont.section).monospacedDigit().fixedSize(horizontal: false, vertical: true).numericTransition(value: wallet.balance) }
+                }.frame(maxWidth: .infinity, alignment: .leading)
                 if expanded {
                     Text(L("钱包总额 ") + wallet.amount(wallet.total)).font(AppFont.secondary).foregroundStyle(.secondary)
                     Text(L("本月扣费 ") + wallet.amount(wallet.monthlyUsed)).font(AppFont.secondary).foregroundStyle(.secondary)
@@ -1674,10 +1697,18 @@ struct QuotaCard: View, Equatable {
             }.modifier(QuotaTypeMenu(type: quota.quotaType("extraUsage", "额外用量余额"), hide: onHideQuotaType))
         }
         if let balances = quota.balances { ForEach(balances) { balance in
-            VStack(alignment: .leading, spacing: 8) {
-                HStack { Text(L("可用余额")).font(AppFont.secondary).foregroundStyle(.secondary); Spacer(); Text(balance.currency + " " + balance.total).font(AppFont.section).monospacedDigit().numericTransition(value: balance.total) }
-                if expanded { HStack { Text(L("赠送 ") + balance.granted); Spacer(); Text(L("充值 ") + balance.toppedUp) }.font(AppFont.secondary).foregroundStyle(.secondary) }
-            }.modifier(QuotaTypeMenu(type: quota.quotaType("balance", "可用余额"), hide: onHideQuotaType))
+            // Same shape as the credits line: the coin, the label and the amount on the left; the parts below.
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 5) {
+                    CoinMark().foregroundStyle(.secondary)
+                    Text(L("余额")).font(AppFont.secondary).foregroundStyle(.secondary)
+                    Text(Format.currencyAmount(balance.currency, balance.total)).font(AppFont.section).monospacedDigit().numericTransition(value: balance.total)
+                }
+                if balance.hasComposition {
+                    Text(L("其中赠送 {0} · 充值 {1}", Format.currencyAmount(balance.currency, balance.granted), Format.currencyAmount(balance.currency, balance.toppedUp)))
+                        .font(AppFont.caption).foregroundStyle(.secondary).monospacedDigit()
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).modifier(QuotaTypeMenu(type: quota.quotaType("balance", "可用余额"), hide: onHideQuotaType))
         } }
         if quota.isAvailable == false { Text(L("余额不足")).font(AppFont.secondary).foregroundStyle(Palette.warn) }
         if ["qoder", "qoder-cn"].contains(quota.provider), displayedMeters.count > 1 {
@@ -1758,13 +1789,15 @@ struct QuotaCard: View, Equatable {
             HStack(spacing: 8) {
                 ProviderMark(provider: quota.provider)
                 VStack(alignment: .leading, spacing: 2) {
-                    // Long names stop at two lines; the full text stays in the tooltip and the accessible name.
-                    Text(quota.name).font(.system(size: DesignTokens.fontSecondary, weight: DesignTokens.weightStrong)).lineLimit(2).truncationMode(.tail).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).help(quota.name)
+                    // The plan badge follows the name; a long name truncates (at two lines) instead of pushing the badge away.
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(quota.name).font(.system(size: DesignTokens.fontSecondary, weight: DesignTokens.weightStrong)).lineLimit(2).truncationMode(.tail).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).help(quota.name)
+                        if let plan = quota.plan, !Format.subscription(plan).isEmpty { SubscriptionBadge(plan: plan).frame(maxWidth: DesignTokens.quotaBadgeWidth).fixedSize(); SubscriptionRemaining(expiresAt: quota.subscriptionExpiresAt) }
+                    }
                     if let email = quota.cardIdentity, email != quota.name {
                         Text(email).font(AppFont.secondary).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(email)
                     }
-                }.frame(minWidth: 0, alignment: .leading)
-                if let plan = quota.plan, !Format.subscription(plan).isEmpty { SubscriptionBadge(plan: plan).frame(maxWidth: DesignTokens.quotaBadgeWidth); SubscriptionRemaining(expiresAt: quota.subscriptionExpiresAt) }
+                }.layoutPriority(1)
                 Spacer(minLength: 0)
                 if collapsible { Image(systemName: "chevron.down").rotationEffect(.degrees(expanded ? 180 : 0)).font(.system(size: DesignTokens.fontSecondary, weight: DesignTokens.weightStrong)).foregroundStyle(.secondary) }
             }.contentShape(Rectangle())
@@ -1913,32 +1946,79 @@ struct ServerCard: View, Equatable {
         _expanded = AppStorage(wrappedValue: false, NativePanelKey.expansion(.server, id: host.id, compact: compact))
     }
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
+    /// The connection error is open below the header ("See why").
+    @State private var showingReason = false
     private var title: String { host.name.isEmpty ? host.target : host.name }
     var body: some View {
         let _ = interfaceLanguage;
         if result?.sample == nil { compactCard } else { fullCard }
     }
-    private var statusLabel: some View {
-        SurfaceTimeline(interval: 1) { context in
-            let label = status(at: context.date)
-            HStack(spacing: 6) { Circle().fill(label == L("正常") ? Palette.ok : label == L("已暂停") ? Color.secondary : label == L("连接失败") ? Palette.danger : Palette.warn).frame(width: 6, height: 6); Text(label).font(AppFont.secondary).foregroundStyle(.secondary) }
+    private func statusColor(_ label: String) -> Color {
+        label == L("正常") ? Palette.ok : label == L("已暂停") || label == L("等待采样") ? Color.secondary : label == L("连接失败") ? Palette.danger : Palette.warn
+    }
+    /// Status as text under the name: "● Healthy · Sampled 12s ago". A failure names the last
+    /// success and the reason ("Connection failed · Last success 11:02 · Authentication refused").
+    private func statusText(at date: Date) -> String {
+        let label = status(at: date), sample = result?.sample
+        var parts = [label]
+        if let error = result?.error, host.enabled {
+            if let sample { parts.append(L("上次成功 {0}", Calendar.current.isDate(Date(timeIntervalSince1970: sample.timestamp), inSameDayAs: date) ? Format.time(sample.timestamp) : Format.date(sample.timestamp))) }
+            // "Connection failed: authentication refused" under "Connection failed" keeps only the reason.
+            var reason = UserFacingError(error, context: label).summary
+            for prefix in [label, "连接失败", L("连接失败")] {
+                for separator in ["：", ": ", ":"] where reason.hasPrefix(prefix + separator) { reason = String(reason.dropFirst((prefix + separator).count)).trimmingCharacters(in: .whitespaces) }
+            }
+            if !reason.isEmpty && reason != label { parts.append(reason) }
+        } else if let sample, host.enabled {
+            parts.append(Format.sampleAge(sample.timestamp, now: date))
         }
+        return parts.joined(separator: " · ")
+    }
+    private var statusLine: some View {
+        SurfaceTimeline(interval: 1) { context in
+            let text = statusText(at: context.date)
+            HStack(spacing: 6) {
+                if !compact && host.id != "local" && title != host.target && !host.target.isEmpty {
+                    Text(host.target).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(host.target).layoutPriority(-1)
+                }
+                Circle().fill(statusColor(status(at: context.date))).frame(width: 6, height: 6).accessibilityHidden(true)
+                Text(text).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).help(text)
+            }.font(AppFont.secondary)
+        }
+    }
+    @ViewBuilder private var addressChips: some View {
+        if let addresses = result?.sample?.addresses, !addresses.isEmpty { HostAddressChips(addresses: addresses) }
+    }
+    /// One refresh per card, as an icon; the card's status is text, never a button.
+    @ViewBuilder private var cardActions: some View {
+        if host.enabled, result?.error != nil {
+            Button(L("查看原因")) { withMotion(.expand) { showingReason.toggle() } }.buttonStyle(.aieyesTinted).font(AppFont.secondary)
+                .accessibilityLabel(L("查看原因") + " · " + title)
+        }
+        Button(L("监控设置"), action: onSettings).font(AppFont.secondary).accessibilityLabel(title + L("的监控设置"))
+        if host.enabled {
+            Button(action: onRefresh) { Image(systemName: "arrow.clockwise").font(AppFont.secondary) }
+                .help(L("立即采样这台主机")).accessibilityLabel(L("立即采样这台主机") + " · " + title)
+        }
+    }
+    @ViewBuilder private var reason: some View {
+        if showingReason, let error = result?.error { ErrorNotice(message: error).font(AppFont.secondary).foregroundStyle(Palette.warn).transition(.opacity) }
     }
     /// No reading yet (awaiting, failed or paused): one row of name, status and actions; errors expand below.
     private var compactCard: some View {
         Surface(spacing: 6, padding: 12) {
             HStack(spacing: 10) {
                 Image(systemName: "server.rack").font(.system(size: DesignTokens.fontPanelTitle)).foregroundStyle(Palette.accent)
-                Text(title).font(AppFont.section).lineLimit(1).layoutPriority(1).help(title)
-                if !compact && title != host.target { Text(host.target).font(AppFont.secondary).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(host.target) }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(AppFont.section).lineLimit(1).help(title)
+                    if !compact { statusLine }
+                }.layoutPriority(1)
                 Spacer(minLength: 8)
-                statusLabel.fixedSize()
-                if host.enabled { Button(L("刷新"), action: onRefresh).font(AppFont.secondary).accessibilityLabel(L("刷新服务器 ") + title) }
-                Button(L("监控设置"), action: onSettings).font(AppFont.secondary).accessibilityLabel(title + L("的监控设置"))
+                cardActions
             }
-            if let error = result?.error {
-                DisclosureGroup(L("错误详情")) { ErrorNotice(message: error).font(AppFont.secondary).foregroundStyle(Palette.warn).padding(.top, 4) }.font(AppFont.caption)
-            }
+            // The panel is too narrow to share the row with the actions.
+            if compact { statusLine }
+            reason
         }.accessibilityElement(children: .contain).accessibilityIdentifier("server.compact." + host.id)
     }
     private var fullCard: some View {
@@ -1949,24 +2029,20 @@ struct ServerCard: View, Equatable {
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "server.rack").font(.system(size: DesignTokens.fontPanelTitle)).foregroundStyle(Palette.accent)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(host.name.isEmpty ? host.target : host.name).font(AppFont.section).lineLimit(1).help(host.name.isEmpty ? host.target : host.name)
-                        if expanded { Text(host.target).font(AppFont.secondary).foregroundStyle(.secondary).lineLimit(1).help(host.target) }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(title).font(AppFont.section).lineLimit(1).help(title)
+                        if !compact { statusLine; addressChips }
                     }
-                    Spacer()
-                    SurfaceTimeline(interval: 1) { context in
-                        let label = status(at: context.date)
-                        HStack(spacing: 6) { Circle().fill(label == L("正常") ? Palette.ok : label == L("已暂停") ? Color.secondary : label == L("连接失败") ? Palette.danger : Palette.warn).frame(width: 6, height: 6); Text(label).font(AppFont.secondary).foregroundStyle(.secondary) }
-                    }
-
+                    Spacer(minLength: 0)
                 }
             }
-                Button(L("监控设置"), action: onSettings).font(AppFont.secondary).accessibilityLabel((host.name.isEmpty ? host.target : host.name) + L("的监控设置"))
+                cardActions
             }
+            // The panel is too narrow to share the row with the actions.
+            if compact { VStack(alignment: .leading, spacing: 4) { statusLine; addressChips } }
+            if !expanded { reason }
             ServerResourceSummary(host: host, sample: result?.sample, trend: trend, expanded: expanded)
                 .opacity(host.enabled ? 1 : 0.65)
-            if !expanded, let error = result?.error { Label(L(error), systemImage: "exclamationmark.triangle").font(AppFont.caption).foregroundStyle(Palette.warn).lineLimit(2).help(L(error)) }
-            if !expanded, let sample = result?.sample, !sample.errors.isEmpty { Label(L("部分资源采集失败"), systemImage: "exclamationmark.triangle").font(AppFont.caption).foregroundStyle(Palette.warn) }
             if expanded {
                 if let sample = result?.sample {
                     VStack(alignment: .leading, spacing: 16) {
@@ -2032,7 +2108,6 @@ struct ServerCard: View, Equatable {
             HStack {
                 Text(L("采样 ") + (result?.sample.map { Format.date($0.timestamp) } ?? "—") + (host.enabled ? "" : L(" · 已暂停，保留旧读数")))
                 Spacer()
-                if host.enabled { Button(L("刷新"), action: onRefresh).accessibilityLabel(L("刷新服务器 ") + (host.name.isEmpty ? host.target : host.name)) }
             }.font(AppFont.secondary).foregroundStyle(.secondary)
         }
     }
@@ -2106,8 +2181,8 @@ struct ServerResourceSummary: View {
                                 Text(gpu.name ?? "—").foregroundStyle(.secondary).lineLimit(1).help(gpu.name ?? "—")
                                 if reported.count == 1, gpuTrend.hasLine {
                                     Spacer(minLength: 0)
-                                    // Centred on the text line, so the header keeps its height.
-                                    TrendLine(series: gpuTrend, tint: Palette.category("gpu")).frame(width: 96).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
+                                    // The line sits on the text line, so the header keeps its height; the end labels hang below it.
+                                    TrendLine(series: gpuTrend, tint: Palette.category("gpu"), axis: true).frame(width: 96).alignmentGuide(.firstTextBaseline) { _ in TrendLine.compactHeight - 3 }
                                 }
                             }.font(AppFont.secondary)
                             // The full label first, then the short one; narrow cards stack the strips instead of truncating.
@@ -2153,12 +2228,12 @@ struct ServerResourceSummary: View {
     }
     /// The row keeps its place from the first sample on; a dash stands in until two minutes join.
     private func busiestGPUTrend(_ series: TrendSeries) -> some View {
-        HStack(spacing: 8) {
-            Text(L("GPU 最高利用率走势")).font(AppFont.caption).foregroundStyle(.secondary).fixedSize()
+        HStack(alignment: .top, spacing: 8) {
+            Text(L("GPU 最高利用率 · 近 60 分钟")).font(AppFont.caption).foregroundStyle(.secondary).fixedSize()
             Spacer(minLength: 4)
-            if series.hasLine { TrendLine(series: series, tint: Palette.category("gpu")).frame(minWidth: 44, maxWidth: 180).layoutPriority(1) }
+            if series.hasLine { TrendLine(series: series, tint: Palette.category("gpu"), axis: true).frame(minWidth: TrendLine.axisMinimumWidth, maxWidth: 180).layoutPriority(1) }
             else { Text("—").font(AppFont.caption).foregroundStyle(.tertiary) }
-        }.frame(height: TrendLine.compactHeight)
+        }.frame(minHeight: TrendLine.compactHeight)
     }
     private func gpuUtilization(_ gpu: DeviceMetric, title: String) -> some View {
         ResourceStrip(title: title, percent: gpu.utilization, tint: Palette.category("gpu"), warnHigh: false, accessibilityTitle: L("利用率"))
@@ -2205,12 +2280,13 @@ struct ResourceBlock: View {
             .accessibilityElement(children: .combine)
     }
     private func header(_ trend: TrendSeries?, width: CGFloat) -> some View {
-        HStack(spacing: 6) {
-            Text(title).font(AppFont.caption).lineLimit(1).fixedSize()
-            if let value, value >= 90 { Image(systemName: "exclamationmark.triangle").font(AppFont.caption).foregroundStyle(Palette.danger).help(L("高负载")).accessibilityLabel(L("高负载")) }
+        // Title and value share the line's row; the window's end labels sit under the line.
+        HStack(alignment: .top, spacing: 6) {
+            Text(title).font(AppFont.caption).lineLimit(1).fixedSize().frame(height: 24)
+            if let value, value >= 90 { Image(systemName: "exclamationmark.triangle").font(AppFont.caption).foregroundStyle(Palette.danger).help(L("高负载")).accessibilityLabel(L("高负载")).frame(height: 24) }
             Spacer(minLength: 4)
-            if let trend { TrendLine(series: trend, tint: Palette.category(category), height: TrendLine.tileHeight).frame(width: width) }
-            valueText
+            if let trend { TrendLine(series: trend, tint: Palette.category(category), height: TrendLine.tileHeight, axis: width >= TrendLine.axisMinimumWidth).frame(width: width).padding(.top, 2) }
+            valueText.frame(height: 24)
         }
     }
     /// A missing sample is a placeholder dash in a quiet tone, not a reading in the category color.
@@ -2365,16 +2441,43 @@ struct RefreshIndicator: View {
         L("{0}状态 · {1}；点击查看详情", model.refreshLabel(key), model.refreshStates[key]?.busy == true ? L("进行中") : hasError ? L("部分失败") : model.refreshStates[key]?.succeededAt != nil ? L("已更新") : L("尚未刷新"))
     }
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
+    private var busy: Bool { model.refreshStates[key]?.busy == true || (key == "scan" && model.dashboardPending) }
+    /// A status dot and the age of the last success, or what is happening instead. The text keeps
+    /// the popover behind it, so the age is never mistaken for a refresh button. Every state is laid
+    /// out underneath, so the title row keeps one width while the age ticks and refreshes come and go.
+    @ViewBuilder private func statusText(now: Date) -> some View {
+        ZStack(alignment: .leading) {
+            // Readings older than a day show a date instead; that rare case may widen the row.
+            ForEach([L("正在刷新…"), L("部分失败"), L("尚未刷新"), L("{0} 秒前", 59), L("{0} 分钟前", 59), L("{0} 小时前", 23)], id: \.self) { text in
+                HStack(spacing: 5) { Image(systemName: "exclamationmark.triangle"); Text(text).monospacedDigit() }.hidden()
+            }
+            currentStatus(now: now)
+        }.font(AppFont.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize().accessibilityHidden(true)
+    }
+    @ViewBuilder private func currentStatus(now: Date) -> some View {
+        HStack(spacing: 5) {
+            if busy {
+                ProgressView().controlSize(.mini)
+                Text(L("正在刷新…"))
+            } else if hasError {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(Palette.warn)
+                Text(L("部分失败"))
+            } else if let time = model.refreshStates[key]?.succeededAt {
+                // One bounce when a refresh finishes, so a completed refresh is visible without reading the time.
+                Image(systemName: "circle.fill").font(.system(size: 6)).foregroundStyle(Palette.ok).symbolEffect(.bounce, value: completions)
+                Text(Format.statusAge(time, now: now)).monospacedDigit()
+            } else {
+                Image(systemName: "circle").font(.system(size: 6)).foregroundStyle(.secondary)
+                Text(L("尚未刷新"))
+            }
+        }
+    }
     var body: some View {
         let _ = interfaceLanguage;
+        let age = model.refreshStates[key]?.succeededAt.map { Date().timeIntervalSince($0) } ?? .infinity
         Button { showing.toggle() } label: {
-            ZStack {
-                if model.refreshStates[key]?.busy == true || (key == "scan" && model.dashboardPending) { ProgressView().controlSize(.mini) }
-                // A sync mark rather than a "verified" check; problems use the warning triangle (Web shares the rule).
-                else { Image(systemName: hasError ? "exclamationmark.triangle" : "arrow.triangle.2.circlepath").contentTransition(.symbolEffect(.replace)).foregroundStyle(hasError ? Palette.warn : Color.secondary).opacity(hasError || model.refreshStates[key]?.succeededAt != nil ? 1 : 0.6)
-                    // One bounce when a refresh finishes, so a completed refresh is visible without reading the time.
-                    .symbolEffect(.bounce, value: completions) }
-            }.frame(width: 22, height: 22).motion(.standard, value: hasError)
+            SurfaceTimeline(interval: age < 60 ? 5 : 30) { context in statusText(now: context.date) }
+                .frame(minHeight: 22).contentShape(Rectangle()).motion(.standard, value: hasError)
         }.buttonStyle(.plain).help(statusLabel).accessibilityLabel(statusLabel)
         .onChange(of: model.refreshStates[key]?.succeededAt) { old, new in if old != nil, new != nil, !reduceMotion { completions += 1 } }
         .popover(isPresented: $showing) {
@@ -2401,8 +2504,9 @@ struct SessionDetailLine: View {
     var session: LiveSession, now: Date
     var body: some View {
         let updated = L("最后更新 ") + session.updatedAt.formatted(Date.FormatStyle(date: .omitted, time: .shortened).locale(AieyesLocale.locale))
-        let parts = [session.project, session.shortIdentity.map { "#" + $0 }, session.turnElapsed(at: now).map { L("本轮 {0}", LiveSession.elapsedText($0)) }].compactMap { $0 }
-        Text(parts.isEmpty || session.turnElapsed(at: now) == nil ? (parts + [updated]).joined(separator: " · ") : parts.joined(separator: " · "))
+        let timing = session.waitingText(at: now) ?? session.turnElapsed(at: now).map { L("本轮 {0}", LiveSession.elapsedText($0)) }
+        let parts = [session.project, session.shortIdentity.map { "#" + $0 }, timing ?? updated].compactMap { $0 }
+        Text(parts.joined(separator: " · "))
             .font(AppFont.secondary).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).truncationMode(.middle)
             .help([session.workspace, session.nativeSession, updated].compactMap { $0 }.joined(separator: "\n"))
     }
@@ -2424,13 +2528,13 @@ private struct SessionStrip: View {
             ActivityIndicator(phase: session.phase)
             VStack(alignment: .leading, spacing: 3) {
                 Text(Format.provider(session.provider) + " · " + session.machine).lineLimit(1)
-                SurfaceTimeline(interval: session.turnEndedAt == nil && session.phase.active ? 1 : 60) { context in
+                SurfaceTimeline(interval: session.phase == .needsInput || session.turnEndedAt == nil && session.phase.active ? 1 : 60) { context in
                     SessionDetailLine(session: session, now: context.date)
                 }
                 SessionUsageLine(session: session)
             }
             Spacer()
-            Text(session.phase.label).foregroundStyle(session.phase.color)
+            Text(session.phase.label).foregroundStyle(.primary)
             if session.focusable { Image(systemName: "arrow.up.forward.app").font(AppFont.caption).foregroundStyle(.secondary) }
         }
         .contentShape(Rectangle())
@@ -2498,14 +2602,46 @@ private struct SessionStrip: View {
                 }
             }.padding(.top, 12)
         } label: {
+            if let waiting = waitingSession { waitingLabel(waiting) } else {
             HStack(spacing: 9) {
                 ActivityIndicator(phase: phase)
                 Text(summary).font(.system(size: DesignTokens.fontBody, weight: DesignTokens.weightMedium)).help(L("已启用的本机和 SSH 会话"))
                 Spacer()
                 Text(counts).font(AppFont.caption).foregroundStyle(sessions.contains { $0.phase == .needsInput || $0.phase == .failed } ? Palette.warn : Color.secondary).lineLimit(2)
             }
+            }
         }
         .padding(compact ? 8 : 14).modifier(NeutralCard())
+        }
+    }
+    /// The session waiting longest for a reply leads the strip whenever one exists.
+    private var waitingSession: LiveSession? {
+        guard !status.snapshot.unavailable else { return nil }
+        return sessions.filter { $0.phase == .needsInput }.min { $0.updatedAt < $1.updatedAt }
+    }
+    /// "billing-api is waiting for you" with Agent, machine and wait time below; the other phases count
+    /// on the right. A local session switches to its terminal from here without opening the list.
+    private func waitingLabel(_ waiting: LiveSession) -> some View {
+        let others = sessions.filter { $0.id != waiting.id }
+        let phases: [SessionPhase] = [.needsInput, .failed, .working, .thinking, .tool, .unknown, .complete, .interrupted]
+        let rest = phases.compactMap { phase in let count = others.filter { $0.phase == phase }.count; return count > 0 ? "\(phase.label) \(count)" : nil }.joined(separator: " · ")
+        let subject = waiting.project ?? Format.provider(waiting.provider)
+        return HStack(spacing: 9) {
+            ActivityIndicator(phase: .needsInput)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L("{0} 正在等你回复", subject)).font(.system(size: DesignTokens.fontBody, weight: DesignTokens.weightMedium)).lineLimit(1).truncationMode(.middle)
+                SurfaceTimeline(interval: 30) { context in
+                    Text([Format.provider(waiting.provider), waiting.machine, waiting.waitingText(at: context.date)].compactMap { $0 }.joined(separator: " · "))
+                        .font(AppFont.secondary).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                }
+                if !expanded, let focusMessage { Text(focusMessage).font(AppFont.caption).foregroundStyle(.secondary).lineLimit(2).transition(.opacity) }
+            }.layoutPriority(1)
+            Spacer(minLength: 6)
+            if !rest.isEmpty { Text(rest).font(AppFont.caption).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.trailing) }
+            if waiting.focusable {
+                Button(L("切换到终端")) { focus(waiting) }.buttonStyle(.aieyesPrimary).font(AppFont.secondary).fixedSize()
+                    .disabled(focusingID == waiting.id).help(waiting.focusHelp)
+            }
         }
     }
 }

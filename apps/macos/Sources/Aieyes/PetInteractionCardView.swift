@@ -1389,7 +1389,11 @@ struct PetInteractionSettingsView: View {
                 .font(AppFont.secondary)
                 .foregroundStyle(.secondary)
 
-            if store.status.enabled {
+            Group {
+                if !store.status.enabled {
+                    Label(L("开启上方开关后可使用以下选项"), systemImage: "info.circle")
+                        .font(AppFont.secondary).foregroundStyle(.secondary)
+                }
                 Toggle(
                     L("等待输入时自动浮出弹窗"),
                     isOn: Binding(
@@ -1458,7 +1462,7 @@ struct PetInteractionSettingsView: View {
                         .controlSize(.small)
                     }
                 }
-            }
+            }.disabled(!store.status.enabled)
 
             if let error = store.error {
                 ErrorNotice(message: error)

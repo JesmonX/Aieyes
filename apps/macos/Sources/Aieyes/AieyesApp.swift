@@ -32,6 +32,10 @@ struct AieyesCommands: Commands {
         }
         CommandGroup(replacing: .help) {
             Button(L("配置向导")) { delegate.menuShowPage("setup") }
+            if ReleaseNotes.bundled != nil { Button(L("查看本次更新")) { delegate.menuWhatsNew() } }
+            Divider()
+            Link(L("使用文档"), destination: URL(string: "https://github.com/JesmonX/Aieyes#readme")!)
+            Link(L("反馈问题"), destination: URL(string: "https://github.com/JesmonX/Aieyes/issues")!)
         }
     }
 }
@@ -411,6 +415,7 @@ struct AieyesCommands: Commands {
     @objc private func detailAction() { openDetail() }
     func menuOpenSettings() { model.openSettings(.init(category: "general")) }
     func menuShowPage(_ page: String) { openDetail(page: page) }
+    func menuWhatsNew() { model.openWhatsNew() }
     func menuRefresh() {
         if model.detailPage == "servers" { refreshVisibleServers() } else { Task { await model.scan() } }
     }

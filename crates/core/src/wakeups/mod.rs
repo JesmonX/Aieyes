@@ -2,6 +2,7 @@
 mod identity;
 pub mod runner;
 mod scheduler;
+pub(crate) use scheduler::retire_unused;
 mod suggest;
 use crate::{
     Engine,
@@ -1866,6 +1867,12 @@ exit 1
         let h = runner::history(&root, &task.id).unwrap();
         assert_eq!(h.len(), 1);
         assert_eq!(h[0]["status"], "success");
+        assert!(
+            h[0]["scheduledSlot"]
+                .as_str()
+                .unwrap()
+                .ends_with(&task.times[0])
+        );
         assert!(!root.join("work/wake-test/should-not-exist").exists());
         task.id = "wake-missed".into();
         task.times = vec![

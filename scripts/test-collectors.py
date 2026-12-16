@@ -86,6 +86,27 @@ class Collectors(unittest.TestCase):
         self.assertIsNone(data["gpu"][1]["temperature"])
         self.assertNotIn("filesystems", data)
 
+    def test_linux_addresses_from_ip_and_proc_fallback(self):
+        files = {"/proc/sys/kernel/random/boot_id": "boot-a", "/proc/uptime": "1 0", "/proc/loadavg": "0 0 0"}
+        original_open = open
+        def fake_open(path, *args, **kwargs):
+            return io.StringIO(files[str(path)]) if str(path) in files else original_open(path, *args, **kwargs)
+        ip = types.SimpleNamespace(stdout="1: lo    inet 127.0.0.1/8 scope host lo\n"
+                                   "2: eth0    inet 10.0.0.12/24 brd 10.0.0.255 scope global eth0\n"
+                                   "2: eth0    inet6 2001:db8::12/64 scope global \n"
+                                   "3: veth9@if4    inet6 fe80::1/64 scope link \n")
+        output = io.StringIO()
+        with patch("builtins.open", side_effect=fake_open), patch("subprocess.run", return_value=ip), patch("sys.argv", ["collector", "[]"]), contextlib.redirect_stdout(output):
+            runpy.run_path(str(SCRIPTS / "linux_metrics.py"))
+        rows = json.loads(output.getvalue())["addresses"]
+        self.assertEqual([(r["interface"], r["family"], r["address"]) for r in rows],
+                         [("lo", "ipv4", "127.0.0.1"), ("eth0", "ipv4", "10.0.0.12"), ("eth0", "ipv6", "2001:db8::12"), ("veth9", "ipv6", "fe80::1")])
+        files["/proc/net/if_inet6"] = "20010db8000000000000000000000012 02 40 00 80 eth0\n"
+        output = io.StringIO()
+        with patch("builtins.open", side_effect=fake_open), patch("subprocess.run", side_effect=FileNotFoundError), patch("sys.argv", ["collector", "[]"]), contextlib.redirect_stdout(output):
+            runpy.run_path(str(SCRIPTS / "linux_metrics.py"))
+        self.assertIn({"interface": "eth0", "family": "ipv6", "address": "2001:db8::12"}, json.loads(output.getvalue())["addresses"])
+
     def test_mount_selection_data_and_warm_sample(self):
         files = {
             "/proc/sys/kernel/random/boot_id": "boot-a", "/proc/uptime": "123 0", "/proc/loadavg": "0 0 0",

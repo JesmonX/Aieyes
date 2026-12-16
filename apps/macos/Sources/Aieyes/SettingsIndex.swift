@@ -4,7 +4,14 @@ import Foundation
 /// search and the snapshot renderer, so a new page cannot be missed in any of them.
 enum SettingsIndex {
     /// General settings pages in display order.
-    static let generalPageKeys = ["appearance", "panel", "desktop", "system", "network", "refresh", "notifications", "webhooks", "channels", "advanced", "updates"]
+    static var generalPageKeys: [String] { generalPageGroups.flatMap(\.pages) }
+    /// The general pages grouped as the settings sidebar lists them; titles are source strings.
+    static let generalPageGroups: [(title: String, pages: [String])] = [
+        ("界面", ["appearance", "panel", "desktop"]),
+        ("提醒与推送", ["notifications", "webhooks", "channels"]),
+        ("系统", ["system", "network", "refresh", "storage", "advanced"]),
+        ("关于", ["updates"]),
+    ]
 
     static func generalPageTitle(_ key: String) -> String {
         switch key {
@@ -17,6 +24,7 @@ enum SettingsIndex {
         case "notifications": return L("通知")
         case "webhooks": return "Webhook"
         case "channels": return L("聊天渠道")
+        case "storage": return L("存储空间")
         case "advanced": return L("高级")
         default: return L("更新与关于")
         }
@@ -85,6 +93,7 @@ enum SettingsIndex {
         Entry(title: "在 Dock 图标上显示等待输入的会话数", category: "general", page: "system", keywords: ["dock", "badge", #"徽标"#]),
         Entry(title: "应用链接", category: "general", page: "system", keywords: ["aieyes://", "link", "url", "shortcuts", #"快捷指令"#]),
         Entry(title: "网络代理", category: "general", page: "network", keywords: ["proxy", "http", "socks"]),
+        Entry(title: "存储空间", category: "general", page: "storage", keywords: ["storage", "disk", "cache"]),
         Entry(title: "额度查询", category: "general", page: "refresh", keywords: ["refresh", "interval", #"间隔"#]),
         Entry(title: "日志同步", category: "general", page: "refresh", keywords: ["refresh", "interval", #"间隔"#]),
         Entry(title: "服务器前台", category: "general", page: "refresh", keywords: ["refresh", "interval", #"间隔"#]),

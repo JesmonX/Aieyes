@@ -110,6 +110,19 @@ pub(crate) struct DragClips {
 }
 
 impl DragClips {
+    pub(crate) fn from_asset(asset: &Value) -> Self {
+        Self {
+            primary: serde_json::from_value(asset["dragAnimation"].clone()).ok(),
+            alternate: serde_json::from_value(asset["alternateDragAnimation"].clone()).ok(),
+        }
+    }
+
+    // The sprite path stays the same when only the frame durations change.
+    pub(crate) fn timing_changed(previous: &Value, next: &Value) -> bool {
+        previous["petPlaybackSpeed"] != next["petPlaybackSpeed"]
+            || previous["petUniformTiming"] != next["petUniformTiming"]
+    }
+
     pub(crate) fn choose_alternate() -> bool {
         RandomState::new().hash_one(0u8) & 1 != 0
     }
@@ -301,10 +314,7 @@ impl Sprite {
             })
             .collect();
         Some(Self {
-            drag_clips: DragClips {
-                primary: serde_json::from_value(asset["dragAnimation"].clone()).ok(),
-                alternate: serde_json::from_value(asset["alternateDragAnimation"].clone()).ok(),
-            },
+            drag_clips: DragClips::from_asset(asset),
             frames,
             cell_width,
             cell_height,

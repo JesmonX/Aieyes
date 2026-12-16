@@ -298,7 +298,9 @@ for line in sys.stdin:
             m=self.manifest();wake.atomic(root/'tasks/wake-test.json',json.dumps(m))
             with patch.object(wake,'auth'),patch.object(wake,'call',return_value='{"type":"turn.completed"}') as cli:
                 wake.tick(root);wake.tick(root);self.assertEqual(cli.call_count,1)
-                self.assertEqual(wake.history(root,'wake-test')[0]['status'],'success')
+                run = wake.history(root,'wake-test')[0]
+                self.assertEqual(run['status'],'success')
+                self.assertEqual(run['scheduledSlot'], datetime.datetime.fromtimestamp(run['startedAt']).strftime('%Y-%m-%d:%H:%M'))
                 m['id']='wake-missed';m['times']=[(datetime.datetime.now()-datetime.timedelta(minutes=1)).strftime('%H:%M')]
                 wake.atomic(root/'tasks/wake-missed.json',json.dumps(m));wake.tick(root);self.assertEqual(cli.call_count,1)
                 m=self.manifest();m['id']='wake-overlap';wake.atomic(root/'tasks/wake-overlap.json',json.dumps(m))
@@ -313,6 +315,7 @@ for line in sys.stdin:
                 wake.tick(root);self.assertEqual(wake.history(root,'wake-test')[0]['status'],'failed')
             with patch.object(wake,'auth'),patch.object(wake,'call',side_effect=ValueError('CLI 调用超时')):
                 wake.tick(root,'wake-test');self.assertEqual(wake.history(root,'wake-test')[0]['status'],'timeout')
+                self.assertIsNone(wake.history(root,'wake-test')[0]['scheduledSlot'])
             self.assertNotIn('secret',json.dumps(wake.history(root,'wake-test')))
 
     def test_independent_accounts_start_together_and_same_account_is_skipped(self):

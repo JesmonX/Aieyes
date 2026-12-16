@@ -39,6 +39,8 @@ function fixture({platform, failStatus = false, initialSettings = {}}) {
       if (command !== 'engine_call') return {};
       const {method, params} = args;
       if (method === 'hello') return {version: 'fixture'};
+      if (method === 'storage.preview') return {groups:{runtime:5242880}, token:'preview', bytes:5242880, candidates:1, authorized:[], automatic:true};
+      if (method === 'storage.cleanup') return {removed:5242880, skipped:0};
       if (method === 'settings.get') return copy(nav.settings);
       if (method === 'dashboard' && nav.holdDashboard) {nav.holdDashboard = false; await new Promise(resolve => nav.releaseDashboard = resolve);}
       if (method === 'dashboard' || method === 'dashboard.summary') return dashboard(method === 'dashboard.summary' ? {} : params);

@@ -365,7 +365,7 @@ test('the refresh menu runs scans, quotas, prices and host sampling', async () =
   await h.element('#panel-refresh').dispatch('click');
   assert.equal(h.element('#panel-menu').hidden,false);
   assert.equal(h.element('#panel-refresh')['aria-expanded'],'true');
-  await h.element('#panel-menu').dispatch('click',{target:{closest:()=>({dataset:{refresh:'quotas'}})}});
+  await h.element('#panel-menu').dispatch('click',{target:{closest:selector=>selector==='[data-refresh]'?{dataset:{refresh:'quotas'}}:null}});
   assert.deepEqual(h.runs,['quotas']);
   assert.equal(h.element('#panel-menu').hidden,true);
 });
@@ -451,18 +451,6 @@ test('main window escapes source names and can navigate from the native menu', a
   assert.equal(mode.value,'auto');
   assert.equal(mode.disabled,false);
   assert.equal(h.notices.length,1);
-});
-test('settings hide and restore the floating ball with the live label', async () => {
-  const h = harness('desktop.js'); await flush();
-  h.window.AieyesDesktop.bindSettings();
-  const hide = h.element('#hide-ball');
-  assert.equal(hide.textContent,'暂时隐藏桌宠');
-  await hide.onclick();
-  assert.equal(h.calls.filter(c=>c.command==='desktop_action').at(-1).args.action,'hide-ball');
-  h.events.get('desktop:status')({payload:{...h.info,hidden:true}});
-  assert.equal(hide.textContent,'恢复显示桌宠');
-  await hide.onclick();
-  assert.equal(h.calls.filter(c=>c.command==='desktop_action').at(-1).args.action,'show-ball');
 });
 test('native setup routes open the requested main-window editor', async () => {
   const h = harness('desktop.js'); await flush();

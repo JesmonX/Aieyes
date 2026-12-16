@@ -164,21 +164,29 @@ pub fn deploy(root: &Path, m: &Manifest) -> Result<Value> {
         .cloned()
         .unwrap_or(std::env::current_exe()?);
     ensure!(source.is_file(), "独立执行器未打包；请重新构建安装包");
-    let bytes = fs::read(&source)?;
-    let fingerprint = hash(&format!("{}:{}", bytes.len(), hash_bytes(&bytes)));
-    let exe = root.join(format!(
-        "runner-{}{}",
-        &fingerprint[..16],
-        if cfg!(windows) { ".exe" } else { "" }
-    ));
-    if !exe.exists() {
-        fs::copy(source, &exe)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&exe, fs::Permissions::from_mode(0o700))?;
+    let exe = if let Some(shared) = root
+        .parent()
+        .and_then(|p| crate::storage::deploy(p, &source).ok())
+    {
+        shared
+    } else {
+        let bytes = fs::read(&source)?;
+        let fingerprint = hash(&format!("{}:{}", bytes.len(), hash_bytes(&bytes)));
+        let exe = root.join(format!(
+            "runner-{}{}",
+            &fingerprint[..16],
+            if cfg!(windows) { ".exe" } else { "" }
+        ));
+        if !exe.exists() {
+            fs::copy(source, &exe)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&exe, fs::Permissions::from_mode(0o700))?;
+            }
         }
-    }
+        exe
+    };
     let path = root.join("tasks").join(format!("{}.json", m.id));
     let old = fs::read(&path).ok();
     runner::atomic_json(&path, m)?;
@@ -330,6 +338,88 @@ fn next_run_from<Tz: chrono::TimeZone>(
             times.contains(&slot) && !occurred.contains(&format!("{id}:{}:{slot}", t.date_naive()))
         })
         .map(|t| t.timestamp() - i64::from(t.second())))
+}
+
+/// The manifest alone is insufficient: an interrupted registration may have
+/// left the OS scheduler pointing to a different, still live runner.
+pub(crate) fn retire_unused(root: &Path) -> Result<()> {
+    if !fs::symlink_metadata(root)?.is_dir() {
+        return Ok(());
+    }
+    let _guard = scheduler_lock(root)?;
+    let current = installed_runner(root)?;
+    let registration = if cfg!(target_os = "macos") {
+        #[cfg(unix)]
+        let uid = unsafe { libc::geteuid() };
+        #[cfg(not(unix))]
+        let uid = 0;
+        let service = format!("gui/{uid}/{}", label(root));
+        let plist = store::home()
+            .join("Library/LaunchAgents")
+            .join(format!("{}.plist", label(root)));
+        let mut bytes = fs::read(plist)?;
+        bytes.extend(run_system("launchctl", &["print".into(), service])?);
+        bytes
+    } else if cfg!(windows) {
+        run_system(
+            "schtasks.exe",
+            &["/Query".into(), "/TN".into(), label(root), "/XML".into()],
+        )?
+    } else {
+        run_system("crontab", &["-l".into()])?
+    };
+    let text = String::from_utf8(registration)?;
+    ensure!(
+        text.contains(
+            current
+                .file_name()
+                .context("runner")?
+                .to_str()
+                .context("runner")?
+        ),
+        "Pending scheduler update"
+    );
+    let mut system = sysinfo::System::new();
+    system.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::All,
+        true,
+        sysinfo::ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::Always),
+    );
+    if system.processes().is_empty() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(root)? {
+        let e = entry?;
+        let name = e.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(digest) = name
+            .strip_prefix("runner-")
+            .and_then(|s| s.strip_suffix(std::env::consts::EXE_SUFFIX))
+        else {
+            continue;
+        };
+        if digest.len() != 16
+            || text.contains(name)
+            || e.path() == current
+            || !e.file_type()?.is_file()
+            || !e
+                .metadata()?
+                .modified()?
+                .elapsed()
+                .is_ok_and(|age| age.as_secs() > 604800)
+            || system
+                .processes()
+                .values()
+                .any(|p| p.exe() == Some(e.path().as_path()))
+        {
+            continue;
+        }
+        let bytes = fs::read(e.path())?;
+        if hash(&format!("{}:{}", bytes.len(), hash_bytes(&bytes))).starts_with(digest) {
+            fs::remove_file(e.path())?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

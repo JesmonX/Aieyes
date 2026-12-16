@@ -352,91 +352,26 @@
 /* Windows content follows macOS logical geometry; navigation occupies its own column. */
 :root { --soft:color-mix(in srgb,var(--accent) 10%,transparent); --count-badge:var(--soft); --accent-text:var(--accent-deep); --card-fill:var(--panel); }
 :root:not([data-surface=panel]) { --card-fill:var(--detail-card); --window-base:var(--detail-window); }
+/* Content typography and geometry come from the shared generated tokens above.
+   Only the native font fallback and window frame vary by platform. */
 :root[data-platform=windows] {
-  --font-windows-ui:"Aieyes HarmonyOS Sans SC","Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif;
-  --font-ui:var(--font-windows-ui);
+  --font-ui:"Aieyes HarmonyOS Sans SC","Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif;
   --font-display:var(--font-ui);
-  --font-body:14px;
-  --font-secondary:12.5px;
-  --font-caption:11.5px;
-  --font-entry:12.5px;
-  --font-nav:13px;
-  --font-section:15.5px;
-  --font-title:20px;
-  --font-card-title:14px;
-  --font-panel-title:16.5px;
-  --font-panel-overview:15px;
-  --font-number:26px;
-  --font-hint:11.5px;
-  --line-body:21px;
-  --line-secondary:18px;
-  --line-caption:16px;
-  --line-section:21px;
-  --line-title:26px;
-  --line-number:30px;
-  --radius-control:8px;
-  --radius-account-switch:8px;
-  --radius-nav:9px;
-  --radius-sub:10px;
-  --radius-card:14px;
-  --radius-overlay:14px;
-  --radius-dialog:16px;
-  --radius-badge:5px;
-  --win-pill-track:color-mix(in srgb,var(--ink) 5.5%,transparent);
-  --win-pill-border:color-mix(in srgb,var(--ink) 8%,transparent);
-  --win-pill-hover:color-mix(in srgb,var(--ink) 5%,transparent);
-  --win-pill-thumb:rgb(255 255 255 / .76);
-  --win-pill-thumb-shadow:0 1px 2px rgba(20,24,34,.08),0 0 0 1px rgba(20,24,34,.06);
   --window-radius:8px;
 }
 :root[data-platform=windows]:is([data-material=mica],[data-material=acrylic],[data-material=blur]) {
-  --win-pill-track:color-mix(in srgb,var(--ink) 5%,transparent);
-  --win-pill-border:color-mix(in srgb,var(--ink) 9%,transparent);
-  --win-pill-thumb:rgb(255 255 255 / .46);
-  --win-pill-thumb-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 1px 2px rgba(20,24,34,.06),0 0 0 1px rgba(20,24,34,.07);
   --account-sub-bg:rgb(255 255 255 / .22);
   --account-sub-quiet-bg:color-mix(in srgb,var(--ink) 3%,transparent);
   --account-sub-foot-bg:color-mix(in srgb,var(--ink) 2.5%,transparent);
   --account-sub-border:color-mix(in srgb,var(--ink) 11%,transparent);
   --account-sub-divider:color-mix(in srgb,var(--ink) 8.5%,transparent);
 }
-:root[data-platform=windows][data-material=acrylic] {
-  --win-pill-thumb:rgb(255 255 255 / .38);
-}
-:root[data-platform=windows][data-theme=dark] {
-  --win-pill-track:color-mix(in srgb,var(--ink) 7%,transparent);
-  --win-pill-border:color-mix(in srgb,var(--ink) 9%,transparent);
-  --win-pill-hover:color-mix(in srgb,var(--ink) 6%,transparent);
-  --win-pill-thumb:rgb(255 255 255 / .11);
-  --win-pill-thumb-shadow:inset 0 1px 0 rgba(255,255,255,.09),0 1px 3px rgba(0,0,0,.26);
-}
 :root[data-platform=windows][data-theme=dark]:is([data-material=mica],[data-material=acrylic],[data-material=blur]) {
-  --win-pill-track:color-mix(in srgb,var(--ink) 6%,transparent);
-  --win-pill-border:color-mix(in srgb,var(--ink) 10%,transparent);
-  --win-pill-thumb:rgb(255 255 255 / .12);
-  --win-pill-thumb-shadow:inset 0 1px 0 rgba(255,255,255,.10),0 1px 3px rgba(0,0,0,.24),0 0 0 1px rgba(255,255,255,.07);
   --account-sub-bg:rgb(0 0 0 / .16);
   --account-sub-quiet-bg:rgb(0 0 0 / .10);
   --account-sub-foot-bg:rgb(0 0 0 / .09);
   --account-sub-border:rgb(255 255 255 / .10);
   --account-sub-divider:rgb(255 255 255 / .075);
-}
-:root[data-platform=windows][data-surface=panel] {
-  --font-body:13px;
-  --font-secondary:12px;
-  --font-caption:11px;
-  --font-entry:12px;
-  --font-section:14px;
-  --font-card-title:13.5px;
-  --font-panel-title:15px;
-  --font-panel-overview:14px;
-  --font-number:20px;
-  --font-hint:11px;
-  --line-body:18px;
-  --line-secondary:16px;
-  --line-caption:14px;
-  --line-section:19px;
-  --line-number:24px;
 }
 /* Windows 10 windows are square (material.rs reshape), so the web pane drops its radius too. */
 :root[data-corners=square] { --window-radius:0px; }
@@ -467,7 +402,7 @@
 
 /* Without vibrancy the surfaces must stand on their own. */
 @media (prefers-reduced-transparency: reduce) {
-  :root:root { --panel: var(--solid); --card-fill:var(--solid); --window-tint: var(--solid); --surface-strong: var(--solid); --surface-soft: var(--solid); --surface-sunken: var(--solid); --soft: rgba(120,140,200,.16); --settings-card-fill:var(--settings-card-opaque); --control-fill:var(--solid); --field-fill:var(--solid); --win-pill-thumb:var(--control-selected); --account-sub-bg:var(--solid); --account-sub-quiet-bg:var(--solid); --account-sub-foot-bg:var(--solid); }
+  :root:root { --panel: var(--solid); --card-fill:var(--solid); --window-tint: var(--solid); --surface-strong: var(--solid); --surface-soft: var(--solid); --surface-sunken: var(--solid); --soft: rgba(120,140,200,.16); --settings-card-fill:var(--settings-card-opaque); --control-fill:var(--solid); --field-fill:var(--solid); --account-sub-bg:var(--solid); --account-sub-quiet-bg:var(--solid); --account-sub-foot-bg:var(--solid); }
 }
 @media (forced-colors: active) {
   :root:root {

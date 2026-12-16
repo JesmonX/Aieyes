@@ -50,6 +50,7 @@ struct WakeCapabilities: Decodable { var models: [WakeModel], efforts: [String],
 struct WakeRun: Decodable, Identifiable {
     var startedAt: Double, endedAt: Double?, status: String, model: String, effort: String
     var stage: String?, errorCode: String?, message: String?
+    var scheduledSlot: String? = nil
     var id: String { "\(startedAt):\(model)" }
     var label: String { message ?? (["success":L("已完成"), "running":L("运行中"), "failed":L("调用失败，请检查登录、模型及代理"), "timeout":L("调用超时"), "interrupted":L("执行中断"), "skipped-overlap":L("同账户任务运行中，已跳过")][status] ?? status) }
 }

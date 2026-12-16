@@ -1,6 +1,6 @@
 /* Semantic icons shared by the details window, panel and editors. */
 globalThis.uiIcon = (name) => {
-  const paths = {stack:'M4 9h16v12H4ZM6 5h12M8 2h8',switch:'M4 7h16m-4-4 4 4-4 4M20 17H4m4-4-4 4 4 4',credit:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M15 9a4 4 0 1 0 0 6',terminal:'M3 4h18v16H3ZM7 8l3 4-3 4M13 16h4',trend:'M3 3v18h18M6 15l5-5 4 3 6-8',chevron:'m6 9 6 6 6-6',back:'m15 18-6-6 6-6',right:'m9 6 6 6-6 6',plus:'M12 5v14M5 12h14',minus:'M5 12h14',minusCircle:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M8 12h8',x:'m6 6 12 12M18 6 6 18',grip:'M8 5h.01M16 5h.01M8 12h.01M16 12h.01M8 19h.01M16 19h.01',up:'m6 14 6-6 6 6',down:'m6 10 6 6 6-6',sort:'M8 4v16m-4-4 4 4 4-4M16 20V4m-4 4 4-4 4 4',refresh:'M20 11a8 8 0 1 0-2.34 5.66M20 5v6h-6',sources:'M3 7h18v13H3ZM7 7V3h10v4',hosts:'M3 3h18v7H3ZM3 14h18v7H3ZM7 6h.01M7 17h.01',prices:'M12 2v20m5-16H9a4 4 0 0 0 0 8h6a4 4 0 0 1 0 8H6',wakeups:'M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0',general:'M3 7h18M3 17h18M8 4v6M16 14v6',attention:'M12 8v5m0 4h.01M12 3 2 21h20Z'};
+  const paths = {stack:'M4 9h16v12H4ZM6 5h12M8 2h8',switch:'M4 7h16m-4-4 4 4-4 4M20 17H4m4-4-4 4 4 4',credit:'M15 9a6 6 0 1 1-12 0 6 6 0 0 1 12 0M18.1 10.4a6 6 0 1 1-7.7 7.7M9 6.5v5',terminal:'M3 4h18v16H3ZM7 8l3 4-3 4M13 16h4',trend:'M3 3v18h18M6 15l5-5 4 3 6-8',chevron:'m6 9 6 6 6-6',back:'m15 18-6-6 6-6',right:'m9 6 6 6-6 6',plus:'M12 5v14M5 12h14',minus:'M5 12h14',minusCircle:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M8 12h8',x:'m6 6 12 12M18 6 6 18',grip:'M8 5h.01M16 5h.01M8 12h.01M16 12h.01M8 19h.01M16 19h.01',up:'m6 14 6-6 6 6',down:'m6 10 6 6 6-6',sort:'M8 4v16m-4-4 4 4 4-4M16 20V4m-4 4 4-4 4 4',refresh:'M20 11a8 8 0 1 0-2.34 5.66M20 5v6h-6',sources:'M3 7h18v13H3ZM7 7V3h10v4',hosts:'M3 3h18v7H3ZM3 14h18v7H3ZM7 6h.01M7 17h.01',prices:'M12 2v20m5-16H9a4 4 0 0 0 0 8h6a4 4 0 0 1 0 8H6',wakeups:'M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0',general:'M3 7h18M3 17h18M8 4v6M16 14v6',attention:'M12 8v5m0 4h.01M12 3 2 21h20Z'};
   Object.assign(paths, {
     // Navigation follows the macOS sidebar symbols: square.grid.2x2, person.crop.circle,
     // server.rack (hosts) and desktopcomputer.
@@ -30,10 +30,11 @@ globalThis.uiIcon = (name) => {
     tool:'M8 5 2 11l6 6m8-12 6 6-6 6m-3-14-2 18',
     complete:'m5 12 4 4L19 6',
     interrupted:'M8 5v14M16 5v14',
-    needsInput:'M12 5v9m0 4h.01',
+    needsInput:'M18 11V6a2 2 0 0 0-4 0v5M14 10V4a2 2 0 0 0-4 0v2M10 10.5V6a2 2 0 0 0-4 0v8M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-6-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15',
     failed:'m6 6 12 12M6 18 18 6',
     unknown:'M9 8a3 3 0 1 1 5 2c-2 1-2 2-2 4m0 4h.01',
-    eye:'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0'
+    eye:'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
+    sidebar:'M4 4h16v16H4ZM9.5 4v16M14.5 10l2 2-2 2'
   });
   const key=Object.hasOwn(paths,name)?name:'right';
   if (key === 'more') return '<svg class="ui-icon" data-icon="more" viewBox="2 2 20 20" aria-hidden="true"><g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></g></svg>';

@@ -47,7 +47,7 @@ const cards=page=>page.locator('[data-quota]:visible').evaluateAll(nodes=>nodes.
     assert.deepEqual(await cards(page),['codex:free','codex:plus'],'Off: every account keeps its card');
 
     await openGeneralPage(page,'advanced');
-    assert.deepEqual(await page.locator('[data-general-page]').allTextContents(),['外观','面板','会话','启动与系统','网络代理','刷新与历史','通知','Webhook','聊天渠道','高级','更新与关于']);
+    assert.deepEqual(await page.locator('[data-general-page]').allTextContents(),['外观','面板','会话','通知','Webhook','聊天渠道','启动与系统','网络代理','刷新与历史','高级','更新与关于']);
     assert.equal(await page.locator('#field-hideFreeQuotaCards').isChecked(),false);
     await page.locator('#field-hideFreeQuotaCards').check();
     await page.waitForFunction(()=>state.settings.hideFreeQuotaCards===true&&!state.settingsCommitting);
@@ -57,7 +57,7 @@ const cards=page=>page.locator('[data-quota]:visible').evaluateAll(nodes=>nodes.
 
     await page.evaluate(()=>{state.page='agent';render();});
     assert.deepEqual(await cards(page),['codex:plus'],'On: the free account card is hidden');
-    assert.equal(await page.locator('.quota-heading .count').textContent(),'1','Counts follow the visible cards');
+    assert.equal(await page.locator('.quota-heading .count').textContent(),'1 个账户','Counts follow the visible cards');
     assert.equal(await page.locator('.quota-placeholder').count(),0,'A hidden account leaves no placeholder');
 
     await page.evaluate(()=>{state.accountKey='codex:free';render();});

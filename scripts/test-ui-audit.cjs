@@ -18,7 +18,8 @@ function fixture(){
   if(method==='settings.patch'){if(a.failSave)throw Error('保存失败测试');Object.assign(settings,structuredClone(params.settings));return structuredClone(settings);}
   if(method==='sources.scan'||method==='hosts.sample')return [];
   if(method==='quotas.refresh')return structuredClone(quotas);
-  if(method==='prices.list')return [];
+  if(method==='prices.list')return [a.price??{id:'vendor/model',name:'Test',input:1e-6,fetchedAt:0}];
+  if(method==='prices.save'){a.price=params.prices[0];return {};}
   if(method==='prices.recalculate'){if(a.failReprice)throw Error('重算失败测试');return {};}
   if(method==='hosts.discover'){if(a.holdDiscovery)await new Promise(r=>a.releaseDiscovery=r);return {cpu:[{id:'cpu0'}],gpu:[{id:'gpu-from-a'}],errors:{}};}
   if(method==='quotaEstimates.start'){if(a.holdEstimate)await new Promise(r=>a.releaseEstimate=r);a.records=[structuredClone(record)];return record;}
@@ -46,7 +47,30 @@ function fixture(){
  await page.evaluate(()=>audit.failSave=false);await page.locator('[data-account-retry]').click();await page.waitForFunction(()=>state.settings.accounts[0].name==='新账户名称');
  // Mapping visible input is included, and failure retains it.
  await page.locator('[data-settings-tab=prices]').click();await revealControl(page, '#field-mappingModel');await page.locator('#field-mappingModel').fill('alias');await revealControl(page, '#field-mappingId');await page.locator('#field-mappingId').fill('provider/model');await page.evaluate(()=>audit.failReprice=true);await page.locator('#reprice').click();await page.waitForFunction(()=>!state.busy);assert.equal(await page.locator('#field-mappingModel').inputValue(),'alias');assert.equal(await page.evaluate(()=>audit.settings.modelMappings.alias),'provider/model');await page.evaluate(()=>audit.failReprice=false);await page.locator('#reprice').click();await page.waitForFunction(()=>!state.busy);assert.equal(await page.locator('#field-mappingModel').inputValue(),'');
- await revealControl(page, '#field-mappingModel');await page.locator('#field-mappingModel').fill('half');const saves=await page.evaluate(()=>audit.calls.filter(c=>c.method==='settings.patch').length);await page.locator('#reprice').click();await page.waitForFunction(()=>!state.busy);assert.equal(await page.evaluate(()=>audit.calls.filter(c=>c.method==='settings.patch').length),saves);await revealControl(page, '#field-mappingModel');await page.locator('#field-mappingModel').fill('');
+ await page.locator('[data-price="vendor/model"]').click();
+ assert(await page.locator('#field-id').evaluate(el=>el.readOnly));
+ await page.locator('#field-id').evaluate(el=>el.value='vendor/other');
+ await page.fill('#field-input','4');
+ await page.click('#editor-form button[type=submit]');
+ await page.locator('.price-edited').waitFor();
+ const writes=()=>page.evaluate(()=>audit.calls.filter(c=>c.method==='prices.save').map(c=>c.params.prices[0].id));
+ assert.deepEqual(await writes(),[]);
+ await revealControl(page, '#field-mappingModel');await page.fill('#field-mappingModel','half');
+ const saves=await page.evaluate(()=>audit.calls.filter(c=>c.method==='settings.patch').length);
+ const submit=async()=>{await page.click('#reprice');await page.waitForFunction(()=>!state.busy);};
+ await submit();
+ assert.equal(await page.evaluate(()=>audit.calls.filter(c=>c.method==='settings.patch').length),saves);
+ assert.deepEqual(await writes(),[]);
+ assert.equal(await page.locator('.price-edited').count(),1);
+ await page.fill('#field-mappingModel','');
+ await page.evaluate(()=>audit.failReprice=true);
+ await submit();
+ assert.deepEqual(await writes(),['vendor/model']);
+ assert.equal(await page.textContent('#reprice'),'重算历史成本');
+ await page.evaluate(()=>audit.failReprice=false);
+ await submit();
+ assert.deepEqual(await writes(),['vendor/model']);
+ assert.equal(await page.locator('#reprice').count(),0);
  // Explicit discard and stale host discovery responses.
  await page.locator('[data-settings-tab=hosts]').click();await page.locator('[data-edit=h]').click();await page.evaluate(()=>audit.holdDiscovery=true);await page.locator('#discover-devices').click();await page.waitForFunction(()=>audit.releaseDiscovery);await page.locator('#field-target').fill('host-b.invalid');await page.evaluate(()=>audit.releaseDiscovery());await page.waitForFunction(()=>!document.querySelector('#discover-devices').disabled);assert(!await page.locator('#editor').textContent().then(t=>t.includes('gpu-from-a')));await page.keyboard.press('Escape');assert(await page.locator('#editor').evaluate(e=>e.open));await page.locator('#editor-continue').click();assert.equal(await page.locator('#field-target').inputValue(),'host-b.invalid');await page.keyboard.press('Escape');await page.locator('#editor-confirm-discard').click();assert(!await page.locator('#editor').evaluate(e=>e.open));
  // Dangerous task removal is never sent before confirmation.
@@ -94,7 +118,7 @@ function fixture(){
  await panel.evaluate(()=>document.querySelector('.panel-body').scrollTo(0,0));await panel.mouse.move(440,0);await panel.screenshot({path:path.join(out,'panel-five-540-light.png')});await panel.emulateMedia({colorScheme:'dark'});await panel.screenshot({path:path.join(out,'panel-five-540-dark.png')});
  const compactCases=[[0,'0'],[999,'999'],[1000,'1.0K'],[999949,'999.9K'],[999950,'1.00M'],[1000000,'1.00M'],[999995000,'1.00B'],[2400000000,'2.40B']];
  for(const [input,expected] of compactCases)assert.equal(await panel.evaluate(n=>compact(n),input),expected);
- const creditCases=[['250',false,'completed',20,'余额 250.00 credits ≈ $5.00 USD'],['0',false,'completed',20,'余额 0.00 credits ≈ $0.00 USD'],['250',true,'completed',20,'余额 无限'],[null,false,'completed',20,'余额 数量未知'],['250',false,'pending',20,'余额 250.00 credits'],['250',false,'active',null,'余额 250.00 credits']];
+ const creditCases=[['250',false,'completed',20,'Credits 余额 250.00 ≈ $5.00'],['0',false,'completed',20,'Credits 余额 0.00 ≈ $0.00'],['250',true,'completed',20,'Credits 余额 无限'],[null,false,'completed',20,'Credits 余额 数量未知'],['250',false,'pending',20,'Credits 余额 250.00'],['250',false,'active',null,'Credits 余额 250.00']];
  for(const [balance,unlimited,status,valuePer1000,expected] of creditCases){const actual=await panel.evaluate(args=>{const [balance,unlimited,status,valuePer1000]=args,container=document.createElement('div');container.innerHTML=creditRow({provider:'codex',accountId:'a',credits:{balance,unlimited,hasCredits:true}},{status,valuePer1000});return container.querySelector('.credit-row > span').textContent;},[balance,unlimited,status,valuePer1000]);assert.equal(actual,expected);}
  await panel.evaluate(()=>changeFilters({days:30}));await panel.waitForFunction(()=>state.appliedFilters.days===1);assert.match(await panel.locator('.overview-usage').textContent(),/今日用量/);
  const first=panel.locator('[data-quota="codex:a0"]');assert(!await first.locator('.quota-meta').isVisible(),'Multiple panel accounts start collapsed');await first.locator('summary').click();assert(await first.locator('.quota-meta').isVisible());await first.locator('summary').click();assert(!await first.locator('.quota-meta').isVisible());assert(await first.locator('.quota-content').isVisible());await panel.evaluate(()=>render());assert(!await first.locator('.quota-meta').isVisible());assert(await first.locator('.quota-content').isVisible());await panel.reload();await panel.evaluate(()=>AieyesApp.ready);assert(!await first.locator('.quota-meta').isVisible());assert(await first.locator('.quota-content').isVisible());assert.equal(await panel.evaluate(()=>state.days),1);await first.locator('summary').click();

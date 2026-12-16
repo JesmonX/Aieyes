@@ -49,7 +49,11 @@ module.exports=async function verifyControls({browser,url,data,installFixture,ou
             const control=select.closest('.win-select')??select;
             return {name:select.name||select.id,rect:control.getBoundingClientRect().toJSON(),row:select.closest('.form-row').getBoundingClientRect().toJSON()};
           }));
-          assert.deepEqual(appearance.map(choice=>choice.name),['appearanceLanguage','appearanceTheme','appearanceAccent',...(platform==='windows'?['appearanceStyle','material-main','material-floating']:[]),'quota-style-panel','quota-style-detail','appearanceChartPalette','appearanceChartContrast','menuQuotaRingFirst','menuQuotaRingSecond']);
+          assert.deepEqual(appearance.map(choice=>choice.name),['appearanceLanguage',...(platform==='windows'?['appearanceStyle','material-main','material-floating']:[]),'appearanceChartPalette','appearanceChartContrast','menuQuotaRingFirst','menuQuotaRingSecond']);
+          // Theme, accent and quota styles are visual choices: a segmented radio group, swatches and thumbnails.
+          const visual=await page.evaluate(()=>({theme:[...document.querySelectorAll('.choice-segmented [name=appearanceTheme]')].map(i=>i.value),accent:[...document.querySelectorAll('.accent-swatches [name=appearanceAccent]')].map(i=>i.value),styles:[...document.querySelectorAll('[data-quota-style-setting]')].map(g=>g.dataset.quotaStyleSetting+':'+[...g.querySelectorAll('[data-quota-style-value]')].map(b=>b.dataset.quotaStyleValue).join('/')),rows:[...document.querySelectorAll('[data-general-section=appearance] .form-row[data-field-size=visual]')].map(row=>{const r=row.getBoundingClientRect(),c=row.lastElementChild.getBoundingClientRect();return c.right<=r.right+0.5&&c.left>=r.left-0.5;})}));
+          assert.deepEqual(visual.theme,['system','light','dark']);assert.deepEqual(visual.accent,['system','indigo','blue','teal','purple']);
+          assert.deepEqual(visual.styles,['panel:card/dial/tile','detail:card/dial/tile']);assert(visual.rows.length===4&&visual.rows.every(Boolean),'visual choices fit their form rows');
           for(const {rect,row} of appearance) {
             assert(rect.width>=Math.min(160,row.right-rect.x)&&rect.right<=row.right,'appearance choices have a readable width and fit their form');
             assert.equal(rect.x,appearance[0].rect.x,'selected text starts in the same column');
@@ -126,7 +130,7 @@ module.exports=async function verifyControls({browser,url,data,installFixture,ou
           await capture(`appearance-${theme}-wide`);
           await page.setViewportSize({width:640,height:440});
           const minimum=await page.locator('[data-general-section=appearance] .form-row').evaluateAll(rows=>rows.map(row=>({
-            row:row.getBoundingClientRect().toJSON(),label:row.querySelector('label').getBoundingClientRect().toJSON(),select:(row.querySelector('.win-select')??row.querySelector('select')).getBoundingClientRect().toJSON()})));
+            row:row.getBoundingClientRect().toJSON(),label:row.querySelector(':scope > label, :scope > .form-row-label').getBoundingClientRect().toJSON(),select:(row.querySelector('.win-select')??row.querySelector('select')??row.lastElementChild).getBoundingClientRect().toJSON()})));
           for(const {row,label,select} of minimum) {
             assert(select.y>=label.bottom||select.x>=label.right,'minimum-window choices do not overlap labels');
             assert(select.x>=row.x&&select.right<=row.right,'minimum-window choices fit their form');
@@ -135,7 +139,7 @@ module.exports=async function verifyControls({browser,url,data,installFixture,ou
           // container breakpoint independently from the overall window width.
           await page.locator('.settings-subpage').evaluate(el=>el.style.maxWidth='400px');
           const narrow=await page.locator('[data-general-section=appearance] .form-row').evaluateAll(rows=>rows.map(row=>({
-            row:row.getBoundingClientRect().toJSON(),label:row.querySelector('label').getBoundingClientRect().toJSON(),select:(row.querySelector('.win-select')??row.querySelector('select')).getBoundingClientRect().toJSON()})));
+            row:row.getBoundingClientRect().toJSON(),label:row.querySelector(':scope > label, :scope > .form-row-label').getBoundingClientRect().toJSON(),select:(row.querySelector('.win-select')??row.querySelector('select')??row.lastElementChild).getBoundingClientRect().toJSON()})));
           for(const {row,label,select} of narrow) {
             assert(select.y>=label.bottom,'narrow appearance choices stack below their labels');
             assert(select.x>=row.x&&select.right<=row.right,'narrow choices fit their form');

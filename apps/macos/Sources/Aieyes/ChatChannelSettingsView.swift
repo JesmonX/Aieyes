@@ -19,7 +19,7 @@ struct ChatChannelSettingsView: View {
                 if let error = status.deliveryError ?? status.workerError { ErrorNotice(message: L(error.message), context: L("聊天渠道")) }
                 if let count = status.undelivered, count > 0 { Text(L("{0} 条消息未送达", count)).font(AppFont.secondary).foregroundStyle(.secondary) }
                 HStack {
-                    Button(L("配置飞书")) { editing = true }
+                    Button(L("配置飞书")) { editing = true }.settingsSearchTarget("飞书会话控制")
                     Button(L("创建配对码")) { Task { await service.pair() } }.disabled(!status.enabled || !status.hasSecret || status.paired || service.busy)
                     if status.paired {
                         Button(L("解除配对"), role: .destructive) { unpairing = status }
@@ -112,12 +112,17 @@ private struct ChatChannelEditor: View {
     @State private var error: String?
     @State private var loaded = false
     @State private var saving = false
+    @State private var confirmDiscard = false
     private var trimmedID: String { appID.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var dirty: Bool { loaded && (enabled != initial.enabled || allowTerminal != initial.allowTerminal || trimmedID != initial.appId || !secret.isEmpty) }
     private var canSave: Bool { dirty && !saving && !trimmedID.isEmpty && (!secret.isEmpty || (initial.hasSecret && trimmedID == initial.appId)) }
+    private func cancel() {
+        guard !saving else { return }
+        if dirty { confirmDiscard = true } else { secret = ""; dismiss() }
+    }
     private func save() async -> Bool {
         guard canSave else { return false }
-        saving = true; defer { saving = false }
+        saving = true; error = nil; defer { saving = false }
         do {
             try await service.configure(revision: initial.revision, enabled: enabled, appID: appID.trimmingCharacters(in: .whitespacesAndNewlines), secret: secret, allowTerminal: allowTerminal)
             secret = ""; dismiss(); return true
@@ -136,16 +141,18 @@ private struct ChatChannelEditor: View {
                     Text(L("待处理指令 {0} 条。更改配置会取消未执行指令，清除待发消息。", initial.pending)).font(AppFont.secondary).foregroundStyle(.secondary)
                 }
                 if let error { ErrorNotice(message: error, context: L("配置飞书")) }
-            }.formStyle(AdaptiveGroupedFormStyle()).background(OverlayScrollStyle()).textFieldStyle(.aieyes)
+            }.formStyle(AdaptiveGroupedFormStyle()).background(OverlayScrollStyle()).textFieldStyle(.aieyes).disabled(saving)
             HStack {
                 Spacer()
-                Button(L("取消")) { secret = ""; dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L("取消")) { cancel() }.keyboardShortcut(.cancelAction).disabled(saving)
                 Button(L("保存")) { Task { _ = await save() } }.buttonStyle(.aieyesPrimary).keyboardShortcut(.defaultAction).disabled(!canSave)
             }.padding(20)
         }
         .font(AppFont.body).frame(width: 550, height: EditorLayout.height(420)).aieyesAccent()
-        .interactiveDismissDisabled(dirty)
+        .interactiveDismissDisabled(dirty || saving)
+        .discardDraftConfirmation($confirmDiscard) { secret = ""; dismiss() }
         .updateDraftGuard(L("聊天渠道"), snapshot: [appID, String(secret.hashValue), String(enabled), String(allowTerminal)].joined(separator: "|"), dirty: dirty, saving: saving, save: { await save() }, discard: { secret = ""; dismiss() })
         .onAppear { if !loaded { enabled = initial.enabled; allowTerminal = initial.allowTerminal; appID = initial.appId; loaded = true } }
+        .onDisappear { secret = "" }
     }
 }

@@ -1421,7 +1421,15 @@ impl Reader {
                 {
                     self.hooks.insert(
                         key.clone(),
-                        (Instant::now(), session_hooks::local(source, "ensure")),
+                        (
+                            Instant::now(),
+                            session_hooks::local(
+                                db.and_then(|c| c.path())
+                                    .and_then(|p| Path::new(p).parent()),
+                                source,
+                                "ensure",
+                            ),
+                        ),
                     );
                 }
                 self.hooks.get(&key).map(|(_, s)| s.state.clone())

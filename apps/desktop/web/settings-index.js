@@ -1,8 +1,8 @@
 /* One list behind the general page chips, the search box and the aieyes:// settings
    links, so a new page cannot be missed in any of them. Mirrors SettingsIndex.swift. */
 (() => {
-  const generalPageKeys = ['appearance', 'panel', 'desktop', 'system', 'network', 'refresh', 'notifications', 'webhooks', 'channels', 'advanced', 'updates'];
-  const pageTitles = { appearance: "外观", panel: "面板", desktop: "会话", system: "启动与系统", network: "网络代理", refresh: "刷新与历史", notifications: "通知", channels: "聊天渠道", advanced: "高级", updates: "更新与关于" };
+  const generalPageKeys = ['appearance', 'panel', 'desktop', 'system', 'network', 'refresh', 'notifications', 'webhooks', 'channels', 'storage', 'advanced', 'updates'];
+  const pageTitles = { appearance: "外观", panel: "面板", desktop: "会话", system: "启动与系统", network: "网络代理", refresh: "刷新与历史", notifications: "通知", channels: "聊天渠道", storage: "存储空间", advanced: "高级", updates: "更新与关于" };
   const categoryTitles = { integrations: "接入与账户", hosts: "机器与采集", prices: "模型价格", wakeups: "定时唤醒", pets: "桌宠配置" };
   const generalPageTitle = (key) => key === 'webhooks' ? 'Webhook' : AieyesI18n.t(pageTitles[key] ?? pageTitles.updates);
   const categoryTitle = (key) => AieyesI18n.t(categoryTitles[key] ?? "设置");
@@ -22,15 +22,18 @@
     entry("面板显示账户", 'general', 'panel', ["panel", "accounts"]),
     entry("账户顺序", 'general', 'panel', ["order", "sort", `排序`]),
     entry("显示方式", 'pets', null, ["pet", "tray", `桌面宠物`, `托盘`]),
+    entry("全屏时隐藏", 'pets', null, ["pet", "fullscreen"], ['windows']),
     entry("我的桌宠", 'pets', null, ["my pets", "pet library", `桌宠库`, `选择桌宠`]),
     entry("导入桌宠", 'pets', null, ["import pet", "import and use", `导入并使用`, `自定义桌宠`]),
     entry("数码兽桌宠", 'pets', null, ["digimon"]),
+    entry("桌宠动画速度", 'pets', null, ["speed", `播放速度`, `播放速率`]),
     entry("桌宠缩放", 'pets', null, ["pet", "scale", `大小`]),
     entry("显示活跃会话数", 'general', 'desktop', ["pet", "count", `会话数`], ['linux','macos']),
     entry("托盘图标显示额度圆环", 'general', 'appearance', ["tray", "ring", "quota", `托盘`]),
     entry("登录时启动 Aieyes", 'general', 'system', ["login", "startup", "autostart", `开机`]),
     entry("应用链接", 'general', 'system', ["aieyes://", "link", "url", `命令`]),
     entry("网络代理", 'general', 'network', ["proxy", "http", "socks"]),
+    entry("存储空间", 'general', 'storage', ["storage", "cache", "disk"]),
     entry("额度查询", 'general', 'refresh', ["refresh", "interval", `间隔`]),
     entry("日志同步", 'general', 'refresh', ["refresh", "interval", `间隔`]),
     entry("服务器前台", 'general', 'refresh', ["refresh", "interval", `间隔`]),

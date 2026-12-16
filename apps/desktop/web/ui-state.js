@@ -438,8 +438,21 @@ window.AieyesUI = {
     if (next.date) return AieyesI18n.t("本地 ") + next.date.toLocaleString(undefined, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) + (next.approximate ? AieyesI18n.t("（按当前偏移估算）") : '');
     return { pending: AieyesI18n.t("目标时区待读取"), invalidTime: AieyesI18n.t("请输入 HH:mm") }[next.status] ?? AieyesI18n.t("时区换算待确认，以部署状态为准");
   },
+  sshCommand(host, platform = 'linux') {
+    const quote = (value) => {
+      const text = String(value);
+      return /^[A-Za-z0-9_./:@=,+~-]+$/.test(text) ? text : "'" + text.replaceAll("'", platform === 'windows' ? "''" : "'\\''") + "'";
+    };
+    const args = ['ssh'];
+    if (host.port) args.push('-p', String(host.port));
+    if (host.identityFile) args.push('-i', quote(host.identityFile));
+    const target = host.username && !String(host.target).includes('@') ? host.username + '@' + host.target : String(host.target);
+    if (target.startsWith('-')) args.push('--');
+    args.push(quote(target));return args.join(' ');
+  },
   formValues(form) {
-    return Object.fromEntries([...form.querySelectorAll('input[name],select[name],textarea[name]')].map((el) =>
+    // A radio group contributes only its checked value (restoreForm sets it through the RadioNodeList).
+    return Object.fromEntries([...form.querySelectorAll('input[name],select[name],textarea[name]')].filter((el) => el.type !== 'radio' || el.checked).map((el) =>
     [el.name, el.type === 'checkbox' ? el.checked : el.value]));
   },
   restoreForm(form, values) {

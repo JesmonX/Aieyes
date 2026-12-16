@@ -117,7 +117,13 @@ struct MainWindowView: View {
         if value.hasPrefix("settings:") { model.openSettings(.init(category:String(value.dropFirst(9))));select("settings") }
         else { select(value) }
     }
-    private func open(_ entry: SettingsIndex.Entry) { settingsQuery = ""; model.openSettings(entry.destination); model.petSettingsTarget = entry.target; select("settings") }
+    private func open(_ entry: SettingsIndex.Entry) {
+        settingsQuery = ""
+        model.openSettings(entry.destination)
+        model.petSettingsTarget = entry.target
+        model.settingsSearchRequest = SettingsSearchRequest(entry)
+        select("settings")
+    }
     private func navigationRow(_ title: String, icon: String) -> some View {
         Label { Text(title).lineLimit(1) } icon: { Image(systemName: icon) }
             .accessibilityLabel(title)
@@ -261,7 +267,7 @@ struct PersistentSection<Content: View>: View {
     var body: some View {
         let _ = interfaceLanguage;
         DisclosureGroup(isExpanded: $expanded) { content.padding(.top, 8) } label: {
-            HStack(spacing: 7) { Circle().fill(tint).frame(width: 7, height: 7); Text(title).font(AppFont.secondary.weight(.medium)); Spacer(minLength: 0); Text(detail).font(AppFont.caption).foregroundStyle(detail.contains("⚠") ? Palette.warn : Color.secondary) }
+            HStack(spacing: 7) { Circle().fill(tint).frame(width: 7, height: 7); Text(title).font(AppFont.secondary.weight(.medium)).layoutPriority(1); Spacer(minLength: 8); Text(detail).font(AppFont.caption).foregroundStyle(detail.contains("⚠") ? Palette.warn : Color.secondary).lineLimit(1).truncationMode(.middle).help(detail) }
         }.motion(.expand, value: expanded)
     }
 }

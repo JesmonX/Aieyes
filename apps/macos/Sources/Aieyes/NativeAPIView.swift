@@ -58,6 +58,14 @@ private struct NativeAPIEditor: View {
     @State private var busy = false
     @State private var error: String?
     @State private var message: String?
+    @State private var initialDraft: String?
+    @State private var confirmDiscard = false
+    private var draftValue: String { draftSnapshot([configPath, baseUrl, modelID, contextWindow, maxOutputTokens, String(apiKey.hashValue), String(noKey), authMode, effort]) }
+    private var dirty: Bool { initialDraft.map { $0 != draftValue } ?? false }
+    private func cancel() {
+        guard !busy else { return }
+        if dirty { confirmDiscard = true } else { dismiss() }
+    }
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
         let _ = interfaceLanguage;
@@ -82,13 +90,15 @@ private struct NativeAPIEditor: View {
             HStack {
                 HelpNote(title: L("API 连接"), text: L("验证成功后保存并设为 {0} 默认模型。配置路径应与客户端实际使用的文件一致；客户端启动参数或环境变量可能覆盖文件设置。", name))
                 Spacer()
-                Button(L("取消")) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(busy ? L("处理中…") : L("验证并设为默认")) { Task { await save() } }.buttonStyle(.aieyesPrimary).keyboardShortcut(.defaultAction).disabled(loaded == nil)
+                Button(L("取消")) { cancel() }.keyboardShortcut(.cancelAction)
+                Button(busy ? L("处理中…") : L("验证并设为默认")) { Task { _ = await save() } }.buttonStyle(.aieyesPrimary).keyboardShortcut(.defaultAction).disabled(loaded == nil)
             }
         }.padding(24).frame(width: 560).disabled(busy)
             .task { await read() }
-            .interactiveDismissDisabled(busy)
-            .updateOperation(name + L(" API 配置"), active: busy)
+            .interactiveDismissDisabled(busy || dirty)
+            .discardDraftConfirmation($confirmDiscard) { apiKey = ""; dismiss() }
+            .updateDraftGuard(name + L(" API 配置"), snapshot: draftValue, dirty: dirty, saving: busy, save: { await save() }, discard: { apiKey = ""; dismiss() })
+            .onDisappear { apiKey = "" }
     }
     private func read() async {
         busy = true; error = nil; defer { busy = false }
@@ -98,15 +108,17 @@ private struct NativeAPIEditor: View {
             contextWindow = result.contextWindow.map(String.init) ?? ""
             maxOutputTokens = result.maxOutputTokens.map(String.init) ?? ""
             authMode = result.authMode ?? "api-key"; effort = result.effort.flatMap { $0.isEmpty ? nil : $0 } ?? (["codebuddy", "pi", "omp"].contains(source.provider) ? "low" : "")
+            initialDraft = draftValue
             message = result.hasApiKey ? L("已读取，Key 已保存") : L("已读取")
         } catch {
             self.error = error.localizedDescription
             if loaded == nil, let location: NativeAPIConfig = try? await model.engine.call("agentApi.inspect", params: ["sourceId": source.id, "locationOnly": true]) { configPath = location.configPath }
+            if initialDraft == nil { initialDraft = draftValue }
         }
     }
-    private func save() async {
-        guard let loaded else { return }
-        guard configPath == loaded.configPath else { error = L("配置路径已改变，请先读取此配置"); return }
+    private func save() async -> Bool {
+        guard !busy, let loaded else { return false }
+        guard configPath == loaded.configPath else { error = L("配置路径已改变，请先读取此配置"); return false }
         busy = true; error = nil; defer { busy = false }
         do {
             var params: [String: Any] = ["sourceId": source.id, "configPath": configPath, "revision": loaded.revision, "baseUrl": baseUrl, "model": modelID, "apiKey": apiKey, "noKey": noKey]
@@ -122,7 +134,7 @@ private struct NativeAPIEditor: View {
             if ["claude", "zcode", "codebuddy", "pi", "omp"].contains(source.provider) { params["effort"] = effort }
             if source.provider == "claude" { params["authMode"] = authMode }
             let _: NativeAPIConfig = try await model.engine.call("agentApi.save", params: params)
-            apiKey = ""; saved(); dismiss()
-        } catch { self.error = error.localizedDescription }
+            apiKey = ""; saved(); dismiss(); return true
+        } catch { self.error = error.localizedDescription; return false }
     }
 }

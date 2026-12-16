@@ -153,7 +153,7 @@ private struct QuotaRingDetail: View {
                                     Circle().stroke(Color.primary.opacity(0.1), lineWidth: 3)
                                     // A meter's share is data: the provider's series colour, as on the rings.
                                     Circle().trim(from: 0, to: share).stroke(QuotaRingModel.healthy(quota.provider), style: StrokeStyle(lineWidth: 3, lineCap: .round)).rotationEffect(.degrees(-90))
-                                    Image(systemName: "c.circle").foregroundStyle(QuotaRingModel.healthy(quota.provider))
+                                    CoinMark(size: 12).foregroundStyle(QuotaRingModel.healthy(quota.provider))
                                 }.frame(width: 28, height: 24)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(L(meter.label)).foregroundStyle(.secondary)
@@ -170,7 +170,10 @@ private struct QuotaRingDetail: View {
         VStack(alignment: .leading, spacing: 4) {
             if !windows.isEmpty { estimateValues(records, credits: false) }
             ForEach(quota.balances ?? [], id: \.currency) { balance in
-                Label(balance.currency + " " + balance.total + " · " + L("赠送 {0}", balance.granted) + " · " + L("充值 {0}", balance.toppedUp), systemImage: "creditcard").font(AppFont.secondary.weight(.medium))
+                VStack(alignment: .leading, spacing: 2) {
+                    Label { Text(L("余额") + " " + Format.currencyAmount(balance.currency, balance.total)) } icon: { CoinMark(size: 12) }.font(AppFont.secondary.weight(.medium))
+                    if balance.hasComposition { Text(L("其中赠送 {0} · 充值 {1}", Format.currencyAmount(balance.currency, balance.granted), Format.currencyAmount(balance.currency, balance.toppedUp))).font(AppFont.caption).foregroundStyle(.secondary) }
+                }
             }
             if let wallet = quota.extraUsage {
                 Label(wallet.amount(wallet.balance) + " · " + wallet.monthlyLimitLabel, systemImage: "creditcard").font(AppFont.secondary.weight(.medium))
@@ -224,16 +227,18 @@ private struct QuotaRingDetail: View {
 
 /// Small extra facts beside a ring: credits, reset cards, balance, hidden windows, data age.
 private struct RingExtra: Identifiable {
+    /// Drawn with `CoinMark` rather than an SF Symbol.
+    static let coin = "aieyes.coin"
     var id: String, text: String, symbol: String? = nil, color: Color = .secondary
 }
 private func ringExtras(_ item: QuotaRingItem, now: Date = Date()) -> [RingExtra] {
     var out: [RingExtra] = []
     let quota = item.quota
     if quota.provider == "codex" {
-        if let credits = quota.credits, credits.hasCredits || credits.unlimited || credits.balance != nil { out.append(RingExtra(id: "credits", text: compactCredits(credits), symbol: "c.circle")) }
+        if let credits = quota.credits, credits.hasCredits || credits.unlimited || credits.balance != nil { out.append(RingExtra(id: "credits", text: compactCredits(credits), symbol: RingExtra.coin)) }
         if let bank = quota.bankReset, bank.availableCount > 0 { out.append(RingExtra(id: "bank", text: String(bank.availableCount), symbol: "arrow.counterclockwise")) }
     }
-    if item.kind.top != nil, item.group == nil, let balance = quota.balances?.first { out.append(RingExtra(id: "balance", text: balance.currency + " " + balance.total)) }
+    if item.kind.top != nil, item.group == nil, let balance = quota.balances?.first { out.append(RingExtra(id: "balance", text: Format.currencyAmount(balance.currency, balance.total), symbol: RingExtra.coin)) }
     if !item.hidden.isEmpty {
         let lowest = item.hidden.map(\.usedPercent).filter(\.isFinite).max()
         out.append(RingExtra(id: "more", text: "+\(item.hidden.count)", color: lowest.map { Palette.quotaCritical($0) || 100 - $0 <= 30 ? Palette.quota($0) : .secondary } ?? .secondary))
@@ -252,7 +257,8 @@ private struct RingExtraLabel: View {
     var extra: RingExtra
     var body: some View {
         HStack(spacing: 2) {
-            if let symbol = extra.symbol { Image(systemName: symbol).font(.system(size: DesignTokens.fontCaption, weight: .semibold)) }
+            if extra.symbol == RingExtra.coin { CoinMark(size: 11) }
+            else if let symbol = extra.symbol { Image(systemName: symbol).font(.system(size: DesignTokens.fontCaption, weight: .semibold)) }
             Text(extra.text).monospacedDigit().lineLimit(1)
         }.fontWeight(.semibold).foregroundStyle(extra.color)
     }

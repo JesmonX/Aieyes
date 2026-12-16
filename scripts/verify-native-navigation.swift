@@ -164,6 +164,38 @@ import SwiftUI
         try await settle()
         precondition(outline().numberOfRows == 13, "Clearing the query restores the navigation")
 
+        // Search must reach the concrete field, including when the same result is opened twice.
+        model.setWindowVisible(true, window: "detail")
+        for _ in 0..<2 {
+            enter("服务器前台")
+            try await settle()
+            window.makeFirstResponder(search)
+            (window.fieldEditor(false, for: search) as? NSTextView)?.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            try await settle()
+            precondition(model.generalPage == "refresh" && model.settingsSearchRequest?.title == "服务器前台")
+            let field = (window.firstResponder as? NSTextView)?.delegate as? NSTextField
+            precondition(field != nil && field !== search, "The matching interval field receives keyboard focus")
+            precondition(field?.stringValue == String(model.settingsDraft.foregroundInterval), "Focus belongs to foreground, not another interval")
+            try await Task.sleep(for: .seconds(2))
+            precondition(model.settingsSearchRequest == nil, "The highlight finishes and consumes the search request")
+        }
+        window.setContentSize(NSSize(width: 1000, height: 480))
+        enter("菜单栏")
+        try await settle()
+        window.makeFirstResponder(search)
+        (window.fieldEditor(false, for: search) as? NSTextView)?.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await settle()
+        precondition(model.generalPage == "appearance")
+        let settingScrolls = descendants(view).compactMap { $0 as? NSScrollView }.filter { !$0.isHiddenOrHasHiddenAncestor && $0.documentView != nil }
+        precondition(settingScrolls.contains { $0.contentView.bounds.origin.y > 40 }, "Search scrolls to controls below the fold")
+        // Switching pages while a highlight is pending must not steal focus back.
+        model.generalPage = "refresh"
+        try await settle()
+        window.makeFirstResponder(search)
+        try await Task.sleep(for: .milliseconds(350))
+        precondition((window.firstResponder as? NSTextView)?.delegate as? NSSearchField === search)
+        model.settingsSearchRequest = nil
+
         // Panel → main window: the overview takes the request, scrolls to the account's card and
         // outlines it once.
         let info: CoreInfo = try await model.engine.call("hello")

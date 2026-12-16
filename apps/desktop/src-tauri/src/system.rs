@@ -11,7 +11,7 @@ use tauri::AppHandle;
 
 /// Settings › General page keys; the same list and order as `generalPageKeys` in
 /// web/settings-index.js (scripts/test-experience-ui.cjs compares them).
-pub(crate) const GENERAL_PAGES: [&str; 11] = [
+pub(crate) const GENERAL_PAGES: [&str; 12] = [
     "appearance",
     "panel",
     "desktop",
@@ -21,6 +21,7 @@ pub(crate) const GENERAL_PAGES: [&str; 11] = [
     "notifications",
     "webhooks",
     "channels",
+    "storage",
     "advanced",
     "updates",
 ];
@@ -424,6 +425,15 @@ mod tests {
 
     #[test]
     fn links_navigate_to_a_fixed_set_of_destinations() {
+        for section in GENERAL_PAGES {
+            assert_eq!(
+                parse_link(&format!("aieyes://settings/{section}")),
+                Some(Link::Settings {
+                    category: "general",
+                    section: Some(section)
+                })
+            );
+        }
         assert_eq!(parse_link("aieyes://panel"), Some(Link::Panel));
         assert_eq!(
             parse_link("AIEYES://Open/Sessions/"),

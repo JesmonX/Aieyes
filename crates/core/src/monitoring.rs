@@ -17,7 +17,82 @@ pub fn recommended_filesystem(row: &Value) -> bool {
             .any(|prefix| path == *prefix || path.starts_with(&format!("{prefix}/")))
 }
 
+/// Interfaces created for containers, VMs and bridges; their addresses are not how a host is reached.
+const VIRTUAL_INTERFACES: &[&str] = &[
+    "docker",
+    "br-",
+    "veth",
+    "virbr",
+    "cni",
+    "flannel",
+    "cali",
+    "kube-",
+    "lxcbr",
+    "lxdbr",
+    "podman",
+    "vmnet",
+    "vboxnet",
+    "vethernet",
+    "vmware",
+    "virtualbox",
+    "hyper-v",
+];
+
+/// Keeps reachable unicast addresses: no loopback, link-local or virtual interfaces; IPv4 first, no duplicates.
+pub fn normalize_addresses(sample: &mut Value) {
+    let Some(rows) = sample.get("addresses").and_then(Value::as_array) else {
+        return;
+    };
+    let mut seen = std::collections::HashSet::new();
+    let (mut v4, mut v6) = (Vec::new(), Vec::new());
+    for row in rows {
+        let interface = row["interface"].as_str().unwrap_or("");
+        let lower = interface.to_lowercase();
+        if VIRTUAL_INTERFACES
+            .iter()
+            .any(|prefix| lower.starts_with(prefix) || (prefix.len() > 6 && lower.contains(prefix)))
+        {
+            continue;
+        }
+        let Some(Ok(ip)) = row["address"].as_str().map(|text| {
+            text.split('%')
+                .next()
+                .unwrap_or("")
+                .parse::<std::net::IpAddr>()
+        }) else {
+            continue;
+        };
+        let reachable = match ip {
+            std::net::IpAddr::V4(a) => {
+                !a.is_loopback()
+                    && !a.is_link_local()
+                    && !a.is_unspecified()
+                    && !a.is_multicast()
+                    && !a.is_broadcast()
+            }
+            std::net::IpAddr::V6(a) => {
+                !a.is_loopback()
+                    && !a.is_unspecified()
+                    && !a.is_multicast()
+                    && (a.segments()[0] & 0xffc0) != 0xfe80
+            }
+        };
+        if !reachable || !seen.insert(ip) {
+            continue;
+        }
+        let entry = json!({"interface": interface, "family": if ip.is_ipv4() { "ipv4" } else { "ipv6" }, "address": ip.to_string()});
+        if ip.is_ipv4() {
+            v4.push(entry)
+        } else {
+            v6.push(entry)
+        }
+    }
+    v4.extend(v6);
+    sample["addresses"] = json!(v4);
+}
+
 pub fn filter_devices(sample: &mut Value, host: &Host) {
+    normalize_addresses(sample);
     for group in ["cpu", "gpu", "filesystems", "disk", "network"] {
         let selected: Vec<_> = host
             .devices
@@ -114,7 +189,12 @@ impl LocalSampler {
             result["network"] = json!(self.networks.iter().map(|(id,net)| json!({"id":id,
                 "rxBytes":net.total_received(),"txBytes":net.total_transmitted(),
                 "rxErrors":net.total_errors_on_received(),"txErrors":net.total_errors_on_transmitted()})).collect::<Vec<_>>());
+        } else {
+            // Addresses are shown for every host, so the interface list is kept current either way.
+            self.networks.refresh(true);
         }
+        result["addresses"] = json!(self.networks.iter().flat_map(|(id, net)| net.ip_networks().iter().map(move |ip| json!({
+            "interface": id, "family": if ip.addr.is_ipv4() { "ipv4" } else { "ipv6" }, "address": ip.addr.to_string()}))).collect::<Vec<_>>());
         if enabled("gpu") {
             match nvidia() {
                 Ok(rows) => result["gpu"] = json!(rows),
@@ -141,4 +221,44 @@ fn nvidia() -> Result<Vec<Value>, String> {
         Ok(json!({"id":parts[0],"name":parts[1],"utilization":number(2),"memoryUsedMiB":number(3),
             "memoryTotalMiB":number(4),"temperature":number(5),"powerWatts":number(6)}))
     }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_keep_reachable_unicast_ipv4_first() {
+        let mut sample = json!({"addresses": [
+            {"interface": "lo", "family": "ipv4", "address": "127.0.0.1"},
+            {"interface": "eth0", "family": "ipv6", "address": "2001:db8::12"},
+            {"interface": "eth0", "family": "ipv6", "address": "fe80::1%eth0"},
+            {"interface": "eth0", "family": "ipv4", "address": "10.0.0.12"},
+            {"interface": "docker0", "family": "ipv4", "address": "172.17.0.1"},
+            {"interface": "vEthernet (WSL)", "family": "ipv4", "address": "172.20.0.1"},
+            {"interface": "wlan0", "family": "ipv4", "address": "169.254.3.4"},
+            {"interface": "eth1", "family": "ipv4", "address": "10.0.0.12"},
+            {"interface": "eth1", "family": "ipv4", "address": "192.168.1.20"},
+            {"interface": "eth0", "family": "ipv6", "address": "not-an-ip"}
+        ]});
+        normalize_addresses(&mut sample);
+        let list: Vec<_> = sample["addresses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["address"].as_str().unwrap())
+            .collect();
+        assert_eq!(list, ["10.0.0.12", "192.168.1.20", "2001:db8::12"]);
+        assert_eq!(sample["addresses"][2]["family"], "ipv6");
+        let mut old = json!({"cpu": []});
+        normalize_addresses(&mut old);
+        assert!(old.get("addresses").is_none());
+    }
+
+    #[test]
+    fn local_sample_lists_addresses_without_network_metrics() {
+        let sample = LocalSampler::default().sample(&["memory".to_string()]);
+        assert!(sample["addresses"].is_array());
+        assert!(sample.get("network").is_none());
+    }
 }

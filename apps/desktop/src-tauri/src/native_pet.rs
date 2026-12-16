@@ -143,6 +143,7 @@ struct Surface {
     /// Requested by the app (pet mode, not hidden); `quiet` overrides it while set.
     wanted: Cell<bool>,
     quiet: Cell<bool>,
+    hide_in_fullscreen: Cell<bool>,
     actions: mpsc::Sender<String>,
     tooltip: Cell<Option<HWND>>,
     outside: Arc<OutsideClick>,
@@ -230,6 +231,7 @@ impl NativePet {
                     dark: Cell::new(false),
                     wanted: Cell::new(false),
                     quiet: Cell::new(false),
+                    hide_in_fullscreen: Cell::new(true),
                     actions,
                     tooltip: Cell::new(None),
                     outside: Arc::default(),
@@ -897,7 +899,8 @@ unsafe fn foreground_fullscreen() -> bool {
         && origin.x + client.right >= monitor.rcMonitor.right
         && origin.y + client.bottom >= monitor.rcMonitor.bottom
 }
-/// Fullscreen apps and presentation mode hide the pet and silence session sounds.
+/// Fullscreen apps and presentation mode silence session sounds. Pet visibility
+/// additionally follows the user's fullscreen preference.
 pub fn quiet_desktop() -> bool {
     use windows::Win32::UI::Shell::{
         QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
@@ -919,6 +922,18 @@ unsafe fn raise_pet(hwnd: HWND, surface: &Surface, show: bool) {
     }
     if let Err(error) = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) {
         let _ = surface.app.emit("desktop:error", &error.to_string());
+    }
+}
+unsafe fn sync_quiet(hwnd: HWND, surface: &Surface) {
+    let quiet = surface.hide_in_fullscreen.get() && quiet_desktop();
+    if quiet != surface.quiet.replace(quiet) && surface.wanted.get() {
+        if quiet {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        } else {
+            raise_pet(hwnd, surface, true);
+        }
+        animate(hwnd);
+        sync_vfx(hwnd, surface);
     }
 }
 unsafe fn update_digimon_flip_left(hwnd: HWND, surface: &Surface) {
@@ -1155,6 +1170,10 @@ unsafe extern "system" fn window_proc(
             while let Result::Ok(command) = surface.rx.try_recv() {
                 match command {
                     Command::Status(info) => {
+                        // Error-only status messages must preserve the last saved preference.
+                        let fullscreen_changed = info["petHideInFullscreen"]
+                            .as_bool()
+                            .is_some_and(|hide| surface.hide_in_fullscreen.replace(hide) != hide);
                         surface
                             .dark
                             .set(info["dark"].as_bool().unwrap_or(surface.dark.get()));
@@ -1166,6 +1185,12 @@ unsafe extern "system" fn window_proc(
                                 pet::Sprite::load(&info["petAsset"])
                                     .unwrap_or_else(pet::Sprite::empty),
                             );
+                        } else if crate::pet_frames::DragClips::timing_changed(
+                            &surface.info.borrow(),
+                            &info,
+                        ) {
+                            surface.pet_sprite.borrow_mut().drag_clips =
+                                crate::pet_frames::DragClips::from_asset(&info["petAsset"]);
                         }
                         let (previous_width, previous_height, previous_pad) = pet_canvas_size(hwnd);
                         let previous_scale = pet_scale(hwnd);
@@ -1207,6 +1232,9 @@ unsafe extern "system" fn window_proc(
                         }
                         surface.pet_state.replace(state);
                         surface.info.replace(info);
+                        if fullscreen_changed {
+                            sync_quiet(hwnd, surface);
+                        }
                         if !surface.dragged.get() {
                             update_digimon_flip_left(hwnd, surface);
                         }
@@ -1279,6 +1307,7 @@ unsafe extern "system" fn window_proc(
                     }
                     Command::Visible(show) => {
                         surface.wanted.set(show);
+                        sync_quiet(hwnd, surface);
                         if show && !surface.quiet.get() {
                             raise_pet(hwnd, surface, true);
                         } else {
@@ -1325,17 +1354,7 @@ unsafe extern "system" fn window_proc(
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_TIMER if wparam.0 == QUIET_TIMER => {
-            // Step aside for fullscreen apps and presentations; come back only if still wanted.
-            let quiet = quiet_desktop();
-            if quiet != surface.quiet.replace(quiet) && surface.wanted.get() {
-                if quiet {
-                    let _ = ShowWindow(hwnd, SW_HIDE);
-                } else {
-                    raise_pet(hwnd, surface, true);
-                }
-                animate(hwnd);
-                sync_vfx(hwnd, surface);
-            }
+            sync_quiet(hwnd, surface);
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == VFX_TIMER => {

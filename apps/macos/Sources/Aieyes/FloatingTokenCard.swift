@@ -16,7 +16,8 @@ struct FloatingTokenCard: View {
         let _ = interfaceLanguage;
         Button { expanded.toggle() } label: {
             if inline {
-                HStack(spacing: 5) { Text("Token").foregroundStyle(.secondary); Text(Format.compact(total)).font(.system(size:valueSize,weight:.semibold)).monospacedDigit().numericTransition(value: total); Image(systemName: "chevron.down").font(AppFont.caption).foregroundStyle(.secondary) }
+                // No disclosure arrow: the composition bar below already shows the parts; a click still opens the details.
+                HStack(spacing: 5) { Text("Token").foregroundStyle(.secondary); Text(Format.compact(total)).font(.system(size:valueSize,weight:.semibold)).monospacedDigit().numericTransition(value: total) }.contentShape(Rectangle())
             } else {
             VStack(alignment: .leading, spacing: 8) {
                 HStack { Text(L("总 Token")); Spacer(); Image(systemName: "chevron.down") }.font(AppFont.secondary).foregroundStyle(.secondary)

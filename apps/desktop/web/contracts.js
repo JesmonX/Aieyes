@@ -132,6 +132,62 @@
       "refreshKey": null,
       "updateBehavior": "cancel"
     },
+    "storage.summary": {
+      "lane": "main",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "observe"
+    },
+    "storage.status": {
+      "lane": "main",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "observe"
+    },
+    "storage.cancel": {
+      "lane": "main",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "observe"
+    },
+    "storage.preview": {
+      "lane": "configuration",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "observe"
+    },
+    "storage.cleanup": {
+      "lane": "configuration",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "finish"
+    },
+    "storage.remotePolicy": {
+      "lane": "configuration",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "finish"
+    },
+    "storage.restore": {
+      "lane": "configuration",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "finish"
+    },
+    "storage.policy": {
+      "lane": "configuration",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "finish"
+    },
     "accounts.cleanup.list": {
       "lane": "configuration",
       "invalidates": [],
@@ -1946,7 +2002,7 @@
       "monochrome": false
     }
   },
-  "contractHash": "04538761c001e122a6c4d265a8472f91b5a4e8fe5c38928d9e773ec5c275fa1f",
+  "contractHash": "6812006674db677795e11532ae9a9306435ed3a1393cc1f3130f21ca1a913bae",
   "petFrameDurations": [
     [
       280,

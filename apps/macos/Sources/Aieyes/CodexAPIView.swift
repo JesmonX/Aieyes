@@ -22,6 +22,7 @@ struct CodexAPISettingsSection: View {
     private var sources: [AgentSource] { model.settings.sources.filter { $0.provider == "codex" } }
     private var availableSources: [AgentSource] { sources.filter { model.settings.sourceEnabled($0) } }
     private func available(_ id: String) -> Bool { availableSources.contains { $0.id == id } }
+    private func sourceExists(_ id: String) -> Bool { sources.contains { $0.id == id } }
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
         let _ = interfaceLanguage;
@@ -37,14 +38,14 @@ struct CodexAPISettingsSection: View {
                                 if isSelected(connection) && !isApplied(connection) { Text(L("有已保存的更改，切换后生效")).font(AppFont.secondary).foregroundStyle(.secondary) }
                             }
                             Spacer()
-                            Button(L("设置")) { editing = connection }.disabled(!available(connection.sourceId))
+                            Button(L("设置")) { editing = connection }.disabled(!sourceExists(connection.sourceId))
                         }
                         HStack {
                             Button(L("测试连接")) { perform { try await probe(connection) } }
-                            Button(isApplied(connection) ? L("正在使用") : L("切换到此 API")) { switching = APISwitchRequest(sourceID: connection.sourceId, connection: connection) }.disabled(isApplied(connection))
+                            Button(isApplied(connection) ? L("正在使用") : L("切换到此 API")) { switching = APISwitchRequest(sourceID: connection.sourceId, connection: connection) }.disabled(isApplied(connection) || !available(connection.sourceId))
                             Button(L("移除")) { removing = connection }
-                        }.disabled(!available(connection.sourceId))
-                        if !available(connection.sourceId) { Text(L("请在“机器与采集”恢复此位置的采集或绑定。")).font(AppFont.secondary).foregroundStyle(.secondary) }
+                        }.disabled(!sourceExists(connection.sourceId))
+                        if !available(connection.sourceId) { Text(L("采集已暂停或目录不可用；恢复后可切换。")).font(AppFont.secondary).foregroundStyle(.secondary) }
                     }
                 }
                 ForEach(Array(Set(connections.map(\.sourceId))).sorted(), id: \.self) { sourceID in
@@ -52,18 +53,18 @@ struct CodexAPISettingsSection: View {
                         Text(location(sourceID) + " · " + selectedLabel(sourceID)).font(AppFont.secondary).foregroundStyle(.secondary)
                         Spacer()
                         Button(L("刷新状态")) { perform { try await refresh(sourceID) } }
-                        Button(L("切换到已保存账户")) { switching = APISwitchRequest(sourceID: sourceID) }
-                    }.disabled(!available(sourceID))
+                        Button(L("切换到已保存账户")) { switching = APISwitchRequest(sourceID: sourceID) }.disabled(!available(sourceID))
+                    }.disabled(!sourceExists(sourceID))
                 }
-                Button(L("添加 API"), systemImage: "plus") { var c = CodexAPIConnection(); c.sourceId = availableSources.first?.id ?? ""; editing = c }.disabled(availableSources.isEmpty)
-                if availableSources.isEmpty {
-                    Text(L("暂无可用位置。请启用 Codex、选择机器并开启目录采集。")).font(AppFont.secondary).foregroundStyle(.secondary)
+                Button(L("添加 API"), systemImage: "plus") { var c = CodexAPIConnection(); c.sourceId = sources.first?.id ?? ""; editing = c }.disabled(sources.isEmpty)
+                if sources.isEmpty {
+                    Text(L("先在机器与采集中添加 Codex 数据目录。")).font(AppFont.secondary).foregroundStyle(.secondary)
                     Button(L("机器与采集设置")) { model.openSettings(.init(provider: "codex", section: "machines")) }
                 }
                 if connections.isEmpty { Text(L("密钥保存在所选设备。")).font(AppFont.secondary).foregroundStyle(.secondary) }
                 if let message { Text(L(message)).font(AppFont.secondary).textSelection(.enabled) }
             }.disabled(busy)
-                .task { for id in Set(connections.map(\.sourceId)) where available(id) { try? await refresh(id) } }
+                .task { for id in Set(connections.map(\.sourceId)) where sourceExists(id) { try? await refresh(id) } }
                 .sheet(item: $editing) { connection in
                     CodexAPIEditor(model: model, connection: connection) { editing = nil; Task { try? await refresh(connection.sourceId) } }
                 }
@@ -97,7 +98,7 @@ struct CodexAPISettingsSection: View {
     private func isSelected(_ c: CodexAPIConnection) -> Bool { statuses[c.sourceId]?.selected?.connectionId == c.id }
     private func isApplied(_ c: CodexAPIConnection) -> Bool { isSelected(c) && statuses[c.sourceId]?.selected?.revision == c.revision }
     private func refresh(_ id: String) async throws {
-        guard available(id) else { statuses[id] = nil; return }
+        guard sourceExists(id) else { statuses[id] = nil; return }
         statuses[id] = try await model.engine.call("codexApi.status", params: ["sourceId":id])
     }
     private func probe(_ c: CodexAPIConnection) async throws {
@@ -120,12 +121,17 @@ struct CodexAPIEditor: View {
     @State private var apiKey = ""
     @State private var busy = false
     @State private var error: String?
+    @State private var confirmDiscard = false
     init(model: AppModel, connection: CodexAPIConnection, onSaved: @escaping () -> Void) {
         self.model = model; self.connection = connection; self.onSaved = onSaved
         _draft = State(initialValue: connection)
     }
-    private var sources: [AgentSource] { model.settings.sources.filter { $0.provider == "codex" && model.settings.sourceEnabled($0) } }
+    private var sources: [AgentSource] { model.settings.sources.filter { $0.provider == "codex" } }
     private var dirty: Bool { draft != connection || !apiKey.isEmpty }
+    private func cancel() {
+        guard !busy else { return }
+        if dirty { confirmDiscard = true } else { dismiss() }
+    }
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
         let _ = interfaceLanguage;
@@ -142,10 +148,11 @@ struct CodexAPIEditor: View {
                 if let error { ErrorNotice(message: error) }
             }.formStyle(.grouped).disabled(busy)
             HStack {
-                Spacer(); Button(L("取消")) { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
-                Button(busy ? L("保存中…") : L("保存")) { Task { _ = await save() } }.buttonStyle(.aieyesPrimary).disabled(busy || !sources.contains(where: { $0.id == draft.sourceId }))
+                Spacer(); Button(L("取消")) { cancel() }.keyboardShortcut(.cancelAction).disabled(busy)
+                Button(busy ? L("保存中…") : L("保存")) { Task { _ = await save() } }.buttonStyle(.aieyesPrimary).keyboardShortcut(.defaultAction).disabled(busy || !sources.contains(where: { $0.id == draft.sourceId }))
             }.padding()
-        }.frame(width: DesignTokens.dialogApiWidth, height: 385).aieyesAccent().interactiveDismissDisabled(busy)
+        }.frame(width: DesignTokens.dialogApiWidth, height: 385).aieyesAccent().interactiveDismissDisabled(busy || dirty)
+            .discardDraftConfirmation($confirmDiscard) { apiKey = ""; dismiss() }
             .onDisappear { apiKey = "" }
             .updateOperation(L("Codex API 配置"), active: busy)
             .updateDraftGuard(L("Codex API 连接"), snapshot: draftSnapshot(draft) + String(apiKey.hashValue), dirty: dirty, saving: busy, save: { await save() }, discard: { apiKey = ""; dismiss() })

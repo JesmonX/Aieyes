@@ -96,8 +96,50 @@ def gpu():
                        "memoryTotalMiB": number(4), "temperature": number(5), "powerWatts": number(6)})
     return result
 
+def addresses():
+    # Raw interface addresses; the core filters loopback, link-local and virtual interfaces.
+    rows = []
+    try:
+        process = subprocess.run(["ip", "-o", "addr", "show"], capture_output=True, text=True, timeout=2, check=True)
+        for line in process.stdout.splitlines():
+            f = line.split()
+            if len(f) >= 4 and f[2] in ("inet", "inet6") and "/" in f[3]:
+                rows.append({"interface": f[1].split("@")[0], "family": "ipv4" if f[2] == "inet" else "ipv6", "address": f[3].split("/")[0]})
+    except (OSError, ValueError, subprocess.SubprocessError):
+        rows = []
+    if rows:
+        return rows
+    try:
+        import ipaddress
+        for line in read("/proc/net/if_inet6").splitlines():
+            f = line.split()
+            if len(f) == 6 and len(f[0]) == 32:
+                text = ":".join(f[0][i:i + 4] for i in range(0, 32, 4))
+                rows.append({"interface": f[5], "family": "ipv6", "address": str(ipaddress.ip_address(text))})
+    except (OSError, ValueError):
+        pass
+    try:
+        import fcntl
+        import socket
+        import struct
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            for line in read("/proc/net/dev").splitlines()[2:]:
+                name = line.split(":", 1)[0].strip()
+                try:
+                    packed = fcntl.ioctl(probe.fileno(), 0x8915, struct.pack("256s", name[:15].encode()))
+                    rows.insert(0, {"interface": name, "family": "ipv4", "address": socket.inet_ntoa(packed[20:24])})
+                except OSError:
+                    continue
+        finally:
+            probe.close()
+    except (OSError, ValueError, ImportError):
+        pass
+    return rows
+
 for key, function in (("cpu", cpu), ("memory", memory), ("filesystems", filesystems), ("disk", disks), ("network", network), ("gpu", gpu)):
     collect(key, function)
+host_addresses = addresses()
 if len(sys.argv) > 2 and sys.argv[2] == "true":
     previous = dict(out)
     time.sleep(0.25)
@@ -106,4 +148,5 @@ if len(sys.argv) > 2 and sys.argv[2] == "true":
     for key, function in (("cpu", cpu), ("memory", memory), ("filesystems", filesystems), ("disk", disks), ("network", network), ("gpu", gpu)):
         collect(key, function)
     out["previous"] = previous
+out["addresses"] = host_addresses
 print(json.dumps(out, separators=(",", ":")))

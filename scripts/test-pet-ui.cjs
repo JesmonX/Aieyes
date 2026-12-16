@@ -29,13 +29,14 @@ print(base64.b64encode(png).decode())
 }
 function fixture(data){
   const interval=window.setInterval;window.setInterval=(fn,ms)=>ms===100?interval(fn,ms):0;
-  const listeners=new Map(),info={platform:'linux',page:'agent',mode:'pet',effectiveMode:'pet',nativePet:false,petEnabled:true,petScale:Number(localStorage.getItem('fixture.petScale')||1),petUniformTiming:localStorage.getItem('fixture.petUniformTiming')==='true',panelOpen:false,panelPinned:false,sessions:[],summary:'空闲',activeCount:0,petAsset:data.pet.pet,pet:{key:'idle',behavior:'idle',label:'空闲',row:0,frames:6,frameMs:100,frameDurationsMs:data.frameDurations[0]}};
+  const listeners=new Map(),info={platform:'linux',page:'agent',mode:'pet',effectiveMode:'pet',nativePet:false,petEnabled:true,petScale:Number(localStorage.getItem('fixture.petScale')||1),petPlaybackSpeed:localStorage.getItem('fixture.speed')||'normal',petUniformTiming:localStorage.getItem('fixture.petUniformTiming')==='true',panelOpen:false,panelPinned:false,sessions:[],summary:'空闲',activeCount:0,petAsset:data.pet.pet,pet:{key:'idle',behavior:'idle',label:'空闲',row:0,frames:6,frameMs:100,frameDurationsMs:data.frameDurations[0]}};
   const pets=Array.from({length:18},(_,i)=>({...data.pet.pet,libraryId:i===0?data.pet.pet.libraryId:'fixture-'+i,spritePath:'/fixture/pet-'+i+'.png',displayName:i<2?'同名桌宠':'桌宠 '+i,creator:'测试作者',source:'https://example.invalid/pets/'+i,importedAt:'2026-10-'+String(i+1).padStart(2,'0')+'T08:00:00Z'}));
   window.petTest={info,pets,selection:data.pet,calls:[],emit(pet){info.pet=pet;for(const f of listeners.get('desktop:status')||[])f({payload:{...info}});}};
   window.__TAURI__={event:{async listen(name,fn){listeners.set(name,[...(listeners.get(name)||[]),fn]);return()=>{};}},window:{getCurrentWindow:()=>({async startDragging(){window.petTest.dragged=true;},async isMaximized(){return false;},async onResized(){return()=>{};}})},core:{async invoke(name,args={}){
     petTest.calls.push({name,args});
     if(name==='desktop_info')return {...info};
     if(name==='desktop_panel'){info.panelOpen=args.open;return {...info};}
+    if(name==='desktop_pet_playback_speed'){if(petTest.failSpeed)throw Error('模拟速度保存失败');info.petPlaybackSpeed=args.speed;localStorage.setItem('fixture.speed',args.speed);return {...info};}
     if(name==='desktop_pet_uniform_timing'){if(petTest.failTiming)throw new Error('模拟调试保存失败');info.petUniformTiming=args.enabled;localStorage.setItem('fixture.petUniformTiming',String(args.enabled));return {...info};}
     if(name==='desktop_pet_scale'){if(petTest.failScale)throw new Error('模拟缩放保存失败');info.petScale=args.scale;localStorage.setItem('fixture.petScale',String(args.scale));return {...info};}
     if(name==='desktop_mode'){info.mode=args.mode;info.petEnabled=args.mode==='pet';return {...info};}
@@ -224,6 +225,16 @@ function fixture(data){
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);await page.waitForFunction(()=>typeof state!=='undefined'&&state.settings);await page.evaluate(()=>{state.page='settings';state.settingsTab='pets';render();});
     await page.locator('#desktop-mode').selectOption('tray');await page.waitForFunction(()=>petTest.info.mode==='tray');await page.locator('#desktop-mode').selectOption('pet');await page.waitForFunction(()=>petTest.info.petEnabled);
     assert.deepEqual(await page.locator('#desktop-mode option').evaluateAll(options=>options.map(o=>o.value)),['pet','tray']);
+    assert.equal(await page.locator('#reset-ball,#hide-ball,#quit-app').count(),0);
+    const speed=page.locator('[name=petPlaybackSpeed]:checked');
+    assert.equal(await speed.inputValue(),'normal');
+    for(const value of ['twoThirds','half']){
+      await page.locator(`[name=petPlaybackSpeed][value=${value}]`).check();
+      await page.waitForFunction(v=>petTest.info.petPlaybackSpeed===v,value);
+    }
+    await page.evaluate(()=>petTest.failSpeed=true);
+    await page.locator('[name=petPlaybackSpeed][value=normal]').click();
+    assert.equal(await speed.inputValue(),'half');
     await page.locator('#pet-scale').fill('1.25');await page.locator('#pet-scale').dispatchEvent('change');
     await page.waitForFunction(()=>petTest.info.petScale===1.25);
     assert.equal(await page.locator('#pet-scale-value').textContent(),'125%');
@@ -239,6 +250,8 @@ function fixture(data){
     await page.reload();await page.evaluate(()=>AieyesApp.ready);
     await page.evaluate(()=>{state.page='settings';state.settingsTab='pets';render();});
     await page.locator('details:has(#pet-uniform) > summary').click();
+    assert.equal(await speed.inputValue(),'half');
+    assert(await speed.isDisabled());
     assert(await page.locator('#pet-uniform').isChecked(),'Debug preference survives reopening');
     await page.evaluate(()=>petTest.failTiming=true);await page.locator('#pet-uniform').click();
     await page.waitForFunction(()=>!document.querySelector('#pet-uniform').disabled);

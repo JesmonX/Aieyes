@@ -429,12 +429,24 @@ pub fn history(root: &Path, id: &str) -> Result<Vec<Value>> {
         |r| r.get(0),
     )?;
     let sql = if has_details {
-        "SELECT r.started,r.ended,r.status,r.model,r.effort,d.stage,d.code,d.message FROM runs r LEFT JOIN run_diagnostics d ON d.run_id=r.id WHERE r.task=?1 ORDER BY r.id DESC LIMIT 30"
+        "SELECT r.started,r.ended,r.status,r.model,r.effort,d.stage,d.code,d.message,r.occurrence FROM runs r LEFT JOIN run_diagnostics d ON d.run_id=r.id WHERE r.task=?1 ORDER BY r.id DESC LIMIT 30"
     } else {
-        "SELECT started,ended,status,model,effort,NULL,NULL,NULL FROM runs WHERE task=?1 ORDER BY id DESC LIMIT 30"
+        "SELECT started,ended,status,model,effort,NULL,NULL,NULL,occurrence FROM runs WHERE task=?1 ORDER BY id DESC LIMIT 30"
     };
     let mut stmt = db.prepare(sql)?;
-    Ok(stmt.query_map([id], |r| Ok(json!({"startedAt":r.get::<_,i64>(0)?,"endedAt":r.get::<_,Option<i64>>(1)?,"status":r.get::<_,String>(2)?,"model":r.get::<_,String>(3)?,"effort":r.get::<_,String>(4)?,"stage":r.get::<_,Option<String>>(5)?,"errorCode":r.get::<_,Option<String>>(6)?,"message":r.get::<_,Option<String>>(7)?})))?.collect::<rusqlite::Result<Vec<_>>>()?)
+    let prefix = format!("{id}:");
+    let runs = stmt.query_map([id], |r| {
+        let occurrence: Option<String> = r.get(8)?;
+        let slot = occurrence.as_deref().and_then(|key| key.strip_prefix(&prefix))
+            .filter(|slot| chrono::NaiveDateTime::parse_from_str(slot, "%Y-%m-%d:%H:%M").is_ok());
+        Ok(json!({
+            "scheduledSlot": slot, "startedAt": r.get::<_,i64>(0)?, "endedAt": r.get::<_,Option<i64>>(1)?,
+            "status": r.get::<_,String>(2)?, "model": r.get::<_,String>(3)?, "effort": r.get::<_,String>(4)?,
+            "stage": r.get::<_,Option<String>>(5)?, "errorCode": r.get::<_,Option<String>>(6)?,
+            "message": r.get::<_,Option<String>>(7)?
+        }))
+    })?;
+    Ok(runs.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 /// Persist fixed diagnostics only: upstream output may contain credentials.

@@ -40,39 +40,13 @@ html:is([data-platform=windows],[data-platform=linux])[data-theme=dark]:is([data
 /* The original select still owns its intrinsic width, form value and validity.
    Its proxy occupies exactly the same rectangle, including at fractional DPI. */
 /* Overlay enter/exit transitions are shared by every platform that supports them (controls.css). */
-/* Windows typography scale, rounder shapes, and capsule control geometry (v3 Nordic Glass). */
-html[data-platform=windows] :is(aside nav button,.workspace-help > summary) { font-size:var(--font-nav); border-radius:var(--radius-nav); }
-html[data-platform=windows] .quota-title h3 { font-size:var(--font-card-title); }
-html[data-platform=windows]:not([data-surface=panel]) :is(.quota-heading,.overview-heading) h2 { font-size:var(--font-panel-title); }
-html[data-platform=windows] .subscription-badge { font-size:var(--font-caption); padding:1px 8px; }
-html[data-platform=windows] :is(dialog,#quota-dialog) { border-radius:var(--radius-dialog); }
-html[data-platform=windows] .card :is(.resource-block,.server-gpu,.server-filesystems,.server-network-rates) { border-radius:var(--radius-sub); }
-html[data-platform=windows] .settings-categories button { border-radius:var(--radius-pill); padding-inline:12px; }
-html[data-platform=windows] .overview-usage .analysis-link { border-radius:var(--radius-pill); padding-inline:10px; }
-html[data-platform=windows]:not([data-surface=panel]) .agent-selector { width:fit-content; max-width:100%; padding:3px; border-radius:var(--radius-pill); }
-html[data-platform=windows]:not([data-surface=panel]) .agent-selector:has(> .tab-scroller) { padding:0; }
-html[data-platform=windows][data-surface=panel] .panel-body .agent-selector { width:100%; border-radius:var(--radius-pill); }
-html[data-platform=windows] .agent-selector .tab-scroller { padding:3px; gap:2px; }
-html[data-platform=windows][data-surface=panel] .panel-body .agent-selector .tab-scroller { padding:2px; gap:2px; }
-html[data-platform=windows] .agent-selector > [data-scroll-tabs] { border-radius:var(--radius-pill); }
-html[data-platform=windows] .agent-selector button:not([data-scroll-tabs]) { min-height:28px; padding:4px 13px; border-radius:var(--radius-pill); font-family:var(--font-windows-ui); }
-html[data-platform=windows][data-surface=panel] .panel-body .agent-selector button:not([data-scroll-tabs]) { min-height:24px; padding:3px 10px; }
-html[data-platform=windows] .settings-agent-selector .agent-common { flex-basis:auto; gap:2px; }
-@container agent-settings (max-width:720px) {
-  html[data-platform=windows] .settings-agent-selector .agent-common { border-radius:var(--radius-card); }
-}
-html[data-platform=windows] :is(.segmented,.metric-picker,.panel-tabs) { display:inline-flex; align-items:center; gap:2px; padding:3px; border-radius:var(--radius-pill); }
-html[data-platform=windows] .panel-tabs { padding:2px; box-sizing:border-box; }
-html[data-platform=windows] :is(.segmented,.metric-picker,.panel-tabs) > button { min-height:var(--control-compact-height); padding:2px 11px; border-radius:var(--radius-pill); }
-html[data-platform=windows] .panel-tabs > button { min-height:22px; padding:1px 9px; }
-html[data-platform=windows] .quota-style-switch > button { width:28px; min-height:24px; padding:0; }
-html[data-platform=windows] :is(.quota-heading[data-show-labels],.quota-view-menu) .quota-style-switch > button { width:auto; padding:0 10px; gap:5px; }
+
 }
 
 @layer overrides {
 @media (prefers-reduced-transparency:reduce),(forced-colors:active) {
   html:is([data-platform=windows],[data-platform=linux]):is([data-theme=light],[data-theme=dark]):is([data-material=mica],[data-material=acrylic],[data-material=blur]) { --win-overlay-fill:var(--solid); }
-  html[data-platform=windows] .table-scroll thead { background:var(--solid); }
+  html:is([data-platform=windows],[data-platform=linux]) .table-scroll thead { background:var(--solid); }
 }
 @media not (forced-colors:active) {
   html:is([data-platform=windows],[data-platform=linux]) :is(.card,.stat):not(.card .card):not([data-provider]) {
@@ -95,29 +69,6 @@ html[data-platform=windows] :is(.quota-heading[data-show-labels],.quota-view-men
   html:is([data-platform=windows],[data-platform=linux]) :is(nav button.active,.settings-tabs button.active,.metric-picker button[aria-pressed=true])::before {
     content:''; position:absolute; inset:0; z-index:-1; pointer-events:none; border-radius:inherit;
     background:var(--win-selected); box-shadow:none;
-  }
-  html[data-platform=windows] aside nav button.active { --win-selected:var(--accent); color:var(--accent-ink); }
-  /* Capsule track and elevated pill thumb surfaces (non-high-contrast). */
-  html[data-platform=windows] :is(.agent-selector,.segmented,.metric-picker,.panel-tabs) {
-    background:var(--win-pill-track); border:1px solid var(--win-pill-border); box-shadow:none;
-  }
-  html[data-platform=windows] :is(.agent-selector button:not([data-scroll-tabs]),.segmented > button,.metric-picker > button,.panel-tabs > button) {
-    color:var(--muted); border:0; box-shadow:none;
-  }
-  html[data-platform=windows] :is(.agent-selector button:not([data-scroll-tabs]),.segmented > button,.metric-picker > button,.panel-tabs > button):not(.active):not([aria-pressed=true]) {
-    background:transparent;
-  }
-  html[data-platform=windows] :is(.agent-selector button:not([data-scroll-tabs]),.segmented > button,.metric-picker > button,.panel-tabs > button):not(.active):not([aria-pressed=true]):enabled:hover {
-    background:var(--win-pill-hover); color:var(--ink);
-  }
-  html[data-platform=windows] :is(.agent-selector button[aria-pressed=true],.segmented > button[aria-pressed=true]) {
-    background:var(--win-pill-thumb); color:var(--ink); font-weight:var(--weight-medium); box-shadow:var(--win-pill-thumb-shadow);
-  }
-  html[data-platform=windows] :is(.agent-selector button.active,.metric-picker > button[aria-pressed=true],.panel-tabs > button.active) {
-    --win-selected:var(--win-pill-thumb); color:var(--ink); font-weight:var(--weight-medium);
-  }
-  html[data-platform=windows] :is(.agent-selector button.active,.metric-picker > button[aria-pressed=true],.panel-tabs > button.active)::before {
-    box-shadow:var(--win-pill-thumb-shadow);
   }
   html:is([data-platform=windows],[data-platform=linux]) :is(.heading-refresh,.estimate-entry,#token-summary,#sidebar-toggle,.panel-actions > button,#panel-refresh,.window-controls button) { background-image:none; }
   /* Keep the shared finish at low specificity: IDs in :is() otherwise give
@@ -186,35 +137,4 @@ html[data-platform=windows] :is(.quota-heading[data-show-labels],.quota-view-men
 /* Linux keeps its existing no-blur policy (style.css): the shared finishes above must not reintroduce backdrop blur. */
 html[data-platform=linux] :is(dialog,.multi-panel,.win-select-menu,.panel-menu,.panel-more-menu,.refresh-menu,.machine-menu-body,.wake-more-menu,.workspace-help-menu,.theme-menu-body,#token-popover,#refresh-status-popover,#quota-failures-popover,.hint,#editor-backdrop),
 html[data-platform=linux] dialog::backdrop { backdrop-filter:none; -webkit-backdrop-filter:none; }
-}
-
-@layer overrides {
-/* Windows main-window polish: one control rhythm, calmer containers and
-   motion that rides on border, shadow and opacity (never scale, which blurs text at fractional DPI). */
-@media not (forced-colors:active) {
-  html[data-platform=windows]:not([data-surface=panel]) #live-sessions { padding:9px 14px; }
-  /* Analysis filters share the 30px toolbar height of the page's other inline controls. */
-  html[data-platform=windows]:not([data-surface=panel]) main .filters :is(select,.multi-trigger) { min-height:30px; }
-  html[data-platform=windows]:not([data-surface=panel]) main .filters .win-select-trigger { padding-inline:11px; }
-  /* Page-level toolbars in settings share one height (wakeups and prices already use 32px). */
-  html[data-platform=windows]:not([data-surface=panel]) .ssh-import-toolbar > button { min-height:var(--control-md); }
-
-  /* Stat glyphs sit in a soft tinted tile rather than floating loose in the corner.
-     Negative block margins keep the label row, and so the card height, unchanged. */
-  html[data-platform=windows]:not([data-surface=panel]) #content .stat-label b {
-    width:28px; height:28px; margin-block:-5px; border-radius:var(--radius-control);
-    background:color-mix(in srgb,currentColor 11%,transparent);
-  }
-  html[data-platform=windows]:not([data-surface=panel]) #content .stat-label b > svg { width:15px; height:15px; }
-
-  /* Interactive cards answer the pointer with a firmer edge and a soft lift. */
-  html[data-platform=windows]:not([data-surface=panel]) .quotas .quota-card:hover {
-    border-color:color-mix(in srgb,var(--category,var(--card-stroke)) 62%,transparent);
-    box-shadow:0 1px 3px rgba(20,24,34,.06),0 12px 28px -14px rgba(20,24,34,.30);
-  }
-  html[data-platform=windows][data-theme=dark]:not([data-surface=panel]) .quotas .quota-card:hover { box-shadow:0 1px 2px rgba(0,0,0,.3),0 10px 26px -12px rgba(0,0,0,.6); }
-}
-@media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
-  html[data-platform=windows] :is(.card,.stat,.quota-card,#live-sessions) { transition:border-color .18s ease,box-shadow .22s ease,background-color .18s ease; }
-}
 }

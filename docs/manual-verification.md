@@ -96,7 +96,7 @@ Tauri 宿主测试先运行 `node scripts/prepare-wakeup.cjs --debug`，再运�
 
 控件的尺寸、操作、焦点和 CSS 所有权见 [三端控件规格](ui-control-spec.md)。`npm --prefix apps/desktop run lint:css` 与 `node scripts/test-css-rules.mjs` 已接入共享检查；生成令牌与阶段色仍使用原来的同步脚本维护。
 
-`npm --prefix apps/desktop run test:webkit` 覆盖 8 页 × 浅深色 × 中英文 × 默认/最小尺寸，共 64 个组合，截图和清单输出到 `.build/ui-webkit/`。本机 Playwright WebKit 26.5 已通过该矩阵，抽查了最小尺寸的中文总览、英文深色设置页。CI 配置同时安装两个浏览器引擎并保存截图；远端 CI 尚未运行。
+`npm --prefix apps/desktop run test:webkit` 覆盖 9 页 × 浅深色 × 中英文 × 默认/最小尺寸，共 72 个组合，截图和清单输出到 `.build/ui-webkit/`。本机 Playwright WebKit 26.5 已通过该矩阵，抽查了最小尺寸的中文总览、英文深色设置页。CI 配置同时安装两个浏览器引擎并保存截图；远端 CI 尚未运行。
 
 合成数据与预览后端分别保留当日统计、至少 7 日趋势与 365 日热力图，缺少记录的日期补零；显式日期范围内只补该范围。`test-desktop-preview.cjs` 检查这些边界，避免将当日数组复用成年度数据。
 
@@ -201,3 +201,9 @@ AIEYES_OPENCODE_LIVE_REPLY='{"action":"approveAlways"}' \
 | 进行中的 OpenCode 会话 | 列表行出现「指令」按钮；发送后提示已排队；「中断本轮」需两次确认 |
 | 仅有进行中会话时打开后续指令卡片 | 弹窗变宽并随卡片调整高度，关闭卡片后恢复列表尺寸 |
 | 远程只读审批 | 无跳转按钮，说明需回到对应主机的原终端 |
+
+## 2026-12-16 三端一致性补充
+
+`npm --prefix apps/desktop run test:platform-consistency` 在隔离预览中比较 Windows/Linux 默认风格的相同内容，覆盖主窗口／面板、宽／窄尺寸、浅／深色共 16 个场景，检查最终计算样式、横向溢出、0～100 排序、SSH 引用、圆环依赖和全屏隐藏偏好的保存／失败回滚，已接入 `test:ui`。截图与样式记录写入 `.build/ui-unification/`。原生搜索与算法回归分别在 `verify-native-navigation.swift`、`verify-platform-consistency.swift`，后者已接入 `test-native.sh`。另用隔离模拟数据检查原生唤醒卡的浅色／深色窄窗，以及圆环有读数／关闭／示例三种预览，截图保存在 `.build/ui-unification/native/`。
+
+W-05 历史记录验证的是默认自动隐藏行为。本次新增的可选开关仍需真实 Windows 验收：全屏中关闭后立即显示、打开后隐藏；退出全屏后原位恢复且不抢焦点；手动隐藏不被覆盖；重启保留选择。此开关不改变全屏提示音静音规则。浏览器预览与 macOS 上的宿主测试不替代 Windows HWND、Linux GTK／Wayland、多显示器及 DPI 验收。

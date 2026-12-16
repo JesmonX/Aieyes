@@ -81,7 +81,10 @@ function fixture(){
     assert.deepEqual(await page.evaluate(()=>targetsTest.opened),['b','local','login']);
     await page.locator('#target-close').click();
     await page.evaluate(()=>{state.page='settings';state.settingsTab='accounts';renderSettings();});
-    await page.getByText('已登录 1/3 · 使用中 1/3 · 有设备待确认',{exact:true}).waitFor();
+    // Settings account rows show one tag per machine instead of the a/b counts.
+    await page.locator('[data-account-summary="codex:b"] .device-chip').nth(2).waitFor();
+    const chips=await page.locator('[data-account-summary="codex:b"] .device-chip').evaluateAll(rows=>rows.map(row=>row.dataset.state));
+    assert.equal(chips.length,3,'one tag per enabled machine');assert.equal(chips.filter(state=>state==='using').length,1,'the machine using the account says so');assert(chips.includes('pending'),'an unconfirmed machine is marked as such');
     await page.evaluate(()=>{targetsTest.settings.hosts.find(h=>h.id==='offline').enabled=false;AieyesAgentSettings.accept(structuredClone(targetsTest.settings));state.page='agent';render();});
     await page.locator('[data-device-counts="codex:b"]').getByText(/使用中 1\/2/).waitFor();
     await page.evaluate(()=>{targetsTest.settings.hosts.find(h=>h.id==='offline').enabled=true;AieyesAgentSettings.accept(structuredClone(targetsTest.settings));render();});

@@ -194,6 +194,16 @@ struct RemovalRequest: Identifiable { var kind: String, itemID: String, title: S
         self.fetch = fetch ?? { try await reader.call("prices.list") }
     }
     func stop() { pending?.cancel(); reader.stop() }
+    /// Price edits held until "Save & recalculate", keyed by the id the price had when editing began
+    /// (`new:` plus the id for an added price).
+    @Published private(set) var staged: [String: ModelPrice] = [:]
+    func stage(_ price: ModelPrice, key: String) {
+        if prices.first(where: { $0.id == key }) == price { staged.removeValue(forKey: key) } else { staged[key] = price }
+    }
+    func discardStaged() { if !staged.isEmpty { staged = [:] } }
+    func acknowledgeSaved(_ submitted: [String: ModelPrice]) {
+        staged = staged.filter { submitted[$0.key] != $0.value }
+    }
     func replace(_ values: [ModelPrice]) {
         revision += 1
         if prices != values { prices = values; filter() }
@@ -906,6 +916,7 @@ struct AccountFlowResult {
     private var pendingConfigurationSaves = 0
     private var configurationSaveError: String?
     var generalSaveTask: Task<Void, Never>?
+    @Published private(set) var repricePending = false
     @Published private(set) var repricing = false { didSet { scheduleRefreshes() } }
     @Published var settingsMessage: String?
     @Published var settingsValidationField: String?
@@ -934,6 +945,7 @@ struct AccountFlowResult {
     @Published var settingsAgent = "codex"
     @Published var generalPage = "appearance"
     @Published var petSettingsTarget: String?
+    @Published var settingsSearchRequest: SettingsSearchRequest?
     @Published var settingsSection: String?
     var selectedModel: String { get { analysisFilters.model } set { updateAnalysis(\.model, newValue) } }
     var range: Int { get { analysisFilters.days } set { updateAnalysis(\.days, newValue) } }
@@ -1656,15 +1668,15 @@ struct AccountFlowResult {
         } catch { configurationSaveError = error.localizedDescription; message = configurationSaveError; return false }
     }
     func syncPrices() async {
-        guard !busy else { return }; busy = true; activity = L("同步价格"); beginRefresh("prices"); defer { busy = false; activity = "" }
-        do { let _: Acknowledgement = try await engine.call("prices.sync"); await loadPrices(force: true); if let error = priceCatalog.error { throw ClientError.message(error) }; let loaded = await reload(); message = loaded ? L("价格已更新") : message
+        guard !busy, !repricing else { return }; busy = true; activity = L("同步价格"); beginRefresh("prices"); defer { busy = false; activity = "" }
+        do { let _: Acknowledgement = try await engine.call("prices.sync"); repricePending = true; await loadPrices(force: true); if let error = priceCatalog.error { throw ClientError.message(error) }; let loaded = await reload(); message = loaded ? L("价格已更新") : message
             finishRefresh("prices", failures: loaded ? [] : [ActionFailure(action: "prices", name: L("概览"), reason: message ?? L("读取失败"))]) }
         catch { message = error.localizedDescription; finishRefresh("prices", failures: [ActionFailure(action: "prices", name: L("价格"), reason: error.localizedDescription)]) }
     }
     func loadPrices(force: Bool = false) async { await priceCatalog.load(force: force) }
     func referencePrices(model: String? = nil, name: String = "") async {
         guard !busy, !repricing, await saveSettingsDraft(refreshDashboard: false) else { return }
-        busy = true; activity = L("智能引用价格")
+        busy = true; activity = L("自动匹配价格")
         defer { busy = false; activity = "" }
         do {
             var params: [String: Any] = [:]
@@ -1672,7 +1684,7 @@ struct AccountFlowResult {
             let result: PriceReferenceResult = try await engine.call("prices.reference", params: params)
             acceptConfiguration(result.settings)
             await reload()
-            settingsMessage = L("已智能引用 {0} 个模型；{1} 个未匹配；{2} 个已有价格或映射。历史成本可点“保存并重算”更新。" , result.matched, result.unmatched.count, result.skipped)
+            settingsMessage = L("已自动匹配 {0} 个模型；{1} 个未匹配；{2} 个已有价格或映射。" , result.matched, result.unmatched.count, result.skipped)
         } catch { settingsMessage = error.localizedDescription }
     }
     func savePrice(_ price: ModelPrice) async -> Bool {
@@ -1682,20 +1694,41 @@ struct AccountFlowResult {
             await loadPrices(force: true); if let error = priceCatalog.error { throw ClientError.message(L("价格已保存，但刷新失败：") + error) }; await reload(); message = L("已保存价格 · ") + Format.time(Date().timeIntervalSince1970); return true
         } catch { message = error.localizedDescription; return false }
     }
-    func saveAndReprice() async {
+    @discardableResult func saveAndReprice() async -> Bool {
+        guard !repricing, !settingsSaving, !busy else { return false }
         let mapping = (mappingModel, mappingID)
-        guard await saveSettingsDraft(refreshDashboard: false, clearMapping: false) else { return }
-        if await reprice() {
+        let staged = priceCatalog.staged
+        let previousMappings = settings.modelMappings
+        // Validate and commit the mapping before writing any price history.
+        guard await saveSettingsDraft(refreshDashboard: false, clearMapping: false) else { return false }
+        if settings.modelMappings != previousMappings { repricePending = true }
+        repricing = true
+        defer { repricing = false }
+        if !staged.isEmpty {
+            do {
+                let objects = try staged.values.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) }
+                let _: Acknowledgement = try await engine.call("prices.save", params: ["prices": objects])
+                repricePending = true
+                priceCatalog.acknowledgeSaved(staged)
+                await loadPrices(force: true)
+            } catch { settingsMessage = error.localizedDescription; return false }
+        }
+        if await performReprice() {
             if mappingModel == mapping.0 && mappingID == mapping.1 { mappingModel = ""; mappingID = "" }
             settingsMessage = L("已保存并按当前价格重算")
+            return true
         } else {
             settingsMessage = L("配置已保存，重算失败：") + (message ?? L("请重试"))
+            return false
         }
     }
     @discardableResult func reprice() async -> Bool {
         guard !repricing else { return false }; repricing = true
         defer { repricing = false }
-        do { let _: Acknowledgement = try await engine.call("prices.recalculate"); let loaded = await reload(); message = loaded ? L("已按当前价格重算") : L("重算已完成，概览读取失败，请重试查询"); return true }
+        return await performReprice()
+    }
+    private func performReprice() async -> Bool {
+        do { let _: Acknowledgement = try await engine.call("prices.recalculate"); repricePending = false; let loaded = await reload(); message = loaded ? L("已按当前价格重算") : L("重算已完成，概览读取失败，请重试查询"); return true }
         catch { message = error.localizedDescription; return false }
     }
     var updateBlockers: [String] {

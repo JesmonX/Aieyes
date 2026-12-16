@@ -9,8 +9,6 @@ const MAX_GAP: i64 = 300;
 
 pub(crate) fn setup(db: &rusqlite::Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS codex_session_creators(source_id TEXT NOT NULL,session_id TEXT NOT NULL,identity_key TEXT NOT NULL,created_at INTEGER NOT NULL,conflict INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(source_id,session_id));
-        CREATE TABLE IF NOT EXISTS codex_account_timeline(id INTEGER PRIMARY KEY,source_id TEXT NOT NULL,stamp INTEGER NOT NULL,identity_key TEXT NOT NULL,kind TEXT NOT NULL,uncertain_from INTEGER);
-        CREATE INDEX IF NOT EXISTS codex_account_time ON codex_account_timeline(source_id,stamp,id);
         CREATE TABLE IF NOT EXISTS codex_request_limits(source_id TEXT NOT NULL,request_id TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(source_id,request_id));")?;
     // Preserve original amounts and segments; only remove unsupported legacy evidence
     // from the live pool. The rolling projection's update trigger marks these dirty.

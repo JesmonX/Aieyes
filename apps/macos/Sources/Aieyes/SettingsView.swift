@@ -15,12 +15,16 @@ struct SettingsView: View {
         nonmutating set { model.settingsDraft = newValue }
     }
     @State private var autoSaveTask: Task<Void, Never>?
-    @Namespace private var generalChips
     @State private var accountEditor: AgentAccount?
     @State private var accountMachineID: String?
     @State private var accountSection: String?
     @State private var hostEditor: HostEditorRequest?
     @State private var priceEditor: ModelPrice?
+    /// The staging key of the price in the editor; nil for a new price.
+    @State private var priceEditorKey: String?
+    /// Mappings as of the last recalculation; mappings saved since (added, edited or auto-matched)
+    /// still need one, so the save bar counts them.
+    @State private var repricedMappings: [String: String]?
     @AppStorage("aieyes.pet.enabled") private var petEnabled = true
     @AppStorage("aieyes.pet.hideInFullscreen") private var hidePetInFullscreen = true
     @AppStorage(NativePanelKey.panelQuotaStyle.rawValue) private var panelQuotaStyle = QuotaCardStyle.card.rawValue
@@ -78,23 +82,15 @@ struct SettingsView: View {
             if let message = model.message, model.settingsMessage == nil, !message.hasPrefix(L("已保存")) { HStack { Text(L(message)).font(AppFont.secondary).textSelection(.enabled); Spacer(); Button { model.message = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel(L("关闭提示")) }.padding(.horizontal, 22).padding(.bottom, 10) }
             ForEach(model.settings.configurationIssues ?? [], id: \.self) { Text(L($0)).font(AppFont.secondary).foregroundStyle(Palette.warn).textSelection(.enabled).padding(.horizontal, 22) }
             Divider().opacity(0.5)
-            if model.settingsTab == "general" {
-                FlowLayout(spacing: 8) {
-                    ForEach(SettingsIndex.generalPageKeys, id: \.self) { key in
-                        Button(SettingsIndex.generalPageTitle(key)) { model.generalPage = key }
-                            .buttonStyle(.chip(selected: model.generalPage == key, in: generalChips, font: AppFont.body))
-                    }
-                }.motion(.spring, value: model.generalPage).padding(.horizontal, 22).padding(.vertical, 12)
-            }
-            RetainedPageHost(selection: model.settingsTab == "general" ? "general." + model.generalPage : model.settingsTab, active: parentActive || CommandLine.arguments.contains("--render")) { _ in
-                switch model.settingsTab {
+            RetainedPageHost(selection: model.settingsTab == "general" ? "general." + model.generalPage : model.settingsTab, active: parentActive || CommandLine.arguments.contains("--render")) { key in
+                switch key.hasPrefix("general.") ? "general" : key {
                 case "pets": petSelection
                 case "prices": prices
                 case "integrations", "accounts", "codexAuth", "agyAuth": AgentsSettingsView(model: model)
                 case "wakeups": WakeupsView(model: model)
                 case "sources": AgentsSettingsView(model: model)
                 case "servers": servers
-                case "general", "connection": general
+                case "general", "connection": general(page: key.hasPrefix("general.") ? String(key.dropFirst(8)) : model.generalPage)
                 default: AgentsSettingsView(model: model)
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.horizontal, 16).padding(.bottom, 16).disabled(model.repricing || !model.settingsLoaded)
@@ -132,8 +128,9 @@ struct SettingsView: View {
             hostEditor = nil
         } }
         .sheet(isPresented: $importSSH) { SSHConfigImportView(model: model) }
-        .sheet(item: $priceEditor) { price in PriceEditor(price: price) { item in
-            guard await model.savePrice(item) else { throw ClientError.message(model.message ?? L("保存失败")) }
+        // The editor stages its change; the save bar saves all of them and recalculates once.
+        .sheet(item: $priceEditor) { price in PriceEditor(price: price, fixedID: catalog.prices.contains { $0.id == priceEditorKey }) { item in
+            catalog.stage(item, key: priceEditorKey ?? "new:" + item.id)
             priceEditor = nil
         } }
     }
@@ -218,7 +215,14 @@ struct SettingsView: View {
                 // Every row reserves the wider label so the switch columns line up.
                 Button { editHost(host) } label: { ZStack { Text(L("监控设置")).hidden(); Text(L("编辑")).hidden(); Text(local ? L("监控设置") : L("编辑")) } }.accessibilityLabel(L("编辑") + name)
                 if local { Color.clear.frame(width: 20, height: 20).accessibilityHidden(true) }
-                else { Button { removal = model.removalRequest("host", id: host.id) } label: { Image(systemName: "minus.circle").frame(width: 20, height: 20) }.buttonStyle(.borderless).foregroundStyle(Palette.danger).help(L("移除主机")).accessibilityLabel(L("移除服务器 ") + name) }
+                else {
+                    Menu {
+                        Button(L("复制 SSH 命令")) { Pasteboard.copy(host.sshCommand) }
+                        Button(L("移除主机"), role: .destructive) { removal = model.removalRequest("host", id: host.id) }
+                    } label: { Image(systemName: "ellipsis").frame(width: 20, height: 20) }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .help(L("更多操作")).accessibilityLabel(L("更多操作") + " · " + name)
+                }
             }.fixedSize()
         }.layoutPriority(1)
         return Group {
@@ -236,7 +240,47 @@ struct SettingsView: View {
     }
     private func openGapPrice(_ gap: PricingGap) {
         let id = model.settings.modelMappings[gap.model] ?? gap.priceId ?? gap.model
-        priceEditor = model.prices.first(where: { $0.id == id }) ?? ModelPrice(id: id, name: gap.model)
+        if let saved = model.prices.first(where: { $0.id == id }) { editPrice(saved, key: id) }
+        else { editPrice(catalog.staged["new:" + id] ?? ModelPrice(id: id, name: gap.model), key: "new:" + id) }
+    }
+    /// Opens the editor on a price, showing an unsaved edit of it when there is one.
+    private func editPrice(_ price: ModelPrice, key: String?) {
+        priceEditorKey = key
+        priceEditor = key.flatMap { catalog.staged[$0] } ?? price
+    }
+    /// Unsaved price edits plus mappings that changed since the last recalculation.
+    private var pendingPriceChanges: Int {
+        let base = repricedMappings ?? model.settings.modelMappings
+        return catalog.staged.count + Set(draft.modelMappings.keys).union(base.keys).filter { draft.modelMappings[$0] != base[$0] }.count
+    }
+    private var discardablePriceChanges: Bool { !catalog.staged.isEmpty || draft.modelMappings != model.settings.modelMappings }
+    private func discardPriceChanges() {
+        catalog.discardStaged()
+        draft.modelMappings = model.settings.modelMappings
+    }
+    private func saveAndReprice() async -> Bool {
+        let saved = await model.saveAndReprice()
+        if saved { repricedMappings = model.settings.modelMappings }
+        return saved
+    }
+    private var showPriceBar: Bool { pendingPriceChanges > 0 || model.repricePending }
+    private var priceSaveBar: some View {
+        HStack(spacing: 12) {
+            Circle().fill(Palette.accent).frame(width: 7, height: 7).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(discardablePriceChanges ? L("{0} 项价格已修改", pendingPriceChanges) : L("价格或映射已更新")).font(.system(size: DesignTokens.fontSecondary, weight: DesignTokens.weightStrong))
+                Text(discardablePriceChanges ? L("保存后按新价格重算历史 API 等价成本") : L("历史 API 等价成本仍按旧价格计算，重算后更新")).font(AppFont.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            if discardablePriceChanges { Button(L("放弃修改")) { discardPriceChanges() }.disabled(model.repricing || model.settingsSaving) }
+            Button(model.repricing ? L("重算中…") : discardablePriceChanges ? L("保存并重算") : L("重算历史成本")) { Task { _ = await saveAndReprice() } }
+                .buttonStyle(.aieyesPrimary).disabled(model.busy || model.settingsSaving || model.repricing).accessibilityIdentifier("save-and-reprice")
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: DesignTokens.radiusOverlay))
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.radiusOverlay).strokeBorder(Palette.cardBorder))
+        .padding(.horizontal, 16).padding(.bottom, 12)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
     }
     private var unresolvedPricingGaps: [PricingGap] {
         model.dashboard.pricingGaps.filter { !$0.resolved(prices: model.prices, mappings: model.settings.modelMappings) }
@@ -245,15 +289,14 @@ struct SettingsView: View {
         ScrollViewReader { reader in ScrollView { LazyVStack(alignment: .leading, spacing: 14) {
             HStack {
                 SearchField(prompt: L("搜索模型"), text: $catalog.query).frame(minWidth: 160, maxWidth: .infinity)
-                Button(L("智能引用")) { Task { await model.referencePrices() } }.disabled(model.busy || model.settingsSaving || model.quotaBusy)
+                Button(L("自动匹配价格")) { Task { await referencePrices() } }.disabled(model.busy || model.settingsSaving || model.quotaBusy)
                 Button(L("同步 OpenRouter")) { Task { await model.syncPrices() } }.disabled(model.busy || model.quotaBusy)
-                Button(L("添加价格")) { priceEditor = ModelPrice() }
+                Button(L("添加价格")) { editPrice(ModelPrice(), key: nil) }
             }
             HStack {
                 Text(L("USD / 百万 Token")).font(AppFont.secondary).foregroundStyle(.secondary)
                 Spacer()
-                HelpNote(title: L("智能引用与重算"), text: L("智能引用按 ID、名称和版本匹配，未知供应商优先官方价格；无版本可匹配 latest，未标注 batch 不引用 batch。“保存并重算”更新历史成本。"))
-                Button(model.repricing ? L("重算中…") : L("保存并重算")) { Task { await model.saveAndReprice() } }.disabled(model.settingsSaving || model.repricing).accessibilityIdentifier("save-and-reprice")
+                HelpNote(title: L("自动匹配价格与重算"), text: L("自动匹配价格按 ID、名称和版本匹配，未知供应商优先官方价格；无版本可匹配 latest，未标注 batch 不引用 batch。修改过的价格先标为“已修改”，在底部保存栏选“保存并重算”后才更新历史成本。"))
             }
             if !unresolvedPricingGaps.isEmpty {
                 Section(L("待计价模型")) {
@@ -262,7 +305,7 @@ struct SettingsView: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 4) { Text(gap.model).font(.system(size: DesignTokens.fontSecondary, weight: DesignTokens.weightMedium)); Text(L("缺少{0} · {1} Token" , gap.missing, Format.compact(gap.unpricedTokens))).font(AppFont.secondary).foregroundStyle(.secondary) }
                                 Spacer()
-                                Button(L("智能引用")) { Task { await model.referencePrices(model: gap.model) } }.disabled(model.busy || model.settingsSaving)
+                                Button(L("自动匹配价格")) { Task { await referencePrices(model: gap.model) } }.disabled(model.busy || model.settingsSaving)
                                 Button(L("映射")) { mappingSectionExpanded = true; mappingModel = gap.model; mappingID = model.settings.modelMappings[gap.model] ?? gap.priceId ?? ""; reader.scrollTo("model-mapping", anchor: .top); mappingFocused = true }
                                 Button(L("补充价格")) { openGapPrice(gap) }
                             }
@@ -290,16 +333,34 @@ struct SettingsView: View {
             if let error = catalog.error {
                 HStack { ErrorNotice(message: error).foregroundStyle(Palette.warn); Spacer(); Button(L("重试读取")) { Task { await catalog.load(force: true) } } }.font(AppFont.secondary)
             }
+            let references = Dictionary(draft.modelMappings.values.map { ($0, 1) }, uniquingKeysWith: +)
             LazyVStack(spacing: 8) {
-                ForEach(catalog.filtered) { price in
-                    PriceCatalogRow(price: price, map: { mappingSectionExpanded = true; mappingID = price.id; reader.scrollTo("model-mapping", anchor: .top); mappingFocused = true }, edit: { priceEditor = price }).equatable()
+                // Added prices that are not saved yet lead the list; edited rows show the new values.
+                ForEach(catalog.staged.keys.filter { $0.hasPrefix("new:") }.sorted(), id: \.self) { key in
+                    if let price = catalog.staged[key] {
+                        PriceCatalogRow(price: price, edited: true, references: references[price.id] ?? 0, map: { mapPrice(price.id, reader: reader) }, edit: { editPrice(price, key: key) }).equatable()
+                    }
+                }
+                ForEach(catalog.filtered) { saved in
+                    let price = catalog.staged[saved.id] ?? saved
+                    PriceCatalogRow(price: price, original: catalog.staged[saved.id] == nil ? nil : saved, edited: catalog.staged[saved.id] != nil, references: references[price.id] ?? 0, map: { mapPrice(price.id, reader: reader) }, edit: { editPrice(saved, key: saved.id) }).equatable()
                 }
             }
             if !catalog.loading && catalog.error == nil && catalog.filtered.isEmpty {
                 Text(catalog.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? L("同步模型价格") : L("无匹配模型")).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding()
             }
-        }.padding(16) }.textFieldStyle(.aieyes) }
+        }.padding(16).padding(.bottom, showPriceBar ? 72 : 0) }.textFieldStyle(.aieyes) }
+        .overlay(alignment: .bottom) { if showPriceBar { priceSaveBar } }
+        .motion(.expand, value: showPriceBar)
+        .updateDraftGuard(L("模型价格"), snapshot: draftSnapshot(Array(catalog.staged.values)), dirty: !catalog.staged.isEmpty, saving: model.repricing, save: { await saveAndReprice() }, discard: { catalog.discardStaged() })
+        .onAppear { if repricedMappings == nil && model.settingsLoaded { repricedMappings = model.settings.modelMappings } }
+        .onChange(of: model.settingsLoaded) { _, loaded in if loaded && repricedMappings == nil { repricedMappings = model.settings.modelMappings } }
     }
+    private func mapPrice(_ id: String, reader: ScrollViewProxy) {
+        mappingSectionExpanded = true; mappingID = id; reader.scrollTo("model-mapping", anchor: .top); mappingFocused = true
+    }
+    /// Auto-matching saves its mappings at once; the save bar then offers the recalculation they need.
+    private func referencePrices(model name: String? = nil) async { await model.referencePrices(model: name) }
     private func refreshInterval(_ label: String, value: Binding<Int>, field: String) -> some View {
         LabeledContent(label) {
             HStack(spacing: 8) {
@@ -369,40 +430,55 @@ struct SettingsView: View {
         }.padding(.top, 12)
     }
 
-    private var general: some View {
+    private func general(page: String) -> some View {
+        // Pages sit in a grouped list beside the form; a narrow window falls back to one menu above it.
+        GeometryReader { outer in
+        let narrow = outer.size.width < 640
         HStack(alignment: .top, spacing: 12) {
-
-            GeometryReader { viewport in Form {
-            if model.generalPage == "appearance" {
+            if !narrow { GeneralPageSidebar(selection: $model.generalPage).frame(width: 164) }
+            VStack(alignment: .leading, spacing: 8) {
+            if narrow {
+                Picker(L("页面"), selection: $model.generalPage) {
+                    ForEach(SettingsIndex.generalPageGroups, id: \.title) { group in
+                        Section(L(group.title)) { ForEach(group.pages, id: \.self) { Text(SettingsIndex.generalPageTitle($0)).tag($0) } }
+                    }
+                }.labelsHidden().fixedSize().padding(.leading, 8)
+            }
+            GeometryReader { viewport in ScrollViewReader { reader in Form {
+            if page == "appearance" {
             Section(L("界面")) {
                 Picker(L("语言"), selection: Binding(get: { model.settingsDraft.appearance?.language ?? AieyesLocale.language }, set: { value in var appearance = model.settingsDraft.appearance ?? AppearanceSettings(); appearance.language = value; model.settingsDraft.appearance = appearance })) {
                     Text(verbatim: "简体中文").tag("zh-CN"); Text(verbatim: "English").tag("en")
+                }.settingsSearchTarget("语言")
+                LabeledContent(L("主题")) {
+                    SymbolSegmentedControl(segments: ThemeChoice.all, selection: Binding(get: { model.settingsDraft.appearance?.theme ?? "system" }, set: { value in var appearance = model.settingsDraft.appearance ?? AppearanceSettings(); appearance.theme = value; model.settingsDraft.appearance = appearance }), accessibilityLabel: L("主题")).settingsSearchTarget("主题")
                 }
-                Picker(L("主题"), selection: Binding(get: { model.settingsDraft.appearance?.theme ?? "system" }, set: { value in var appearance = model.settingsDraft.appearance ?? AppearanceSettings(); appearance.theme = value; model.settingsDraft.appearance = appearance })) {
-                    Text(L("跟随系统")).tag("system"); Text(L("浅色")).tag("light"); Text(L("深色")).tag("dark")
-                }
-                Picker(L("强调色"), selection: Binding(get: { model.settingsDraft.appearance?.accent ?? "system" }, set: { value in var appearance = model.settingsDraft.appearance ?? AppearanceSettings(); appearance.accent = value; model.settingsDraft.appearance = appearance })) {
-                    Text(L("跟随系统")).tag("system"); Text(L("靛蓝")).tag("indigo"); Text(L("蓝")).tag("blue"); Text(L("青绿")).tag("teal"); Text(L("紫")).tag("purple")
+                LabeledContent(L("强调色")) {
+                    AccentSwatches(selection: Binding(get: { model.settingsDraft.appearance?.accent ?? "system" }, set: { value in var appearance = model.settingsDraft.appearance ?? AppearanceSettings(); appearance.accent = value; model.settingsDraft.appearance = appearance })).settingsSearchTarget("强调色")
                 }
             }
             Section(L("账户额度")) {
-                Picker(L("面板额度样式"), selection: $panelQuotaStyle) { ForEach(QuotaCardStyle.allCases) { Text($0.title).tag($0.rawValue) } }
-                Picker(L("主窗口额度样式"), selection: $detailQuotaStyle) { ForEach(QuotaCardStyle.allCases) { Text($0.title).tag($0.rawValue) } }
+                LabeledContent(L("面板额度样式")) { QuotaStyleThumbnails(selection: $panelQuotaStyle).settingsSearchTarget("面板额度样式") }
+                LabeledContent(L("主窗口额度样式")) { QuotaStyleThumbnails(selection: $detailQuotaStyle).settingsSearchTarget("主窗口额度样式") }
             }
             Section(L("图表")) {
                 Picker(L("图表配色"), selection: Binding(get: { model.settingsDraft.appearance?.chartPalette ?? "classic" }, set: { value in var appearance = model.settingsDraft.appearance ?? AppearanceSettings(); appearance.chartPalette = value; model.settingsDraft.appearance = appearance })) {
                     ForEach(Palette.chartPresets, id: \.id) { Text(L($0.name)).tag($0.id) }
-                }
+                }.settingsSearchTarget("图表配色")
                 Picker(L("图表对比度"), selection: Binding(get: { model.settingsDraft.appearance?.chartContrast ?? "high" }, set: { value in var appearance = model.settingsDraft.appearance ?? AppearanceSettings(); appearance.chartContrast = value; model.settingsDraft.appearance = appearance })) {
                     Text(L("高对比度")).tag("high"); Text(L("柔和")).tag("low")
-                }
+                }.settingsSearchTarget("图表对比度")
                 ChartPalettePreview(preset: model.settingsDraft.appearance?.chartPalette ?? "classic", contrast: model.settingsDraft.appearance?.chartContrast ?? "high")
             }
             Section(L("菜单栏")) {
                 HelpNote(title: L("菜单栏"), text: L("菜单栏显示今日全部数据，独立于页面筛选。"))
-                Picker(L("显示内容"), selection: $model.settingsDraft.menuMetric) { Text(L("图标")).tag("icon"); Text(L("今日全部 Token")).tag("tokens"); Text(L("首个账户剩余额度")).tag("quota"); Text(L("首台服务器 CPU")).tag("cpu") }
+                Picker(L("显示内容"), selection: $model.settingsDraft.menuMetric) { Text(L("图标")).tag("icon"); Text(L("今日全部 Token")).tag("tokens"); Text(L("首个账户剩余额度")).tag("quota"); Text(L("首台服务器 CPU")).tag("cpu") }.settingsSearchTarget("菜单栏")
                 Toggle(L("菜单栏图标显示额度圆环"), isOn: menuRingBinding(\.enabled))
-                if model.settingsDraft.menuQuotaRing?.enabled ?? true {
+                Group {
+                    if model.settingsDraft.menuQuotaRing?.enabled == false {
+                        Label(L("开启上方开关后可使用以下选项"), systemImage: "info.circle")
+                            .font(AppFont.secondary).foregroundStyle(.secondary)
+                    }
                     ForEach(0..<2, id: \.self) { slot in
                         Picker(slot == 0 ? L("圆环旁第一个值") : L("圆环旁第二个值"), selection: menuRingValue(slot)) {
                             Text(L("不显示")).tag("")
@@ -410,21 +486,22 @@ struct SettingsView: View {
                         }
                     }
                     Text(L("圆环取首个账户：上半圈 5h，下半圈 7d。可在「面板 → 账户顺序」调整首个账户。")).font(AppFont.secondary).foregroundStyle(.secondary)
-                }
+                }.disabled(model.settingsDraft.menuQuotaRing?.enabled == false)
+                MenuRingPreview(model: model)
             }
             }
-            if model.generalPage == "panel" {
+            if page == "panel" {
             Section(L("面板")) {
-                Picker(L("面板宽度"), selection: $panelWidth) { ForEach(PanelWidth.allCases) { Text($0.title).tag($0.rawValue) } }
+                Picker(L("面板宽度"), selection: $panelWidth) { ForEach(PanelWidth.allCases) { Text($0.title).tag($0.rawValue) } }.settingsSearchTarget("面板宽度")
                 Text(L("紧凑宽度为 360，标准宽度为 450；屏幕放不下时面板自动收窄。")).font(AppFont.secondary).foregroundStyle(.secondary)
             }
-            Section(L("面板显示账户")) { PanelAccountsView(model: model) }
-            Section(L("账户顺序")) { QuotaOrderView(model: model) }
+            Section(L("面板显示账户")) { PanelAccountsView(model: model).settingsSearchTarget("面板显示账户") }
+            Section(L("账户顺序")) { QuotaOrderView(model: model).settingsSearchTarget("账户顺序") }
             }
-            if model.generalPage == "system" { SystemIntegrationSettings() }
-            if model.generalPage == "webhooks" { WebhookSettingsView(model: model, service: model.outbound) }
-            if model.generalPage == "channels" { ChatChannelSettingsView(service: model.channels) }
-            if model.generalPage == "desktop" {
+            if page == "system" { SystemIntegrationSettings() }
+            if page == "webhooks" { WebhookSettingsView(model: model, service: model.outbound) }
+            if page == "channels" { ChatChannelSettingsView(service: model.channels) }
+            if page == "desktop" {
             Section(L("等待输入快捷交互")) {
                 PetInteractionSettingsView(store: model.interaction)
             }
@@ -432,7 +509,7 @@ struct SettingsView: View {
                 Toggle(L("额度恢复后自动继续会话（Beta）"), isOn: Binding(
                     get: { model.settingsDraft.quotaAutoResume ?? false },
                     set: { model.settingsDraft.quotaAutoResume = $0 }
-                ))
+                )).settingsSearchTarget("额度恢复后自动继续会话（Beta）")
                 if model.settingsDraft.quotaAutoResume == true, !SessionChannelAutomation.installed.isEmpty {
                     Button(L("授权终端自动化")) { Task { await SessionChannelAutomation.authorize() } }
                 }
@@ -444,7 +521,7 @@ struct SettingsView: View {
                 Toggle(L("Codex / Antigravity 失败后自动继续（开发版）"), isOn: Binding(
                     get: { model.settingsDraft.codexFailureAutoResume ?? false },
                     set: { model.settingsDraft.codexFailureAutoResume = $0 }
-                ))
+                )).settingsSearchTarget("Codex / Antigravity 失败后自动继续（开发版）")
                 if model.settingsDraft.codexFailureAutoResume == true, !SessionChannelAutomation.installed.isEmpty {
                     Button(L("授权终端自动化")) { Task { await SessionChannelAutomation.authorize() } }
                 }
@@ -453,16 +530,17 @@ struct SettingsView: View {
             }
             #endif
             }
-            if model.generalPage == "refresh" {
+            if page == "storage" { StorageSettings(engine: model.engine, hosts: draft.hosts).settingsSearchTarget("存储空间") }
+            if page == "refresh" {
             Section(L("刷新")) {
-                refreshInterval(L("额度查询"), value: $model.settingsDraft.refreshSeconds, field: "quota")
+                refreshInterval(L("额度查询"), value: $model.settingsDraft.refreshSeconds, field: "quota").settingsSearchTarget("额度查询", focusesControl: false)
                 if model.agentConfigurations.contains(where: { ["qoder", "qoder-cn"].contains($0.provider) && $0.enabled }) { Text(L("Qoder 系列额度查询会启动对应 CLI，最少每 10 分钟一次")).font(AppFont.secondary).foregroundStyle(.secondary) }
-                refreshInterval(L("日志同步"), value: $model.settingsDraft.historyInterval, field: "history")
-                refreshInterval(L("服务器前台"), value: $model.settingsDraft.foregroundInterval, field: "foreground")
-                refreshInterval(L("服务器后台"), value: $model.settingsDraft.serverRefreshSeconds, field: "background")
+                refreshInterval(L("日志同步"), value: $model.settingsDraft.historyInterval, field: "history").settingsSearchTarget("日志同步", focusesControl: false)
+                refreshInterval(L("服务器前台"), value: $model.settingsDraft.foregroundInterval, field: "foreground").settingsSearchTarget("服务器前台", focusesControl: false)
+                refreshInterval(L("服务器后台"), value: $model.settingsDraft.serverRefreshSeconds, field: "background").settingsSearchTarget("服务器后台", focusesControl: false)
             }
             Section(L("历史记录")) {
-                Toggle(L("精确计数"), isOn: Binding(get: { model.settingsDraft.preciseCounting == true }, set: { model.settingsDraft.preciseCounting = $0 }))
+                Toggle(L("精确计数"), isOn: Binding(get: { model.settingsDraft.preciseCounting == true }, set: { model.settingsDraft.preciseCounting = $0 })).settingsSearchTarget("精确计数")
                 HStack { Text(L("去除可识别的继承重复用量")).font(AppFont.secondary).foregroundStyle(.secondary); HelpNote(title: L("精确计数"), text: L("为所有 Agent 去除可识别的 fork 和继承历史重复用量。关闭时按各会话计入；修改后在下次同步自动重算。")) }
                 if model.settings.preciseCounting == true {
                     ForEach(model.dashboard.sources.filter { $0.enabled && !($0.status?.forkHistoryIssues ?? []).isEmpty }) { source in
@@ -475,7 +553,7 @@ struct SettingsView: View {
                     }
                 }
                 HStack {
-                    Button(model.rescanning ? L("全量重扫中…") : L("全量重扫")) { confirmRescan = true }
+                    Button(model.rescanning ? L("全量重扫中…") : L("全量重扫")) { confirmRescan = true }.settingsSearchTarget("全量重扫")
                         .disabled(model.busy || model.quotaBusy || model.settingsSaving || !model.estimateBusy.isEmpty)
                     RefreshIndicator(model: model, key: "rescan")
                     HelpNote(title: L("历史用量"), text: L("用量按 Agent 统计，已删除账户的历史用量仍计入总量。"))
@@ -484,7 +562,7 @@ struct SettingsView: View {
                 if let result = model.rescanMessage { Text(result).font(AppFont.secondary).foregroundStyle(model.rescanFailed ? Palette.warn : Color.secondary).textSelection(.enabled) }
             }
             }
-            if model.generalPage == "network" {
+            if page == "network" {
             Section(L("网络代理")) {
                 ProxyFields(proxy: $model.settingsDraft.proxy, testURLs: model.settingsDraft.proxyTestUrls)
                 DisclosureGroup(L("测试选项")) {
@@ -495,23 +573,192 @@ struct SettingsView: View {
                 }
             }
             }
-            if model.generalPage == "notifications" {
+            if page == "notifications" {
                 QuotaNotificationSettingsView(model: model, service: model.resetNotifications)
                 ServerAlertSettingsSection(model: model)
             }
-            if model.generalPage == "advanced" {
+            if page == "advanced" {
             Section(L("账户额度")) {
-                Toggle(L("隐藏免费账户的额度卡片"), isOn: Binding(get: { model.settingsDraft.hideFreeQuotaCards == true }, set: { model.settingsDraft.hideFreeQuotaCards = $0 }))
+                Toggle(L("隐藏免费账户的额度卡片"), isOn: Binding(get: { model.settingsDraft.hideFreeQuotaCards == true }, set: { model.settingsDraft.hideFreeQuotaCards = $0 })).settingsSearchTarget("隐藏免费账户的额度卡片")
                 HStack { Text(L("主窗口与面板都不显示免费账户的额度卡片")).font(AppFont.secondary).foregroundStyle(.secondary); HelpNote(title: L("隐藏免费账户的额度卡片"), text: L("适用于所有有付费套餐的 Agent。服务商返回免费套餐时隐藏该账户的额度卡片；套餐未知或读取失败时照常显示。隐藏的账户仍会查询额度，升级后自动显示。")) }
             }
-            Section(L("后台采样")) { SamplingManagementView(model: model) }
+            Section(L("后台采样")) { SamplingManagementView(model: model).settingsSearchTarget("后台采样") }
             }
-            if model.generalPage == "updates" { Section(L("更新")) { UpdateSettingsView(); if ReleaseNotes.bundled != nil { Button(L("查看本次更新")) { model.openWhatsNew() } } }; Section(L("关于")) { Text("Aieyes").font(AppFont.section); Link(L("项目主页"), destination: URL(string: "https://github.com/JesmonX/Aieyes")!) } }
+            if page == "updates" { Section(L("更新")) { UpdateSettingsView().settingsSearchTarget("检查更新"); if ReleaseNotes.bundled != nil { Button(L("查看本次更新")) { model.openWhatsNew() }.settingsSearchTarget("本次更新") } }; Section(L("关于")) { Text("Aieyes").font(AppFont.section); Link(L("项目主页"), destination: URL(string: "https://github.com/JesmonX/Aieyes")!) } }
             }.formStyle(AdaptiveGroupedFormStyle()).background(OverlayScrollStyle()).environment(\.petPreviewViewport, viewport.frame(in: .global))
+                .settingsSearchScope(model: model, page: page, reader: reader) { title in
+                    if let field = ["额度查询":"quota", "日志同步":"history", "服务器前台":"foreground", "服务器后台":"background"][title] { generalField = field }
+                }
+            } }
             }
+        }
         }.padding(.top, 12)
     }
 }
+
+/// General settings pages as a grouped list: Interface, Alerts & delivery, System, About.
+private struct GeneralPageSidebar: View {
+    @Binding var selection: String
+    @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
+    var body: some View {
+        let _ = interfaceLanguage
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(SettingsIndex.generalPageGroups.enumerated()), id: \.offset) { index, group in
+                    Text(L(group.title)).font(AppFont.caption).foregroundStyle(.secondary)
+                        .padding(.horizontal, 10).padding(.top, index == 0 ? 0 : 12).padding(.bottom, 2)
+                        .accessibilityAddTraits(.isHeader)
+                    ForEach(group.pages, id: \.self) { key in
+                        Button { selection = key } label: {
+                            Text(SettingsIndex.generalPageTitle(key)).lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 10).padding(.vertical, 5)
+                                .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radiusControl))
+                        }.buttonStyle(GeneralPageRowStyle(selected: selection == key))
+                            .accessibilityAddTraits(selection == key ? .isSelected : [])
+                    }
+                }
+            }.padding(.vertical, 4).padding(.leading, 8)
+        }.scrollIndicators(.never)
+    }
+}
+/// A selected page has the soft accent fill; others show a light fill while pressed.
+private struct GeneralPageRowStyle: ButtonStyle {
+    var selected: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(selected ? AppFont.body.weight(.medium) : AppFont.body)
+            .foregroundStyle(selected ? Palette.accent : Color.primary)
+            .background(RoundedRectangle(cornerRadius: DesignTokens.radiusControl).fill(selected ? Palette.accent.opacity(DesignTokens.controlTintOpacity) : configuration.isPressed ? Color.primary.opacity(0.08) : .clear))
+    }
+}
+
+/// The three themes with their symbols, for the segmented control.
+private enum ThemeChoice {
+    static var all: [(key: String, title: String, symbol: String)] {
+        [("system", L("跟随系统"), "circle.lefthalf.filled"), ("light", L("浅色"), "sun.max"), ("dark", L("深色"), "moon")]
+    }
+}
+
+/// An AppKit segmented control whose segments show a symbol and a title together, which a SwiftUI
+/// segmented picker does not.
+private struct SymbolSegmentedControl: NSViewRepresentable {
+    var segments: [(key: String, title: String, symbol: String)]
+    @Binding var selection: String
+    var accessibilityLabel: String
+    final class Coordinator: NSObject {
+        var keys: [String] = []
+        var selection: Binding<String>
+        init(_ selection: Binding<String>) { self.selection = selection }
+        @MainActor @objc func choose(_ sender: NSSegmentedControl) {
+            guard keys.indices.contains(sender.selectedSegment) else { return }
+            selection.wrappedValue = keys[sender.selectedSegment]
+        }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator($selection) }
+    func makeNSView(context: Context) -> NSSegmentedControl {
+        let control = NSSegmentedControl()
+        control.trackingMode = .selectOne
+        control.target = context.coordinator
+        control.action = #selector(Coordinator.choose(_:))
+        return control
+    }
+    func updateNSView(_ control: NSSegmentedControl, context: Context) {
+        context.coordinator.selection = $selection
+        context.coordinator.keys = segments.map(\.key)
+        control.segmentCount = segments.count
+        control.setAccessibilityLabel(accessibilityLabel)
+        for (index, segment) in segments.enumerated() {
+            control.setLabel(segment.title, forSegment: index)
+            control.setImage(NSImage(systemSymbolName: segment.symbol, accessibilityDescription: nil), forSegment: index)
+            control.setImageScaling(.scaleProportionallyDown, forSegment: index)
+            control.setWidth(0, forSegment: index)
+        }
+        control.selectedSegment = segments.firstIndex { $0.key == selection } ?? -1
+        control.isEnabled = context.environment.isEnabled
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSSegmentedControl, context: Context) -> CGSize? { nsView.intrinsicContentSize }
+}
+
+/// Accent colors as swatches; the system choice is the multicolor ring macOS uses for it.
+private struct AccentSwatches: View {
+    @Binding var selection: String
+    private var choices: [(key: String, title: String)] { [("system", L("跟随系统")), ("indigo", L("靛蓝")), ("blue", L("蓝")), ("teal", L("青绿")), ("purple", L("紫"))] }
+    @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
+    var body: some View {
+        let _ = interfaceLanguage
+        HStack(spacing: 8) {
+            ForEach(choices, id: \.key) { choice in
+                let selected = selection == choice.key
+                Button { selection = choice.key } label: {
+                    swatch(choice.key).frame(width: 16, height: 16)
+                        .padding(3)
+                        .overlay(Circle().strokeBorder(selected ? Color.primary.opacity(0.55) : .clear, lineWidth: 1.5))
+                        .contentShape(Circle())
+                }.buttonStyle(.plain).help(choice.title)
+                    .accessibilityLabel(choice.title).accessibilityAddTraits(selected ? .isSelected : [])
+            }
+            Text(choices.first { $0.key == selection }?.title ?? L("跟随系统")).font(AppFont.caption).foregroundStyle(.secondary).frame(minWidth: 48, alignment: .leading)
+        }.accessibilityElement(children: .contain).accessibilityLabel(L("强调色"))
+    }
+    @ViewBuilder private func swatch(_ key: String) -> some View {
+        if key == "system" {
+            Circle().fill(AngularGradient(colors: [.red, .orange, .yellow, .green, .blue, .purple, .red], center: .center))
+                .overlay(Circle().fill(Color(nsColor: .controlAccentColor)).padding(4))
+        } else {
+            Circle().fill(Palette.accent(named: key))
+        }
+    }
+}
+
+/// Quota card styles as small pictures of each layout, so the choice shows what it looks like.
+private struct QuotaStyleThumbnails: View {
+    @Binding var selection: String
+    @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
+    var body: some View {
+        let _ = interfaceLanguage
+        HStack(spacing: 8) {
+            ForEach(QuotaCardStyle.allCases) { style in
+                let selected = (QuotaCardStyle(rawValue: selection) ?? .card) == style
+                Button { selection = style.rawValue } label: {
+                    VStack(spacing: 4) {
+                        picture(style).frame(width: 46, height: 24).foregroundStyle(selected ? Palette.accent : Color.secondary)
+                        Text(style.title).font(AppFont.caption).foregroundStyle(selected ? Color.primary : Color.secondary).lineLimit(1)
+                    }
+                    .frame(width: 64).padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: DesignTokens.radiusControl).fill(selected ? Palette.accent.opacity(DesignTokens.controlTintOpacity) : Color.primary.opacity(0.03)))
+                    .overlay(RoundedRectangle(cornerRadius: DesignTokens.radiusControl).strokeBorder(selected ? Palette.accent : Palette.cardBorder, lineWidth: selected ? 1.5 : 1))
+                    .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radiusControl))
+                }.buttonStyle(.plain).help(style.help)
+                    .accessibilityLabel(style.help).accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+    }
+    @ViewBuilder private func picture(_ style: QuotaCardStyle) -> some View {
+        switch style {
+        case .card:
+            VStack(alignment: .leading, spacing: 4) {
+                Capsule().frame(width: 24, height: 3)
+                Capsule().opacity(0.45).frame(height: 3)
+                Capsule().opacity(0.45).frame(width: 34, height: 3)
+            }.padding(4).overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(lineWidth: 1).opacity(0.5))
+        case .dial:
+            HStack(spacing: 6) {
+                ForEach(0..<2, id: \.self) { index in
+                    Circle().trim(from: 0.12, to: index == 0 ? 0.88 : 0.6).stroke(style: StrokeStyle(lineWidth: 2.5, lineCap: .round)).rotationEffect(.degrees(90)).frame(width: 16, height: 16)
+                }
+            }
+        case .tile:
+            HStack(spacing: 4) {
+                ForEach(0..<2, id: \.self) { _ in
+                    Circle().stroke(lineWidth: 2).frame(width: 8, height: 8).frame(width: 18, height: 18)
+                        .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(lineWidth: 1).opacity(0.5))
+                }
+            }
+        }
+    }
+}
+
 
 private struct ExistingMappingRow: View {
     @SurfaceModel var model: AppModel
@@ -562,22 +809,41 @@ private struct ExistingMappingRow: View {
 }
 
 struct PriceCatalogRow: View, Equatable {
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.price == rhs.price }
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.price == rhs.price && lhs.original == rhs.original && lhs.edited == rhs.edited && lhs.references == rhs.references }
     let price: ModelPrice
+    /// The saved price an unsaved edit replaces; its values show before the arrows.
+    var original: ModelPrice? = nil
+    var edited = false
+    /// Model names from the logs that point at this price.
+    var references = 0
     var map: () -> Void
     var edit: () -> Void
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
+    private func value(_ key: KeyPath<ModelPrice, Double?>) -> String {
+        let next = price[keyPath: key].map { Format.money($0 * 1e6) } ?? "—"
+        guard let original, original[keyPath: key] != price[keyPath: key] else { return next }
+        return (original[keyPath: key].map { Format.money($0 * 1e6) } ?? "—") + " → " + next
+    }
     var body: some View {
         let _ = interfaceLanguage;
         HStack {
             VStack(alignment: .leading, spacing: 4) {
-                Text(price.id).font(AppFont.body).lineLimit(1).help(price.id)
-                Text(L("输入 {0} · 输出 {1} / 百万 Token" , price.input.map { Format.money($0 * 1e6) } ?? "—", price.output.map { Format.money($0 * 1e6) } ?? "—")).font(AppFont.secondary).foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text(price.id).font(AppFont.body).lineLimit(1).help(price.id)
+                    if references > 0 {
+                        Text(L("{0} 个模型名引用", references)).font(AppFont.caption).foregroundStyle(.secondary).lineLimit(1)
+                            .padding(.horizontal, 6).padding(.vertical, 1).overlay(Capsule().strokeBorder(Palette.cardBorder)).fixedSize()
+                    }
+                }
+                Text(L("输入 {0} · 输出 {1} / 百万 Token" , value(\.input), value(\.output))).font(AppFont.secondary).foregroundStyle(.secondary).lineLimit(1)
+                if edited { Text(L("已修改")).font(AppFont.caption).foregroundStyle(Palette.accent) }
             }
             Spacer()
-            Button(L("一键映射"), action: map)
+            Button(L("映射模型名…"), action: map).help(L("把日志里的其他模型名指向这个价格"))
             Button(L("编辑"), action: edit).accessibilityLabel(L("编辑价格 ") + price.id)
-        }.padding(12).frame(height: 68).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: DesignTokens.radiusOverlay))
+        }.padding(12).frame(minHeight: 68)
+            .background(edited ? Palette.accent.opacity(DesignTokens.controlTintOpacity * 0.6) : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: DesignTokens.radiusOverlay))
+            .accessibilityElement(children: .contain).accessibilityValue(edited ? L("已修改") : "")
     }
 }
 
@@ -613,7 +879,7 @@ struct ProxyFields: View {
             Picker(L("连接方式"), selection: $proxy.mode) {
                 if inherit { Text(L("跟随应用")).tag("inherit") }
                 Text(L("系统代理")).tag("system"); Text(L("直连")).tag("direct"); Text(L("指定代理")).tag("custom")
-            }
+            }.settingsSearchTarget("网络代理")
             if proxy.mode == "custom" {
                 Picker(L("协议"), selection: $address.scheme) {
                     Text("HTTP").tag("http"); Text("HTTPS").tag("https"); Text("SOCKS5").tag("socks5"); Text("SOCKS5H").tag("socks5h"); Text(L("自定义 URL")).tag("url")
@@ -716,7 +982,7 @@ struct HostEditor: View {
     @State private var initialDraft = ""
     @State private var confirmDiscard = false
     private var draftValue: String { draftSnapshot(host) + password + devices }
-    private func cancel() { if !initialDraft.isEmpty && initialDraft != draftValue { confirmDiscard = true } else { dismiss() } }
+    private func cancel() { guard !saving else { return }; if !initialDraft.isEmpty && initialDraft != draftValue { confirmDiscard = true } else { dismiss() } }
     @State var host: Host
     var model: AppModel? = nil
     var initialSection: String? = nil
@@ -817,9 +1083,9 @@ struct HostEditor: View {
                     if host.id != "local" { LabeledContent(L("远程 Shell")) { TextField(L("远程 Shell"), text: $host.shell).labelsHidden().focused($shellFocused) } }
                     LabeledContent(L("设备表达式")) { TextField(L("设备表达式"), text: $devices, prompt: Text("network:eth0, gpu:0, filesystems:/")).labelsHidden().help(L("留空使用推荐设备；文件系统默认隐藏虚拟挂载。全选可显示全部")) }
                 }
-            }.formStyle(AdaptiveGroupedFormStyle()).background(OverlayScrollStyle()).textFieldStyle(.aieyes)
+            }.formStyle(AdaptiveGroupedFormStyle()).background(OverlayScrollStyle()).textFieldStyle(.aieyes).disabled(saving)
             if let saveError { ErrorNotice(message: saveError) }
-            HStack { Spacer(); Button(L("取消")) { cancel() }.keyboardShortcut(.cancelAction); Button(saving ? L("保存中…") : L("保存")) { Task { saving = true; saveError = nil; defer { saving = false }; host.devices = MonitorSelection.parse(devices); if host.name.isEmpty { host.name = host.target }; do { try await onSave(host, password) } catch { saveError = error.localizedDescription } } }.buttonStyle(.aieyesPrimary).keyboardShortcut(.defaultAction).disabled(!hostTargetValid || saving) }.padding(20)
+            HStack { Spacer(); Button(L("取消")) { cancel() }.keyboardShortcut(.cancelAction).disabled(saving); Button(saving ? L("保存中…") : L("保存")) { Task { guard !saving else { return }; saving = true; saveError = nil; defer { saving = false }; host.devices = MonitorSelection.parse(devices); if host.name.isEmpty { host.name = host.target }; do { try await onSave(host, password) } catch { saveError = error.localizedDescription } } }.buttonStyle(.aieyesPrimary).keyboardShortcut(.defaultAction).disabled(!hostTargetValid || saving) }.padding(20)
         }.font(AppFont.body).frame(width: DesignTokens.dialogHostWidth, height: EditorLayout.height(650)).onChange(of: connectionIdentity) { _, _ in discoveryRequest = UUID(); discovered = [:]; discoveryInfo = nil; discoveryError = L("连接配置已更改，请重新读取设备") }
         .updateDraftGuard(host.id == "local" ? L("本机监测") : L("SSH 主机"), snapshot: draftValue, dirty: !initialDraft.isEmpty && initialDraft != draftValue, saving: saving || discovering, save: {
             saving = true; defer { saving = false }; saveError = nil
@@ -827,7 +1093,7 @@ struct HostEditor: View {
             do { try await onSave(host,password); return true } catch { saveError = error.localizedDescription; return false }
         }, discard: { dismiss() })
         .onAppear { devices = host.devices.joined(separator: ", "); initialDraft = draftValue; if initialSection == "shell" { advancedExpanded = true; shellFocused = true } }
-        .interactiveDismissDisabled(initialDraft != draftValue)
+        .interactiveDismissDisabled(saving || initialDraft != draftValue)
         .discardDraftConfirmation($confirmDiscard) { dismiss() }
     }
 }
@@ -839,6 +1105,7 @@ struct PriceEditor: View {
     private var draftValue: String { draftSnapshot(price) + [input, output, cacheRead, cacheWrite].joined(separator: "|") }
     private func cancel() { if !initialDraft.isEmpty && initialDraft != draftValue { confirmDiscard = true } else { dismiss() } }
     @State var price: ModelPrice
+    let fixedID: Bool
     var onSave: (ModelPrice) async throws -> Void
     @State private var input = ""
     @State private var output = ""
@@ -855,7 +1122,7 @@ struct PriceEditor: View {
                 HStack { Text(L("模型价格")).font(AppFont.title); Spacer(); Text(L("USD / 百万 Token")).font(AppFont.secondary).foregroundStyle(.secondary) }
             }.padding(.horizontal, 22).padding(.vertical, 12)
             Form {
-                LabeledContent(L("模型 ID")) { TextField(L("模型 ID"), text: $price.id, prompt: Text("openai/model-name")).labelsHidden() }
+                LabeledContent(L("模型 ID")) { TextField(L("模型 ID"), text: $price.id, prompt: Text("openai/model-name")).labelsHidden().disabled(fixedID) }
                 LabeledContent(L("显示名称")) { TextField(L("显示名称"), text: $price.name).labelsHidden() }
                 LabeledContent(L("输入")) { TextField(L("输入"), text: $input, prompt: Text(L("待定价"))).labelsHidden().frame(width: DesignTokens.fieldPriceWidth) }; LabeledContent(L("输出")) { TextField(L("输出"), text: $output, prompt: Text(L("待定价"))).labelsHidden().frame(width: DesignTokens.fieldPriceWidth) }
                 LabeledContent(L("缓存读取")) { TextField(L("缓存读取"), text: $cacheRead, prompt: Text(L("待定价"))).labelsHidden().frame(width: DesignTokens.fieldPriceWidth) }; LabeledContent(L("缓存写入")) { TextField(L("缓存写入"), text: $cacheWrite, prompt: Text(L("待定价"))).labelsHidden().frame(width: DesignTokens.fieldPriceWidth) }
@@ -865,7 +1132,8 @@ struct PriceEditor: View {
             HStack {
                 Spacer()
                 Button(L("取消")) { cancel() }.keyboardShortcut(.cancelAction).disabled(saving)
-                Button(saving ? L("保存中…") : L("保存价格")) { Task { await save() } }.buttonStyle(.aieyesPrimary).keyboardShortcut(.defaultAction).disabled(saving || !valid || price.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                // The change waits in the price list until "Save & recalculate".
+                Button(saving ? L("保存中…") : L("完成")) { Task { await save() } }.buttonStyle(.aieyesPrimary).keyboardShortcut(.defaultAction).disabled(saving || !valid || price.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }.padding(20)
         }.font(AppFont.body).frame(width: DesignTokens.dialogPriceWidth, height: EditorLayout.height(470)).interactiveDismissDisabled(saving || initialDraft != draftValue)
             .updateDraftGuard(L("模型价格"), snapshot: draftValue, dirty: !initialDraft.isEmpty && initialDraft != draftValue, saving: saving, save: { guard valid, !price.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { error = L("请填写模型 ID 和有效的非负价格"); return false }; await save(); return error == nil }, discard: { dismiss() })
@@ -935,6 +1203,82 @@ private struct ChartPalettePreview: View {
                 }.padding(12).frame(maxWidth: .infinity).background(Palette.adaptive(dark ? DesignTokens.panelDark : DesignTokens.panelLight, dark ? DesignTokens.panelDark : DesignTokens.panelLight), in: RoundedRectangle(cornerRadius: DesignTokens.radiusControl))
                 .accessibilityElement(children: .ignore).accessibilityLabel(L("{0}背景柱形图配色预览" , dark ? L("深色") : L("浅色")))
             }
+        }
+    }
+}
+
+private struct StorageSettings: View {
+    let engine: EngineClient
+    let hosts: [Host]
+    private struct Report: Decodable {
+        struct Site: Decodable { let name: String; let bytes: Int64 }
+        let sites: [Site]
+        let allocated: Int64
+        let groups: [String:Int64]
+        let token: String
+        let automatic: Bool
+        let candidates: Int
+        let bytes: Int64
+        let skipped: Int
+        let archived: Bool
+        let authorized: [String]
+    }
+    private struct ResultRow: Decodable { var removed: Int64?; var skipped: Int? }
+    @State private var restorePrompt = false
+    @State private var report: Report?
+    @State private var busy = false
+    @State private var message = ""
+    private func size(_ value: Int64) -> String { ByteCountFormatter.string(fromByteCount: value, countStyle: .binary) }
+    private func run(_ method: String = "storage.preview", _ params: [String:Any] = [:]) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        message = ""
+        do {
+            if method != "storage.preview" {
+                let result: ResultRow = try await engine.call(method, params: params)
+                if let removed = result.removed {
+                    message = L("已清理") + " " + size(removed) + " · " + L("跳过项目") + " \(result.skipped ?? 0)"
+                }
+            }
+            report = try await engine.call("storage.preview")
+        } catch { message = error.localizedDescription }
+    }
+    var body: some View {
+        Section(L("存储空间")) {
+            if let r = report {
+                let labels = ["runtime":L("辅助程序"), "accounts":L("账号运行环境"), "database":L("数据库与历史"), "backups":L("历史备份"), "wakeups":L("定时唤醒"), "pets":L("桌宠"), "other":L("其他")]
+                LabeledContent(L("本机"), value: size(r.groups.values.reduce(0,+))).bold()
+                ForEach(r.groups.keys.sorted(), id: \.self) { key in
+                    LabeledContent(labels[key] ?? key, value: size(r.groups[key] ?? 0))
+                }
+                LabeledContent(L("磁盘占用估计"), value: size(r.allocated))
+                DisclosureGroup(L("按客户端目录")) {
+                    ForEach(r.sites.indices, id: \.self) { index in
+                        LabeledContent(r.sites[index].name, value: size(r.sites[index].bytes))
+                    }
+                }
+                LabeledContent(L("候选文件（清理时复核）"), value: "\(r.candidates) · " + size(r.bytes))
+                Toggle(L("自动维护存储空间"), isOn: Binding(get: { r.automatic }, set: { on in Task { await run("storage.policy", ["enabled":on]) } }))
+                ForEach(hosts) { host in
+                    Toggle(L("自动维护存储空间") + " · " + host.name, isOn: Binding(get: { r.authorized.contains(host.id) }, set: { on in Task { await run("storage.remotePolicy", ["hostId":host.id,"enabled":on]) } }))
+                }
+                if r.archived {
+                    Button(L("恢复旧版数据库格式")) { restorePrompt = true }
+                        .confirmationDialog(L("恢复后将停用历史压缩，数据库占用会增加。"), isPresented: $restorePrompt, titleVisibility: .visible) {
+                            Button(L("恢复旧版数据库格式")) { Task { await run("storage.restore") } }
+                        }
+                }
+                Button(L("清理已验证文件")) { Task { await run("storage.cleanup", ["token":r.token]) } }.disabled(r.candidates == 0)
+            }
+            HStack {
+                Button(L("分析存储空间")) { Task { await run() } }
+                if busy { ProgressView().controlSize(.small) }
+            }
+            if !message.isEmpty { Text(message).foregroundStyle(.secondary) }
+        }.disabled(busy).task { await run() }
+        if busy {
+            Button(L("取消扫描或清理")) { Task { let _: ResultRow? = try? await engine.call("storage.cancel") } }
         }
     }
 }

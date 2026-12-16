@@ -647,6 +647,9 @@ struct Site {
     zcode: bool,
 }
 
+pub(crate) fn storage_home(source: &Source) -> Option<PathBuf> {
+    site(source).map(|s| s.home)
+}
 fn site(source: &Source) -> Option<Site> {
     if source.provider == "kiro" {
         let home = crate::native_sessions::kiro::directory(&source.path)?
@@ -873,11 +876,19 @@ fn hook_command(helper: &Path, root: &Path, source_id: &str, zcode: bool) -> Res
 struct Helper {
     exe: PathBuf,
     digest: String,
+    shared: Option<PathBuf>,
 }
 
 impl Helper {
-    fn current() -> Result<Self> {
+    fn current(root: &Path) -> Result<Self> {
         let exe = crate::credentials::helper()?;
+        if let Ok(shared) = crate::storage::deploy(root, &exe) {
+            return Ok(Self {
+                exe,
+                digest: String::new(),
+                shared: Some(shared),
+            });
+        }
         let bytes = fs::read(&exe)?;
         let digest = ring::digest::digest(&ring::digest::SHA256, &bytes)
             .as_ref()
@@ -885,9 +896,16 @@ impl Helper {
             .take(8)
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
-        Ok(Self { exe, digest })
+        Ok(Self {
+            exe,
+            digest,
+            shared: None,
+        })
     }
     fn path(&self, folder: &Path) -> PathBuf {
+        if let Some(p) = &self.shared {
+            return p.clone();
+        }
         folder.join(format!(
             "aieyes-question-{}{}",
             self.digest,
@@ -974,7 +992,7 @@ fn sync_site(
             String::new()
         } else {
             if helper.is_none() {
-                *helper = Some(Helper::current()?);
+                *helper = Some(Helper::current(&store.root)?);
             }
             hook_command(
                 &helper.as_ref().unwrap().path(&folder),

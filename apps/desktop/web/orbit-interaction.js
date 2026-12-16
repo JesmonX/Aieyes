@@ -1383,16 +1383,17 @@
         <p class="muted tiny">${esc(tr('点击等待输入的 Agent 徽章可直接审批、选择选项或回复，不依赖飞书渠道。'))}</p>
       </div>
       <div id="interaction-options" class="setting-sublist">
+        <p class="setting-dependency-hint" id="interaction-options-hint" hidden>${globalThis.uiIcon?.('info') ?? ''}<span>${esc(tr('开启上方开关后可使用以下选项'))}</span></p>
         <div class="setting-item">
           <div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="interaction-auto-popup">${esc(tr('等待输入时自动浮出弹窗'))}</label></div>
           <p class="muted tiny">${esc(tr('不抢占当前应用键盘焦点；全屏隐藏桌宠时不弹出，同一请求关闭后不重复弹出。'))}</p>
         </div>
         <div class="setting-item">
-          <div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="interaction-claude-questions">${esc(tr('在弹窗中回答 Claude / Qoder 提问选项'))}</label></div>
+          <div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="interaction-claude-questions">${esc(tr('在弹窗中回答 Claude / Qoder 提问和 MCP 表单'))}</label></div>
         </div>
         <div class="setting-item">
-          <div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="interaction-claude-approvals">${esc(tr('在弹窗中审批 Claude / Qoder 工具权限'))}</label></div>
-          <p class="muted tiny">${esc(tr('开启后会拦截 Claude / Qoder CLI 工具授权并在弹窗显示「允许本次 / 拒绝 / 回原终端」；应用退出或超时将自动交还终端。'))}</p>
+          <div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="interaction-claude-approvals">${esc(tr('在弹窗中审批 Claude / Qoder / CodeBuddy / ZCode 工具权限'))}</label></div>
+          <p class="muted tiny">${esc(tr('开启后会在 Claude / Qoder / CodeBuddy / ZCode 的配置中安装授权 Hook，工具授权改在弹窗中决定。Claude / Qoder 可选允许本次、本会话或始终允许、接受编辑、拒绝或回原终端，应用退出或超时会自动交还终端；CodeBuddy / ZCode 只有允许本次和拒绝，等待期间不显示自己的授权提示，每次最长 120 秒，超时后交还终端。'))}</p>
         </div>
         <div class="setting-item">
           <div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="interaction-kiro-approvals">${esc(tr('在弹窗中审批 Kiro CLI 工具权限'))}</label></div>
@@ -1415,7 +1416,15 @@
     const kiroAEl = document.querySelector('#interaction-kiro-approvals');
     const termEl = document.querySelector('#interaction-allow-terminal');
     const optsWrap = document.querySelector('#interaction-options');
+    const optsHint = document.querySelector('#interaction-options-hint');
     const errEl = document.querySelector('#interaction-error');
+    // The options stay visible while the main switch is off, so the switch explains what it unlocks.
+    const subControls = [autoEl, claudeQEl, claudeAEl, kiroAEl, termEl].filter(Boolean);
+    const lockOptions = (enabled) => {
+      if (optsWrap) optsWrap.toggleAttribute('data-disabled', !enabled);
+      if (optsHint) optsHint.hidden = enabled;
+      subControls.forEach((el) => { el.disabled = !enabled; });
+    };
 
     const apply = (st) => {
       enabledEl.checked = !!st.enabled;
@@ -1424,7 +1433,7 @@
       if (claudeAEl) claudeAEl.checked = !!st.claudeApprovals;
       if (kiroAEl) kiroAEl.checked = !!st.kiroApprovals;
       if (termEl) termEl.checked = !!(st.desktopAllowTerminal ?? st.allowTerminal);
-      if (optsWrap) optsWrap.hidden = !st.enabled;
+      lockOptions(!!st.enabled);
     };
     const save = async (patch) => {
       const controls = [enabledEl, autoEl, claudeQEl, claudeAEl, kiroAEl, termEl].filter(Boolean);
@@ -1438,7 +1447,8 @@
         apply(statusCache);
         if (errEl) { errEl.hidden = false; errEl.textContent = String(error); }
       } finally {
-        controls.forEach((el) => { el.disabled = false; });
+        enabledEl.disabled = false;
+        lockOptions(!!statusCache.enabled);
       }
     };
 

@@ -636,8 +636,13 @@ def history(root, identifier):
         return []
     db = sqlite3.connect((root / 'runner.sqlite').as_uri() + '?mode=ro', uri=True)
     details = db.execute("SELECT 1 FROM sqlite_master WHERE name='run_diagnostics'").fetchone()
-    query = 'SELECT r.started,r.ended,r.status,r.model,r.effort,d.stage,d.code,d.message FROM runs r LEFT JOIN run_diagnostics d ON d.run_id=r.id WHERE r.task=? ORDER BY r.id DESC LIMIT 30' if details else 'SELECT started,ended,status,model,effort,NULL,NULL,NULL FROM runs WHERE task=? ORDER BY id DESC LIMIT 30'
-    rows = [dict(startedAt=s, endedAt=e, status=st, model=m, effort=ef, stage=stage, errorCode=code, message=message) for s,e,st,m,ef,stage,code,message in db.execute(query, (identifier,))]
+    query = 'SELECT r.started,r.ended,r.status,r.model,r.effort,d.stage,d.code,d.message,r.occurrence FROM runs r LEFT JOIN run_diagnostics d ON d.run_id=r.id WHERE r.task=? ORDER BY r.id DESC LIMIT 30' if details else 'SELECT started,ended,status,model,effort,NULL,NULL,NULL,occurrence FROM runs WHERE task=? ORDER BY id DESC LIMIT 30'
+    rows = []
+    for s,e,st,m,ef,stage,code,message,occurrence in db.execute(query, (identifier,)):
+        slot = (occurrence or '')[len(identifier) + 1:]
+        scheduled = slot if re.fullmatch(r'\d{4}-\d{2}-\d{2}:\d{2}:\d{2}', slot) else None
+        rows.append(dict(startedAt=s, endedAt=e, status=st, model=m, effort=ef, stage=stage,
+                         errorCode=code, message=message, scheduledSlot=scheduled))
     db.close()
     return rows
 

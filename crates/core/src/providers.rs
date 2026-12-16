@@ -263,8 +263,15 @@ impl Store {
             )?;
         }
         for table in ["quotas", "quota_history", "estimates"] {
+            let row_key = if table == "quota_history" {
+                "id"
+            } else {
+                "rowid"
+            };
             let rows = tx
-                .prepare(&format!("SELECT rowid,account_key,payload FROM {table}"))?
+                .prepare(&format!(
+                    "SELECT {row_key},account_key,payload FROM {table}"
+                ))?
                 .query_map([], |r| {
                     Ok((
                         r.get::<_, i64>(0)?,
@@ -277,7 +284,7 @@ impl Store {
                 let mut value: Value = serde_json::from_str(&raw)?;
                 normalize_value(&mut value, &aliases);
                 tx.execute(
-                    &format!("UPDATE {table} SET account_key=?1,payload=?2 WHERE rowid=?3"),
+                    &format!("UPDATE {table} SET account_key=?1,payload=?2 WHERE {row_key}=?3"),
                     params![
                         account_key(&key, &aliases),
                         serde_json::to_string(&value)?,

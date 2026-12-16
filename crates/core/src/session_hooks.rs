@@ -423,7 +423,7 @@ fn command(helper: &Path, provider: &str, event: &str, home: &Path) -> Result<St
             .join(" "))
     }
 }
-pub fn local(source: &Source, action: &str) -> HookStatus {
+pub fn local(root: Option<&Path>, source: &Source, action: &str) -> HookStatus {
     let t = target(source);
     let mut status = HookStatus {
         source_id: source.id.clone(),
@@ -486,12 +486,16 @@ pub fn local(source: &Source, action: &str) -> HookStatus {
         let exe = crate::credentials::helper()?;
         let metadata = fs::metadata(&exe)?;
         let build = metadata.modified()?.duration_since(UNIX_EPOCH)?.as_secs();
-        let helper = state_dir.join(format!(
-            "aieyes-session-hook-{}-{build}-{}{}",
-            env!("CARGO_PKG_VERSION"),
-            metadata.len(),
-            std::env::consts::EXE_SUFFIX
-        ));
+        let helper = root
+            .and_then(|r| crate::storage::deploy(r, &exe).ok())
+            .unwrap_or_else(|| {
+                state_dir.join(format!(
+                    "aieyes-session-hook-{}-{build}-{}{}",
+                    env!("CARGO_PKG_VERSION"),
+                    metadata.len(),
+                    std::env::consts::EXE_SUFFIX
+                ))
+            });
         let commands = names(&source.provider)
             .iter()
             .map(|event| {
@@ -540,7 +544,7 @@ pub fn local(source: &Source, action: &str) -> HookStatus {
     }
     status
 }
-pub fn call(settings: &Settings, method: &str, params: &Value) -> Result<Value> {
+pub fn call(root: &Path, settings: &Settings, method: &str, params: &Value) -> Result<Value> {
     let action = method.rsplit('.').next().unwrap_or("status");
     let mut seen = std::collections::HashSet::new();
     let mut rows = Vec::new();
@@ -577,7 +581,7 @@ pub fn call(settings: &Settings, method: &str, params: &Value) -> Result<Value> 
                 Err(error) => rows.push(json!({"sourceId":source.id,"provider":source.provider,"machineId":id,"configPath":source.path,"state":"error","error":format!("{error:#}")})),
             }
         } else {
-            rows.push(serde_json::to_value(local(source, action))?);
+            rows.push(serde_json::to_value(local(Some(root), source, action))?);
         }
     }
     Ok(Value::Array(rows))

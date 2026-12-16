@@ -23,10 +23,29 @@ import Combine
 }
 @main struct VerifyPrices {
     @MainActor static func main() async throws {
+        let quota = try JSONDecoder().decode(Quota.self, from: Data(#"{"provider":"qoder","sourceId":"fixture","updatedAt":1,"origin":"live","accountId":"a","name":"test","windows":[],"meters":[{"id":"userQuota","label":"Plan","unit":"credits","total":100,"used":90,"resetsAt":200}]}"#.utf8))
+        var other = quota
+        other.meters?[0].used = 20
+        other.meters?[0].resetsAt = 300
+        let readings = ["a": quota, "b": other]
+        for sort in [QuotaSort.remaining, .reset] {
+            precondition(sort.ordered(["missing","b","a"], quotas: readings, now: 100) == ["a","b","missing"])
+        }
+        other.meters?[0].usedKnown = false
+        precondition(QuotaSort.lowestRemaining(other) == nil)
+        precondition(QuotaSort.soonestReset(quota, now: 200) == nil)
         let gate = PriceReadGate()
         let catalog = PriceCatalog(fetch: { try await gate.read() })
         let old = ModelPrice(id: "vendor/old", name: "First model", input: 1e-6)
         let new = ModelPrice(id: "vendor/new", name: "Second model", input: 2e-6)
+        catalog.stage(old, key: old.id)
+        let submitted = catalog.staged
+        var later = old
+        later.input = 3e-6
+        catalog.stage(later, key: old.id)
+        catalog.acknowledgeSaved(submitted)
+        precondition(catalog.staged[old.id] == later)
+        catalog.discardStaged()
         let first = Task { await catalog.load() }
         await gate.wait(1)
         let forced = Task { await catalog.load(force: true) }
@@ -70,6 +89,18 @@ import Combine
         precondition(visibilityChanges == 2 && !model.isWindowVisible("panel"))
         withExtendedLifetime(visibility) {}
         if ProcessInfo.processInfo.environment["AIEYES_PRICING_ISOLATION"] == "1" {
+            model.mappingModel = "incomplete"
+            model.priceCatalog.stage(new, key: new.id)
+            let invalid = await model.saveAndReprice()
+            precondition(!invalid && !model.repricePending && model.priceCatalog.staged[new.id] == new)
+            model.mappingModel = ""
+            let valid = await model.saveAndReprice()
+            precondition(valid && !model.repricePending && model.priceCatalog.staged.isEmpty)
+            await model.syncPrices()
+            precondition(model.repricePending)
+            let recalculated = await model.saveAndReprice()
+            precondition(recalculated && !model.repricePending)
+            model.stop()
             let files = FileManager.default
             let directory = files.temporaryDirectory.appendingPathComponent("aieyes-price-gate-" + UUID().uuidString, isDirectory: true)
             try files.createDirectory(at: directory, withIntermediateDirectories: false)
