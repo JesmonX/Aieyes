@@ -1,5 +1,6 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),http=require('node:http');
 const {chromium}=require('../apps/desktop/node_modules/playwright');
+const design=require('../docs/ui-design-tokens.json').dimensions;
 function fixture(){
  const now=Date.now()/1000,empty={tokens:{input:0,output:0,cacheRead:0,cacheWrite:0},total:0,cost:0,pricedTokens:0,events:0};
  const accounts=[{id:'a',provider:'codex',name:'订阅账户 · 较长的账户名称测试',quotaEnabled:true},{id:'new',provider:'agy',name:'Agy',quotaEnabled:true}];
@@ -40,7 +41,7 @@ function fixture(){
    await disclosure.locator(':scope > summary').click();
   }
   assert.doesNotMatch(await card.innerText(),/52.15/,'Codex Plus hides historical direct weekly estimates');assert.match(await card.innerText(),/用量边界待确认/);assert.doesNotMatch(await card.innerText(),/样本不足/);
-  assert.equal(await card.locator('.subscription-badge').evaluate(e=>getComputedStyle(e).fontSize),surface==='floating.html'?'11px':'11.5px');
+  assert.equal(await card.locator('.subscription-badge').evaluate(e=>getComputedStyle(e).fontSize),`${design['font-secondary']}px`);
   assert(await page.locator('[data-quota="antigravity:new"]').isVisible());
   const selection=await page.evaluate(()=>{
    const settings=state.settings;

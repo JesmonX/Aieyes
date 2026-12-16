@@ -11,7 +11,8 @@
    --solid, --soft, --shadow) stay defined because app.js reads --border,
    --muted, --accent and --resource-* from the DOM at runtime. */
 :root {
-  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif;
+  --font-ui-base: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif;
+  --font-ui: var(--font-ui-base);
   --font-display: var(--font-ui);
   --font-code: "Cascadia Mono", Consolas, ui-monospace, "SF Mono", "Liberation Mono", monospace;
 
@@ -355,7 +356,7 @@
 /* Content typography and geometry come from the shared generated tokens above.
    Only the native font fallback and window frame vary by platform. */
 :root[data-platform=windows] {
-  --font-ui:"Aieyes HarmonyOS Sans SC","Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif;
+  --font-ui-base:"Aieyes HarmonyOS Sans SC","Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif;
   --font-display:var(--font-ui);
   --window-radius:8px;
 }
@@ -376,7 +377,7 @@
 /* Windows 10 windows are square (material.rs reshape), so the web pane drops its radius too. */
 :root[data-corners=square] { --window-radius:0px; }
 :root[data-platform=linux] {
-  --font-ui:"Aieyes HarmonyOS Sans SC","Noto Sans CJK SC","Noto Sans",sans-serif;
+  --font-ui-base:"Aieyes HarmonyOS Sans SC","Noto Sans CJK SC","Noto Sans",sans-serif;
   --font-display:var(--font-ui);
 }
 /* Windows and Linux light share one window: white quota cards and gray settings cards with a 1px edge on a light gray pane. */
