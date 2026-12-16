@@ -1278,7 +1278,14 @@ struct AccountFlowResult {
                 let options = Array(Set(selectedModel == "all" ? names : fallbackModelOptions + names)).sorted()
                 if fallbackModelOptions != options { fallbackModelOptions = options }
             }
-            Palette.registerModels(Array(results.values).flatMap { ($0.modelOptions ?? []) + $0.models.map(\.key) + $0.dayModels.map(\.model) })
+            var registeredModels: [String] = []
+            for dash in results.values {
+                registeredModels.append(contentsOf: dash.modelOptions ?? [])
+                registeredModels.append(contentsOf: dash.models.map(\.key))
+                registeredModels.append(contentsOf: dash.dayModels.map(\.model))
+                registeredModels.append(contentsOf: (dash.heatmapDayModels ?? []).map(\.model))
+            }
+            Palette.registerModels(registeredModels)
             completedDashboardRevision = revision; if dashboardPending { dashboardPending = false }; return menu != nil
         } catch {
             if request == dashboardRequest {

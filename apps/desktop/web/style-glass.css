@@ -456,7 +456,7 @@ html[data-style=glass][data-platform=windows]:not([data-surface=panel]) #content
 :root[data-style=glass] .donut-inner { font-family: var(--font-num); font-weight: 800; }
 
 /* ---------- Overlays ---------------------------------------------------- */
-:root[data-style=glass] :where(dialog, .hint, #token-popover, #refresh-status-popover, #quota-failures-popover) {
+:root[data-style=glass] :where(dialog, .hint, #heat-tooltip, #token-popover, #refresh-status-popover, #quota-failures-popover) {
   backdrop-filter: blur(28px) saturate(180%);
 }
 

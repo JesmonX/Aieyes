@@ -35,20 +35,12 @@ function setTextScale(page, scale) {
       await page.evaluate(() => {
         const usage=state.dashboard.summary;
         const days=Array.from({length:365},(_,i)=>({...usage,key:new Date(Date.UTC(2025,10,1+i)).toISOString().slice(0,10)}));
-        state.dashboard.heatmap=days;state.dashboard.trendDays=days.slice(-7);state.dashboard.dayModels=days.slice(-7).map(d=>({day:d.key,model:'fixture',usage:d}));state.page='analysis';render();document.querySelector('.daily').open=true;
+        state.dashboard.heatmap=days;state.dashboard.trendDays=days.slice(-7);state.dashboard.dayModels=days.slice(-7).map(d=>({day:d.key,model:'fixture',usage:d}));state.dashboard.heatmapDayModels=days.map(d=>({day:d.key,model:'fixture',usage:d}));state.page='analysis';render();
       });
+      assert.equal(await page.locator('.daily').count(),0,'Daily details above heatmap is removed');
       for (const width of [760,1000,1440]) for (const theme of ['light','dark']) {
         await page.setViewportSize({width,height:850});await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);
-        const table=page.locator('#daily-usage');
-        await table.locator('[data-day-toggle]').first().click();
-        const layout=await table.evaluate(el=>{
-          const cells=sel=>[...el.querySelector(sel).children].map(c=>{const r=c.getBoundingClientRect();return [r.left,r.right]});
-          return {header:cells('thead tr'),day:cells('tr.day'),model:cells('tr.day-model:not([hidden])'),buttonBorder:getComputedStyle(el.querySelector('[data-day-toggle]')).borderTopWidth,weight:getComputedStyle(el.querySelector('thead th')).fontWeight};
-        });
-        for(const row of [layout.day,layout.model])row.forEach((bounds,i)=>bounds.forEach((v,j)=>assert(Math.abs(v-layout.header[i][j])<1,'Daily header and cells share columns')));
-        assert.equal(layout.buttonBorder,'0px');assert(Number(layout.weight)<=500);
-        await table.locator('[data-day-toggle]').first().click();
-        await page.mouse.move(0,0);await table.screenshot({path:path.join(out,`${platform}-daily-${width}-${theme}.png`)});
+        await page.mouse.move(0,0);
         await page.locator('.heat-table').evaluate(el=>el.open=true);
         const heat=page.locator('.heat-scroll');
         const geometry=await heat.evaluate(el=>{
@@ -59,6 +51,17 @@ function setTextScale(page, scale) {
         assert(geometry.square<1);assert(geometry.diffs.every(d=>d<1),JSON.stringify(geometry));assert(geometry.overflow<=1);
         await heat.locator('..').screenshot({path:path.join(out,`${platform}-heat-${width}-${theme}.png`)});
       }
+      // Hovering magnifies a cell and shows floating details; clicking shows model breakdown with no outer focus frame.
+      const sampleCell=page.locator('[data-heat-day="10"]');
+      await sampleCell.hover();
+      assert.equal(await page.locator('#heat-tooltip').isVisible(),true,'Hovering a heatmap cell shows floating detail tooltip');
+      assert.match(await page.locator('#heat-tooltip').textContent(),/fixture/);
+      await sampleCell.click();
+      assert.equal(await page.locator('#quota-dialog[open][data-layout="day-detail"]').count(),1,'Clicking a heatmap cell opens day detail dialog');
+      assert.match(await page.locator('#quota-dialog').textContent(),/模型占比.*fixture/s);
+      assert.equal(await page.locator('.heatmap').evaluate(el=>getComputedStyle(el).outlineStyle),'none');
+      assert.equal(await page.locator('.heat-scroll').evaluate(el=>getComputedStyle(el).outlineStyle),'none');
+      await page.locator('#quota-close').click();
       // A short range must not spread a handful of squares across the entire card.
       await page.evaluate(()=>{document.querySelector('.heat-scroll').outerHTML=heatmapHTML(state.dashboard.heatmap.slice(0,14));});
       assert(await page.locator('.heatmap').first().evaluate(el=>el.getBoundingClientRect().width<100));

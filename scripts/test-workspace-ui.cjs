@@ -212,8 +212,8 @@ async function checkScopedViews(page) {
     assert.match(await page.locator('#trend-reading').textContent(),/70\.0K Token · 1\.00 USD/);
     // One spoken reading per move: the caption is not a live region, the canvas is an image tied to the table.
     assert.deepEqual(await page.evaluate(()=>({live:document.querySelector('#trend-reading').getAttribute('aria-live'),role:document.querySelector('#trend').getAttribute('role'),
-      details:document.querySelector('#trend').getAttribute('aria-details'),table:!!document.getElementById('daily-usage'),heatTitle:document.querySelector('[data-heat-day]')?.hasAttribute('title')??false,
-      heatLive:document.querySelector('.heat-reading')?.getAttribute('aria-live')??null})),{live:null,role:'img',details:'daily-usage',table:true,heatTitle:false,heatLive:null});
+      dailyRemoved:!document.querySelector('.daily'),heatTitle:document.querySelector('[data-heat-day]')?.hasAttribute('title')??false,
+      heatLive:document.querySelector('.heat-reading')?.getAttribute('aria-live')??null})),{live:null,role:'img',dailyRemoved:true,heatTitle:false,heatLive:null});
     assert(await page.locator('.model-legend > .model-key button').count()>0,'Leading models are visible by default');
     assert.equal(await page.locator('.legend .model .color').count()>0,true,'Model ring rows carry colour swatches');
     await page.evaluate(()=>{

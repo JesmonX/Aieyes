@@ -77,8 +77,9 @@ function bridge(){window.setInterval=()=>0;window.__TAURI__={event:{async listen
       assert.doesNotMatch(await page.locator('.chart-row').innerText(),/unknown/);
     }
     if(isQoder){assert.match(await page.locator('#content').innerText(),/Qwen3.8-Flash/);assert.equal(await page.locator('#model option[value="qfmodel"]').textContent(),'Qwen3.8-Flash');assert(!/qfmodel(?!-other)/.test(await page.locator('#content').innerText()));}
-    await page.locator('details.daily > summary').click();await page.locator('[data-day-toggle]').first().click();assert.doesNotMatch(await page.locator('.daily-table').textContent(),/原生记录|Credits/);
-    if(provider==='workbuddy') assert.doesNotMatch(await page.locator('.daily-table').textContent(),/unknown/);
+    await page.locator('[data-heat-day]').last().click();assert.doesNotMatch(await page.locator('#quota-dialog').textContent(),/原生记录|Credits/);
+    if(provider==='workbuddy') assert.doesNotMatch(await page.locator('#quota-dialog').textContent(),/unknown/);
+    await page.locator('#quota-close').click();
     await page.evaluate(()=>(window.pageScroller?.()??document.scrollingElement).scrollTo(0,0));await page.screenshot({path:path.join(out,'analysis.png'),fullPage:true});
     await page.locator('#model').selectOption(expected.other);await page.waitForFunction(model=>state.appliedFilters.model===model&&!state.dashboardPending,expected.other);assert.equal(await page.evaluate(provider=>state.dashboard.summary.nativeCredits[provider].credits,provider),expected.otherCredits);
     await page.locator('#provider').selectOption('claude');await page.waitForFunction(()=>state.appliedFilters.provider==='claude'&&!state.dashboardPending);assert.equal(await page.locator('[data-native-credits]').count(),0);

@@ -584,6 +584,9 @@ fn source_quota_account(
             && row.machine_id == machine
             && row.source_id.as_deref() == Some(&source.id)
             && row.status == "observed"
+            // Desktop login summaries (e.g. `.qoder-app-status.json`) have no account_key;
+            // desktop turns are matched via `qoder_desktop::turn_quota_identity` instead.
+            && row.client_kind.as_deref() != Some("desktop")
             && (source.provider != "codex"
                 || row.config_path.replace('\\', "/")
                     == format!(
@@ -1157,6 +1160,130 @@ mod tests {
             remote_snapshot.sessions[0].quota_account_key.as_deref(),
             Some("antigravity:b")
         );
+    }
+
+    #[test]
+    fn qoder_cli_orbit_quota_ignores_desktop_login_observation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(dir.path()).unwrap();
+        let local_fingerprint = crate::models::hash("null");
+        let desktop_row = crate::account_scan::NativeConnection {
+            id: "desktop-status".into(),
+            provider: "qoder-cn".into(),
+            machine_id: "local".into(),
+            machine_fingerprint: local_fingerprint.clone(),
+            source_id: Some("qoder-cn-local".into()),
+            source_path: "~/.qoder-cn".into(),
+            config_path: "/home/dev/.qoder-cn/.qoder-app-status.json".into(),
+            kind: "login".into(),
+            client_kind: Some("desktop".into()),
+            status: "observed".into(),
+            account_key: None,
+            has_credential: true,
+            ..Default::default()
+        };
+        let cli_row = crate::account_scan::NativeConnection {
+            id: "cli-login".into(),
+            provider: "qoder-cn".into(),
+            machine_id: "local".into(),
+            machine_fingerprint: local_fingerprint,
+            source_id: Some("qoder-cn-local".into()),
+            source_path: "~/.qoder-cn".into(),
+            config_path: "native-cli:qoder-cn:/home/dev/.qoder-cn".into(),
+            kind: "login".into(),
+            client_kind: Some("cli".into()),
+            status: "observed".into(),
+            account_key: Some("qoder-cn:acct".into()),
+            has_credential: true,
+            ..Default::default()
+        };
+        let base_settings = |connections| Settings {
+            agents: vec![crate::models::AgentConfiguration {
+                provider: "qoder-cn".into(),
+                enabled: true,
+                machine_ids: vec!["local".into()],
+            }],
+            sources: vec![Source {
+                id: "qoder-cn-local".into(),
+                provider: "qoder-cn".into(),
+                path: "~/.qoder-cn".into(),
+                ..Default::default()
+            }],
+            accounts: vec![crate::models::Account {
+                id: "acct".into(),
+                name: "Qoder CN 账户".into(),
+                provider: "qoder-cn".into(),
+                ..Default::default()
+            }],
+            native_connections: connections,
+            ..Default::default()
+        };
+        let mut snapshot = Snapshot {
+            sessions: vec![LiveSession {
+                id: "qoder-cn-live".into(),
+                source_id: "qoder-cn-local".into(),
+                provider: "qoder-cn".into(),
+                machine_id: "local".into(),
+                phase: Phase::Working,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        // Desktop login observation precedes CLI login observation on the same root.
+        let settings = base_settings(vec![desktop_row.clone(), cli_row.clone()]);
+        assign_quota_accounts(&mut snapshot, &settings, &store);
+        assert_eq!(
+            snapshot.sessions[0].quota_account_key.as_deref(),
+            Some("qoder-cn:acct")
+        );
+
+        // Order-independent: CLI login observation precedes desktop login observation.
+        let settings = base_settings(vec![cli_row.clone(), desktop_row.clone()]);
+        assign_quota_accounts(&mut snapshot, &settings, &store);
+        assert_eq!(
+            snapshot.sessions[0].quota_account_key.as_deref(),
+            Some("qoder-cn:acct")
+        );
+
+        // Orbit projection renders the Qoder CN add-on credits ring.
+        let quotas = vec![QuotaSnapshot {
+            provider: "qoder-cn".into(),
+            account_id: "acct".into(),
+            name: "Qoder CN 账户".into(),
+            meters: vec![
+                QuotaMeter {
+                    id: "userQuota".into(),
+                    label: "套餐 Credits".into(),
+                    used: 0.0,
+                    total: Some(0.0),
+                    remaining: Some(0.0),
+                    unit: "credits".into(),
+                    ..Default::default()
+                },
+                QuotaMeter {
+                    id: "addOnQuota".into(),
+                    label: "加购 Credits".into(),
+                    used: 81.0,
+                    total: Some(800.0),
+                    remaining: Some(719.0),
+                    unit: "credits".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }];
+        let orbit = project_orbit(&snapshot, &quotas, 1_000_000);
+        assert_eq!(orbit.len(), 1);
+        let quota = orbit[0].quota.as_ref().expect("qoder-cn orbit quota");
+        assert_eq!(quota.summary, "719/800");
+
+        // When only the desktop login observation is active (CLI logged out), do not guess.
+        let mut remembered_cli = cli_row;
+        remembered_cli.status = "remembered".into();
+        let settings = base_settings(vec![desktop_row, remembered_cli]);
+        assign_quota_accounts(&mut snapshot, &settings, &store);
+        assert!(snapshot.sessions[0].quota_account_key.is_none());
     }
     #[test]
     fn animation_identity_ignores_sessions_and_uses_effective_timing() {

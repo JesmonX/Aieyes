@@ -745,7 +745,7 @@ const firstPaint = {
   write(scope, filters, dashboard) {
     if (!['overview', 'panel'].includes(scope) || Date.now() - (this.written.get(scope) ?? 0) < 30000) return;
     this.written.set(scope, Date.now());
-    try {const text = JSON.stringify({ filters: JSON.stringify(filters), dashboard });if (text.length <= 1024 * 1024) localStorage.setItem(this.key(scope), text);else localStorage.removeItem(this.key(scope));} catch (_) {}
+    try {const { heatmapDayModels: _omit, ...lean } = dashboard ?? {};const text = JSON.stringify({ filters: JSON.stringify(filters), dashboard: lean });if (text.length <= 1024 * 1024) localStorage.setItem(this.key(scope), text);else localStorage.removeItem(this.key(scope));} catch (_) {}
   }
 };
 function appliedScope() {const f = state.appliedFilters ?? filterSnapshot();return [rangeLabel(f), providers[f.provider] ?? AieyesI18n.t("全部 Agent"), historicalAccounts().find((a) => a.provider + ':' + a.id === f.accountKey)?.name ?? (f.accountKey === 'none' ? AieyesI18n.t("未关联账户") : AieyesI18n.t("全部账户")), AieyesUI.sourceLabel(state.settings.sources.find((s) => s.id === f.sourceId), state.settings.hosts) || AieyesI18n.t("全部来源"), f.model || AieyesI18n.t("全部模型")].join(' · ');}
@@ -833,7 +833,7 @@ async function loadDashboardOnce(request) {
     if (cacheable && usage === usageVersion() && version === dashboardVersion() && JSON.stringify(dashboard).length <= 2 * 1024 * 1024) {if (querySnapshots.size >= 4 && !querySnapshots.has(key)) clearUsageSnapshots();querySnapshots.set(key, dashboard);snapshotStatusVersions.set(key, version);}
     lastDashboardVersion = version;
     if (request !== state.dashboardRequest) return;
-    for (const name of [...new Set([...(dashboard.modelOptions ?? []), ...(dashboard.models ?? []).map((m) => m.key), ...(dashboard.dayModels ?? []).map((r) => r.model)])].sort()) for (const preset of window.AieyesChartPalettes) color(name, preset.id);
+    for (const name of [...new Set([...(dashboard.modelOptions ?? []), ...(dashboard.models ?? []).map((m) => m.key), ...(dashboard.dayModels ?? []).map((r) => r.model), ...(dashboard.heatmapDayModels ?? []).map((r) => r.model)])].sort()) for (const preset of window.AieyesChartPalettes) color(name, preset.id);
     dashboardCache.set(requestedScope, dashboard);appliedFilterCache.set(requestedScope, requested);firstPaint.write(requestedScope, requested, dashboard);state.dashboard = dashboard;state.appliedFilters = requested;state.dashboardPending = false;state.dashboardError = '';updateActivity();
     if (['agent', 'analysis'].includes(state.page)) {
       if (interactionOpen()) pendingRender = true;else render();
@@ -1359,8 +1359,8 @@ function renderAnalysis() {
   <div class="section-head overview-heading"><h2>${!state.dateRange && state.days === 1 ? AieyesI18n.t("今日概览") : AieyesI18n.t("使用概览")} ${refreshIndicator('scan')}</h2></div>
   <div class="stats">${stat(AieyesI18n.t("总 Token"), compact(s.total), periodDetail(d, 'tokens'), '✧')}${stat(AieyesI18n.t("API 等价成本") + (s.total > 0 && s.pricedTokens < s.total ? ` <button id="repair-pricing" class="pricing-alert" aria-label="${AieyesI18n.t("计价未完成，设置模型价格")}" title="${AieyesI18n.t("部分 Token 尚未计价")}">!</button>` : ''), equivalentCostAvailable(s) ? money(s.cost) : '—', periodDetail(d, 'cost'), '$')}</div>${cacheCard(t)}
   <div class="section-head"><h2>${!state.dateRange && state.days === 1 ? AieyesI18n.t("近 7 天趋势") : AieyesI18n.t("使用趋势")}</h2><div id="cost-mode" class="metric-picker" role="group" aria-label="${AieyesI18n.t("统计指标")}"><button type="button" data-cost-mode="false" aria-pressed="${!state.cost}">Token</button><button type="button" data-cost-mode="true" aria-pressed="${state.cost}">${AieyesI18n.t("API 等价成本")}</button></div></div>
-  <div class="chart-row"><div class="card"><h2>${AieyesI18n.t("每日用量")}</h2><div class="trend-plot"><canvas id="trend" role="img" aria-details="daily-usage" aria-label="${AieyesI18n.t("按模型堆叠的每日用量，下方有逐日数据")}${AieyesI18n.t("；左右键选择日期，回车查看精确值")}"></canvas><span class="trend-cursor" hidden></span></div>${analysisLegend(d.dayModels, trendModels, state.cost)}</div><div class="card"><h2>${AieyesI18n.t("模型分布")}</h2>${modelDistribution(models)}</div></div>
-  ${samplingBanner(d)}<div class="card"><details class="daily" data-agent-detail="daily"><summary><h2>${AieyesI18n.t("每日明细")}</h2></summary>${dailyTable(d.trendDays, d.dayModels)}</details></div>
+  <div class="chart-row"><div class="card"><h2>${AieyesI18n.t("每日用量")}</h2><div class="trend-plot"><canvas id="trend" role="img" aria-label="${AieyesI18n.t("按模型堆叠的每日用量，下方有逐日数据")}${AieyesI18n.t("；左右键选择日期，回车查看精确值")}"></canvas><span class="trend-cursor" hidden></span></div>${analysisLegend(d.dayModels, trendModels, state.cost)}</div><div class="card"><h2>${AieyesI18n.t("模型分布")}</h2>${modelDistribution(models)}</div></div>
+  ${samplingBanner(d)}
   <div class="card"><h2>${state.dateRange ? AieyesI18n.t("所选日期用量") : AieyesI18n.t("过去 365 天")}</h2>${state.dateRange ? yearlyHeatmapHTML(d.heatmap) : heatmapHTML(d.heatmap)}</div>
   `;
   bindSetup();

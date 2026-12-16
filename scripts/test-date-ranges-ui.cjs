@@ -14,7 +14,7 @@ function historyFixture(){
     const side=(rows,start,end)=>({start,end,total:rows.length,cost:rows.length*0.01,pricedTokens:rows.length,recordCount:rows.length,pricingComplete:true});
     const first=days.indexOf(selected[0]),previous=days.slice(Math.max(0,first-selected.length),first);
     const comparison=r?.kind==='all'||!selected.length?undefined:{current:side(selected,selected[0].key,selected.at(-1).key),previous:side(previous,previous[0]?.key??'2022-12-25',previous.at(-1)?.key??'2022-12-31'),currentOpen:false};
-    return {generatedAt:Date.now()/1000,summary,quotas:[],sources:[],pricingGaps:[],models:[{...summary,key:'fixture/model'}],modelOptions:['fixture/model'],trendDays:selected,dayModels:selected.map(d=>({day:d.key,model:'fixture/model',usage:d})),heatmap:selected,comparison};
+    return {generatedAt:Date.now()/1000,summary,quotas:[],sources:[],pricingGaps:[],models:[{...summary,key:'fixture/model'}],modelOptions:['fixture/model'],trendDays:selected,dayModels:selected.map(d=>({day:d.key,model:'fixture/model',usage:d})),heatmapDayModels:selected.map(d=>({day:d.key,model:'fixture/model',usage:d})),heatmap:selected,comparison};
   };
 }
 (async()=>{
@@ -29,9 +29,7 @@ function historyFixture(){
     await page.locator('#days').selectOption('all');await page.waitForFunction(()=>state.appliedFilters.dateRange?.kind==='all'&&!state.dashboardPending);
     assert.equal(await page.locator('[data-heat-year]').count(),4);
     assert.equal(await page.locator('[data-heat-day]').count(),2,'Only the latest year is mounted initially');
-    assert.equal(await page.locator('[data-day-toggle]').count(),31);
-    await page.locator('.daily > summary').click();
-    await page.locator('[data-more-days]').click();assert.equal(await page.locator('[data-day-toggle]').count(),62);
+    assert.equal(await page.locator('.daily').count(),0,'Daily details above heatmap is removed');
     await page.locator('[data-heat-year="2024"] > summary').click();await page.waitForFunction(()=>document.querySelectorAll('[data-heat-year="2024"] [data-heat-day]').length===366);
     await page.locator('[data-heat-year="2024"] > summary').click();await page.waitForFunction(()=>!document.querySelector('[data-heat-year="2024"] [data-heat-day]'));
     await page.locator('#days').selectOption('custom');await page.locator('#range-apply').waitFor();
@@ -42,10 +40,12 @@ function historyFixture(){
     await page.locator('#range-start').fill('2024-02-28');await page.locator('#range-end').fill('2024-03-01');await page.locator('#range-apply').click();
     await page.waitForFunction(()=>state.appliedFilters.dateRange?.start==='2024-02-28'&&!state.dashboardPending);
     assert.deepEqual(await page.evaluate(()=>rangeQueries.at(-1).dateRange),{kind:'custom',start:'2024-02-28',end:'2024-03-01'});
-    assert.deepEqual(await page.locator('[data-day-toggle]').allTextContents(),['2024-03-01','2024-02-29','2024-02-28']);
     if(!await page.locator('[data-heat-year="2024"]').evaluate(el=>el.open))await page.locator('[data-heat-year="2024"] > summary').click();
     await page.waitForFunction(()=>document.querySelectorAll('[data-heat-day]').length===3);
     assert.equal(await page.locator('[data-heat-day]').count(),3);
+    await page.locator('[data-heat-day]').first().click();
+    assert.match(await page.locator('#quota-dialog').textContent(),/2024-02-28.*fixture\/model/s);
+    await page.locator('#quota-close').click();
     await page.reload();await page.evaluate(()=>AieyesApp.ready);await page.evaluate(()=>AieyesApp.navigatePage("analysis"));
     assert.equal(await page.locator('#days').inputValue(),'custom');assert.equal(await page.locator('#range-start').inputValue(),'2024-02-28');
     await page.locator('#days').selectOption('7');await page.waitForFunction(()=>state.appliedFilters.days===7&&!state.appliedFilters.dateRange&&!state.dashboardPending);

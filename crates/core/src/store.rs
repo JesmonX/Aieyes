@@ -1676,6 +1676,7 @@ impl Store {
             d.heatmap.clear();
             d.trend_days.clear();
             d.day_models.clear();
+            d.heatmap_day_models.clear();
             d.models.clear();
             d.model_options.clear();
             d.pricing_gaps.clear();
@@ -2038,6 +2039,7 @@ impl Store {
         let mut models = BTreeMap::<String, Aggregate>::new();
         let mut trend = BTreeMap::<String, Aggregate>::new();
         let mut day_models = BTreeMap::<(String, String), Aggregate>::new();
+        let mut heatmap_day_models = BTreeMap::<(String, String), Aggregate>::new();
         let mut gaps = BTreeMap::<String, PricingGap>::new();
         let settings = self.settings()?;
         let prices = self.prices()?;
@@ -2062,6 +2064,17 @@ impl Store {
                         key: key.clone(),
                         ..Default::default()
                     }),
+                    &e,
+                    cost,
+                    n,
+                );
+                add_aggregate(
+                    heatmap_day_models
+                        .entry((key.clone(), e.model.clone()))
+                        .or_insert_with(|| Aggregate {
+                            key: e.model.clone(),
+                            ..Default::default()
+                        }),
                     &e,
                     cost,
                     n,
@@ -2141,6 +2154,11 @@ impl Store {
             .collect();
         d.day_models = day_models
             .into_iter()
+            .map(|((day, model), usage)| DayModel { day, model, usage })
+            .collect();
+        d.heatmap_day_models = heatmap_day_models
+            .into_iter()
+            .filter(|(_, usage)| usage.total > 0)
             .map(|((day, model), usage)| DayModel { day, model, usage })
             .collect();
         d.pricing_gaps = gaps.into_values().collect();

@@ -5259,7 +5259,31 @@ enum LocalizationCatalog {
   "接入账户后，可在这里查看订阅额度与重置时间。": "Connect an account to see its subscription quota and reset times here.",
   "桌宠": "Desktop pet",
   "菜单栏图标不显示额度圆环": "The menu bar icon does not show quota rings",
-  "先在机器与采集中添加 Codex 数据目录。": "First add a Codex data directory in Machines & collection."
+  "先在机器与采集中添加 Codex 数据目录。": "First add a Codex data directory in Machines & collection.",
+  "活跃天数": "Active days",
+  "最长连续": "Longest streak",
+  "查看单日峰值 {0} · {1}": "View peak day {0} · {1}",
+  "单日峰值": "Peak day",
+  "悬浮预览明细，点击查看模型占比": "Hover to preview details, click for model breakdown",
+  "当日暂无用量记录": "No usage recorded on this day",
+  "另有 {0} 个模型": "+ {0} more models",
+  "输入 {0} · 输出 {1} · 缓读 {2}": "In {0} · Out {1} · Cache {2}",
+  "点击查看完整模型占比与明细": "Click for full model breakdown & details",
+  "命中率 {0}": "Hit rate {0}",
+  "普通输入 {0} · 输出 {1} · 缓存读取 {2} · 缓存写入 {3}": "Input {0} · Output {1} · Cache read {2} · Cache write {3}",
+  "当日暂无按模型拆分的明细": "No per-model breakdown available for this day",
+  "前一天": "Previous day",
+  "后一天": "Next day",
+  "复制明细": "Copy details",
+  "暂无可用定价": "No pricing available",
+  "{0} 条记录": "{0} records",
+  "无用量记录": "No usage records",
+  "模型占比口径": "Model breakdown metric",
+  "成本": "Cost",
+  "Token 构成": "Token composition",
+  "模型占比": "Model breakdown",
+  "共 {0} 个模型": "{0} models",
+  "已复制当日明细": "Daily details copied"
 }
 """#.utf8))) ?? [:]
 }

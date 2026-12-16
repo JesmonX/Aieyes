@@ -555,8 +555,15 @@ struct RootView: View, Equatable {
             } else {
                 HStack { Text(displayed.isToday ? L("近 7 天趋势") : L("使用趋势")).font(AppFont.section); Spacer(); Picker(L("统计指标"), selection: $costMode) { Text("Token").tag(false); Text(L("API 等价成本")).tag(true) }.pickerStyle(.segmented).frame(width: 230) }
                 ChartPairLayout { trendSurface; modelSurface }
-                Surface(title: L("每日明细")) { DailyUsage(days: usageDashboard.trendDays, rows: usageDashboard.dayModels, compact: false, cost: costMode, modelNames: usageDashboard.modelDisplayNames ?? [:]).equatable() }
-                Surface(title: displayed.dateRange == nil ? L("过去 365 天") : L("所选日期用量")) { if displayed.dateRange == nil { Heatmap(days: usageDashboard.heatmap, cost: costMode).equatable() } else { YearlyHeatmaps(days: usageDashboard.heatmap, cost: costMode) } }
+                Surface(title: displayed.dateRange == nil ? L("过去 365 天") : L("所选日期用量")) {
+                    let heatModels = usageDashboard.heatmapDayModels ?? usageDashboard.dayModels
+                    let names = usageDashboard.modelDisplayNames ?? [:]
+                    if displayed.dateRange == nil {
+                        Heatmap(days: usageDashboard.heatmap, cost: costMode, dayModels: heatModels, modelNames: names).equatable()
+                    } else {
+                        YearlyHeatmaps(days: usageDashboard.heatmap, cost: costMode, dayModels: heatModels, modelNames: names)
+                    }
+                }
             }
         }
     }
@@ -1241,23 +1248,28 @@ private struct DailyUsageDay: View {
 }
 private struct YearlyHeatmaps: View {
     let days: [Aggregate], cost: Bool
+    var dayModels: [DayModel] = []
+    var modelNames: [String: String] = [:]
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
         let _ = interfaceLanguage;
         let grouped = Dictionary(grouping: days) { String($0.key.prefix(4)) }
+        let groupedModels = Dictionary(grouping: dayModels) { String($0.day.prefix(4)) }
         let years = grouped.keys.sorted(by: >)
         LazyVStack(alignment: .leading, spacing: 12) {
-            ForEach(years, id: \.self) { year in YearHeatmap(year: year, days: grouped[year] ?? [], cost: cost, initiallyExpanded: year == years.first) }
+            ForEach(years, id: \.self) { year in YearHeatmap(year: year, days: grouped[year] ?? [], cost: cost, dayModels: groupedModels[year] ?? [], modelNames: modelNames, initiallyExpanded: year == years.first) }
         }
     }
 }
 private struct YearHeatmap: View {
     let year: String, days: [Aggregate], cost: Bool
+    var dayModels: [DayModel] = []
+    var modelNames: [String: String] = [:]
     @State private var expanded: Bool
-    init(year: String, days: [Aggregate], cost: Bool, initiallyExpanded: Bool) { self.year = year; self.days = days; self.cost = cost; _expanded = State(initialValue: initiallyExpanded) }
+    init(year: String, days: [Aggregate], cost: Bool, dayModels: [DayModel] = [], modelNames: [String: String] = [:], initiallyExpanded: Bool) { self.year = year; self.days = days; self.cost = cost; self.dayModels = dayModels; self.modelNames = modelNames; _expanded = State(initialValue: initiallyExpanded) }
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
-        let _ = interfaceLanguage; DisclosureGroup(year, isExpanded: $expanded) { if expanded { Heatmap(days: days, cost: cost).equatable() } } }
+        let _ = interfaceLanguage; DisclosureGroup(year, isExpanded: $expanded) { if expanded { Heatmap(days: days, cost: cost, dayModels: dayModels, modelNames: modelNames).equatable() } } }
 }
 
 struct ModelChart: View, Equatable {
@@ -1305,12 +1317,25 @@ struct ModelChart: View, Equatable {
 }
 
 @MainActor final class HeatmapLayout {
+    static let levelOpacities: [Double] = [0, 0.26, 0.48, 0.72, 0.95]
     let days: [Aggregate], cost: Bool, leading: Int, maximum: Double, labels: [String: String]
+    let levels: [Int], activeCount: Int, longestStreak: Int, peakIndex: Int?, todayKey: String
     var monthStarts: [Int] {
         let starts = days.indices.filter { $0 == 0 || days[$0].key.hasSuffix("-01") }
         return starts.enumerated().compactMap { offset, index in
             offset + 1 == starts.count || (starts[offset + 1] + leading) / 7 - (index + leading) / 7 >= 3 ? index : nil
         }
+    }
+    static func level(for value: Double, maximum: Double) -> Int {
+        guard value > 0, maximum > 0 else { return 0 }
+        let ratio = sqrt(value / maximum)
+        if ratio < 0.25 { return 1 }
+        if ratio < 0.50 { return 2 }
+        if ratio < 0.75 { return 3 }
+        return 4
+    }
+    static func cellColor(level: Int) -> Color {
+        level == 0 ? Color.primary.opacity(DesignTokens.heatEmptyOpacity) : Palette.accent.opacity(levelOpacities[min(4, max(1, level))])
     }
     private static let cache: NSCache<NSString, HeatmapLayout> = { let value = NSCache<NSString, HeatmapLayout>(); value.totalCostLimit = 4 * 1024 * 1024; value.countLimit = 12; return value }()
     static func get(days: [Aggregate], cost: Bool) -> HeatmapLayout {
@@ -1327,55 +1352,611 @@ struct ModelChart: View, Equatable {
         let parts = days.first?.key.split(separator: "-").compactMap { Int($0) } ?? []
         let date = parts.count == 3 ? calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2], hour: 12)) : nil
         leading = date.map { (calendar.component(.weekday, from: $0) + 5) % 7 } ?? 0
-        maximum = max(1, days.map { cost ? $0.cost : $0.total }.max() ?? 1)
+        let maxVal = max(1, days.map { cost ? $0.cost : $0.total }.max() ?? 1)
+        maximum = maxVal
         labels = Dictionary(days.map { ($0.key, $0.key + " · " + (cost ? String(format: "%.6f USD", $0.cost) : Format.compact($0.total) + " Token")) }, uniquingKeysWith: { _, new in new })
+        let localCal = Calendar(identifier: .gregorian)
+        let nowParts = localCal.dateComponents([.year, .month, .day], from: Date())
+        todayKey = String(format: "%04d-%02d-%02d", nowParts.year ?? 0, nowParts.month ?? 0, nowParts.day ?? 0)
+        var computedLevels: [Int] = []
+        computedLevels.reserveCapacity(days.count)
+        var active = 0, streak = 0, longest = 0, bestIdx: Int? = nil, bestVal = 0.0
+        for (i, day) in days.enumerated() {
+            let val = cost ? day.cost : day.total
+            computedLevels.append(Self.level(for: val, maximum: maxVal))
+            if day.total > 0 { active += 1; streak += 1; if streak > longest { longest = streak } } else { streak = 0 }
+            if val > bestVal { bestVal = val; bestIdx = i }
+        }
+        levels = computedLevels; activeCount = active; longestStreak = longest; peakIndex = bestIdx
     }
+}
+private struct HeatmapSheetItem: Identifiable {
+    let id = UUID()
+    let index: Int
 }
 struct Heatmap: View, Equatable {
     var days: [Aggregate], cost: Bool
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.days == rhs.days && lhs.cost == rhs.cost }
+    var dayModels: [DayModel] = []
+    var modelNames: [String: String] = [:]
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.days == rhs.days && lhs.cost == rhs.cost && lhs.dayModels == rhs.dayModels && lhs.modelNames == rhs.modelNames }
     @State private var selected = 0
-    @State private var showDay = false
-    private var layout: HeatmapLayout { HeatmapLayout.get(days: days, cost: cost) }
-    private func label(_ day: Aggregate) -> String { layout.labels[day.key] ?? day.key }
+    @State private var hoveredIndex: Int? = nil
+    @State private var keyboardActive = false
+    @State private var detailSheet: HeatmapSheetItem? = nil
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage("appearance.chartPalette") private var chartPalette = "classic"
+    @AppStorage("appearance.chartContrast") private var chartContrast = "high"
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
+    private var layout: HeatmapLayout { HeatmapLayout.get(days: days, cost: cost) }
+    private var groupedModels: [String: [DayModel]] {
+        Dictionary(grouping: dayModels.filter { $0.usage.total > 0 }, by: \.day)
+    }
+    private func label(_ day: Aggregate) -> String { layout.labels[day.key] ?? day.key }
+    private func tokenPartColors() -> [Color] {
+        let family = Palette.chartPreset(named: chartPalette)
+        let light = family.colors(dark: false, contrast: chartContrast)
+        let dark = family.colors(dark: true, contrast: chartContrast)
+        return (0..<4).map { i in Palette.adaptive(light[i % light.count], dark[i % dark.count]) }
+    }
+    private func modelsForDay(_ key: String, byCost: Bool) -> [DayModel] {
+        (groupedModels[key] ?? []).sorted {
+            let lhs = byCost ? $0.usage.cost : $0.usage.total
+            let rhs = byCost ? $1.usage.cost : $1.usage.total
+            return lhs == rhs ? $0.model < $1.model : lhs > rhs
+        }
+    }
+    private func hitTest(point: CGPoint, columns: Int, size: CGFloat, step: CGFloat, leading: Int) -> Int? {
+        let gridX = point.x - 19
+        let gridY = point.y - 21
+        guard gridX >= 0, gridY >= 0 else { return nil }
+        let col = Int(gridX / step), row = Int(gridY / step)
+        guard col >= 0, col < columns, row >= 0, row < 7 else { return nil }
+        let inCellX = gridX - CGFloat(col) * step
+        let inCellY = gridY - CGFloat(row) * step
+        guard inCellX <= size + DesignTokens.heatCellGap * 0.5, inCellY <= size + DesignTokens.heatCellGap * 0.5 else { return nil }
+        let idx = col * 7 + row - leading
+        return days.indices.contains(idx) ? idx : nil
+    }
+    private func cellCenter(index: Int, size: CGFloat, step: CGFloat, leading: Int) -> CGPoint {
+        let col = (index + leading) / 7, row = (index + leading) % 7
+        return CGPoint(x: 19 + CGFloat(col) * step + size / 2, y: 21 + CGFloat(row) * step + size / 2)
+    }
     var body: some View {
-        let _ = interfaceLanguage;
+        let _ = interfaceLanguage
         let cached = layout
-        let leading = cached.leading, maximum = cached.maximum
+        let leading = cached.leading
+        let partColors = tokenPartColors()
+        let activeIdx = hoveredIndex ?? (keyboardActive && days.indices.contains(selected) ? selected : nil)
         VStack(alignment: .leading, spacing: 10) {
-            GeometryReader { proxy in
-                let columns = max(1, (days.count + leading + 6) / 7), size = max(DesignTokens.heatCellMin, min(DesignTokens.heatCellMax, (proxy.size.width - 22) / CGFloat(columns) - DesignTokens.heatCellGap)), step = size + DesignTokens.heatCellGap
-                VStack(alignment: .leading, spacing: 6) {
-                    ZStack(alignment: .topLeading) { ForEach(cached.monthStarts, id: \.self) { index in Text(AieyesLocale.month(Int(days[index].key.dropFirst(5).prefix(2)) ?? 1)).font(.system(size: DesignTokens.fontHint)).offset(x: 19 + CGFloat((index + leading) / 7) * step) } }.frame(height: 15).accessibilityHidden(true)
-                    HStack(alignment: .top, spacing: 3) {
-                        VStack(spacing: 3) { ForEach(0..<7) { row in Text(row.isMultiple(of: 2) ? AieyesLocale.weekday(row) : "").font(.system(size: DesignTokens.fontHint)).frame(width: 16, height: size) } }.accessibilityHidden(true)
-                        ForEach(0..<columns, id: \.self) { column in VStack(spacing: 3) {
-                            ForEach(0..<7) { row in
-                                let index = column * 7 + row - leading
-                                if days.indices.contains(index) {
-                                    let day = days[index], value = cost ? day.cost : day.total
-                                    RoundedRectangle(cornerRadius: DesignTokens.heatCellRadius).fill(value == 0 ? Color.primary.opacity(DesignTokens.heatEmptyOpacity) : Palette.accent.opacity(0.25 + 0.75 * sqrt(value / maximum))).frame(width: size, height: size)
-                                        .overlay { if selected == index { RoundedRectangle(cornerRadius: DesignTokens.heatCellRadius).strokeBorder(Color.primary, lineWidth: 1.5) } }
-                                        .help(cached.labels[day.key] ?? day.key).accessibilityLabel(cached.labels[day.key] ?? day.key).accessibilityAddTraits(.isButton).accessibilityAction { selected = index; showDay = true }.onTapGesture { selected = index; showDay = true }
-                                } else { Color.clear.frame(width: size, height: size) }
-                            }
-                        }.frame(width: size) }
+            HStack(spacing: 14) {
+                HStack(spacing: 4) {
+                    Text(L("活跃天数")).foregroundStyle(.secondary)
+                    Text("\(cached.activeCount)").fontWeight(.semibold).monospacedDigit()
+                    Text("/\(days.count)").font(.system(size: DesignTokens.fontCaption)).foregroundStyle(.tertiary).monospacedDigit()
+                }
+                if cached.longestStreak > 1 {
+                    HStack(spacing: 4) {
+                        Text(L("最长连续")).foregroundStyle(.secondary)
+                        Text(L("{0} 天", cached.longestStreak)).fontWeight(.semibold).monospacedDigit()
                     }
                 }
-            }.frame(height: 130).focusable()
-                .onKeyPress(.leftArrow) { move(-7); return .handled }.onKeyPress(.rightArrow) { move(7); return .handled }
-                .onKeyPress(.upArrow) { move(-1); return .handled }.onKeyPress(.downArrow) { move(1); return .handled }
-                .onKeyPress(.return) { showDay = true; return .handled }
-                .accessibilityElement(children: .contain).accessibilityLabel(L("年度用量")).accessibilityHint(L("方向键选择日期，回车查看当天详情"))
-            if days.indices.contains(selected) { Text(label(days[selected])).font(AppFont.secondary).textSelection(.enabled) }
-            HStack { Text(L("零")); ForEach(0..<5) { n in RoundedRectangle(cornerRadius: DesignTokens.heatCellRadius).fill(n == 0 ? Color.primary.opacity(DesignTokens.heatEmptyOpacity) : Palette.accent.opacity(0.25 + Double(n) * 0.1875)).frame(width: 12, height: 12) }; Text(L("多")) }.font(AppFont.secondary).foregroundStyle(.secondary)
+                if let peakIdx = cached.peakIndex, days.indices.contains(peakIdx) {
+                    let peak = days[peakIdx]
+                    let peakText = cost ? (peak.costAvailable ? Format.money(peak.cost) : "—") : Format.compact(peak.total) + " Token"
+                    Button {
+                        selected = peakIdx
+                        detailSheet = HeatmapSheetItem(index: peakIdx)
+                    } label: {
+                        HStack(spacing: 5) {
+                            RoundedRectangle(cornerRadius: DesignTokens.heatCellRadius)
+                                .fill(HeatmapLayout.cellColor(level: cached.levels[peakIdx]))
+                                .frame(width: 8, height: 8)
+                            Text(L("单日峰值")).foregroundStyle(.secondary)
+                            Text(peakText).fontWeight(.semibold).monospacedDigit()
+                            Text(String(peak.key.dropFirst(5))).foregroundStyle(.tertiary).monospacedDigit()
+                        }
+                        .font(.system(size: DesignTokens.fontCaption))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: DesignTokens.radiusControl))
+                        .overlay(RoundedRectangle(cornerRadius: DesignTokens.radiusControl).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                }
+                Spacer(minLength: 0)
+            }
+            .font(AppFont.secondary)
+
+            GeometryReader { proxy in
+                let columns = max(1, (days.count + leading + 6) / 7)
+                let size = max(DesignTokens.heatCellMin, min(DesignTokens.heatCellMax, (proxy.size.width - 22) / CGFloat(columns) - DesignTokens.heatCellGap))
+                let step = size + DesignTokens.heatCellGap
+                let gridHeight = CGFloat(7) * size + CGFloat(6) * DesignTokens.heatCellGap
+                ZStack(alignment: .topLeading) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ZStack(alignment: .topLeading) {
+                            ForEach(cached.monthStarts, id: \.self) { index in
+                                Text(AieyesLocale.month(Int(days[index].key.dropFirst(5).prefix(2)) ?? 1))
+                                    .font(.system(size: DesignTokens.fontHint))
+                                    .foregroundStyle(.secondary)
+                                    .offset(x: 19 + CGFloat((index + leading) / 7) * step)
+                            }
+                        }.frame(height: 15).accessibilityHidden(true)
+
+                        HStack(alignment: .top, spacing: 3) {
+                            VStack(spacing: DesignTokens.heatCellGap) {
+                                ForEach(0..<7, id: \.self) { row in
+                                    Text(row.isMultiple(of: 2) ? AieyesLocale.weekday(row) : "")
+                                        .font(.system(size: DesignTokens.fontHint))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 16, height: size)
+                                }
+                            }.accessibilityHidden(true)
+
+                            Canvas { context, _ in
+                                let radius = DesignTokens.heatCellRadius
+                                let emptyBorder = Color.primary.opacity(0.08)
+                                let todayBorder = Color.primary.opacity(0.55)
+                                for index in days.indices {
+                                    let col = (index + leading) / 7, row = (index + leading) % 7
+                                    let rect = CGRect(x: CGFloat(col) * step, y: CGFloat(row) * step, width: size, height: size)
+                                    let path = Path(roundedRect: rect, cornerRadius: radius)
+                                    let level = cached.levels[index]
+                                    context.fill(path, with: .color(HeatmapLayout.cellColor(level: level)))
+                                    if level == 0 {
+                                        context.stroke(path, with: .color(emptyBorder), lineWidth: 0.75)
+                                    }
+                                    if days[index].key == cached.todayKey {
+                                        context.stroke(Path(roundedRect: rect.insetBy(dx: 0.6, dy: 0.6), cornerRadius: radius), with: .color(todayBorder), lineWidth: 1.25)
+                                    }
+                                }
+                            }
+                            .frame(width: CGFloat(columns) * step - DesignTokens.heatCellGap, height: gridHeight)
+                        }
+                    }
+
+                    // Magnified active cell overlay (never clipped by neighboring columns)
+                    if let idx = activeIdx, days.indices.contains(idx) {
+                        let center = cellCenter(index: idx, size: size, step: step, leading: leading)
+                        let level = cached.levels[idx]
+                        let isHover = hoveredIndex == idx
+                        let enlarged = size * (isHover ? 1.44 : 1.36)
+                        RoundedRectangle(cornerRadius: DesignTokens.heatCellRadius + 0.5)
+                            .fill(level == 0 ? Color.primary.opacity(0.16) : HeatmapLayout.cellColor(level: level))
+                            .frame(width: enlarged, height: enlarged)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: DesignTokens.heatCellRadius + 0.5)
+                                    .strokeBorder(isHover ? Palette.detailCard : Color.primary, lineWidth: isHover ? 1.5 : 1.75)
+                            )
+                            .shadow(color: (level == 0 ? Color.black.opacity(0.18) : Palette.accent.opacity(0.42)), radius: 5, y: 2)
+                            .position(center)
+                            .allowsHitTesting(false)
+                            .animation(.snappy(duration: 0.14), value: idx)
+                    }
+
+                    // Floating hover detail card anchored above the hovered cell
+                    if let idx = hoveredIndex, days.indices.contains(idx) {
+                        let day = days[idx]
+                        let center = cellCenter(index: idx, size: size, step: step, leading: leading)
+                        let cardWidth: CGFloat = 248
+                        let clampedX = min(max(cardWidth / 2, center.x), max(cardWidth / 2, proxy.size.width - cardWidth / 2))
+                        Color.clear
+                            .frame(width: 1, height: 1)
+                            .overlay(alignment: .bottom) {
+                                HeatmapHoverCard(
+                                    day: day,
+                                    level: cached.levels[idx],
+                                    models: modelsForDay(day.key, byCost: cost),
+                                    cost: cost,
+                                    modelNames: modelNames,
+                                    partColors: partColors,
+                                    chartPalette: chartPalette,
+                                    chartContrast: chartContrast
+                                )
+                                .frame(width: cardWidth)
+                                .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .position(x: clampedX, y: center.y - size * 0.72 - 10)
+                            .allowsHitTesting(false)
+                            .zIndex(100)
+                    }
+                }
+                .contentShape(Rectangle())
+                .onContinuousHover(coordinateSpace: .local) { phase in
+                    switch phase {
+                    case .active(let point):
+                        keyboardActive = false
+                        let hit = hitTest(point: point, columns: columns, size: size, step: step, leading: leading)
+                        if hoveredIndex != hit {
+                            hoveredIndex = hit
+                            if let hit { selected = hit }
+                        }
+                    case .ended:
+                        hoveredIndex = nil
+                    }
+                }
+                .gesture(SpatialTapGesture(coordinateSpace: .local).onEnded { value in
+                    keyboardActive = false
+                    if let hit = hitTest(point: value.location, columns: columns, size: size, step: step, leading: leading) {
+                        selected = hit
+                        hoveredIndex = nil
+                        detailSheet = HeatmapSheetItem(index: hit)
+                    }
+                })
+            }
+            .frame(height: 134)
+            .focusable()
+            .focusEffectDisabled()
+            .onKeyPress(.leftArrow) { move(-7); return .handled }
+            .onKeyPress(.rightArrow) { move(7); return .handled }
+            .onKeyPress(.upArrow) { move(-1); return .handled }
+            .onKeyPress(.downArrow) { move(1); return .handled }
+            .onKeyPress(.return) {
+                if days.indices.contains(selected) { detailSheet = HeatmapSheetItem(index: selected) }
+                return .handled
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(L("年度用量"))
+            .accessibilityValue(days.indices.contains(selected) ? label(days[selected]) : "")
+            .accessibilityHint(L("方向键选择日期，回车查看当天详情"))
+            .accessibilityAction {
+                if days.indices.contains(selected) { detailSheet = HeatmapSheetItem(index: selected) }
+            }
+
+            HStack {
+                if let idx = activeIdx, days.indices.contains(idx) {
+                    Text(label(days[idx])).font(.system(size: DesignTokens.fontCaption)).foregroundStyle(.secondary).monospacedDigit().textSelection(.enabled)
+                } else {
+                    Text(L("悬浮预览明细，点击查看模型占比")).font(.system(size: DesignTokens.fontCaption)).foregroundStyle(.secondary)
+                }
+                Spacer()
+                HStack(spacing: 5) {
+                    Text(L("零"))
+                    ForEach(0..<5, id: \.self) { n in
+                        RoundedRectangle(cornerRadius: DesignTokens.heatCellRadius)
+                            .fill(HeatmapLayout.cellColor(level: n))
+                            .overlay {
+                                if n == 0 {
+                                    RoundedRectangle(cornerRadius: DesignTokens.heatCellRadius)
+                                        .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.75)
+                                }
+                            }
+                            .frame(width: 11, height: 11)
+                    }
+                    Text(L("多"))
+                }
+                .font(.system(size: DesignTokens.fontCaption))
+                .foregroundStyle(.secondary)
+            }
+
             DisclosureGroup(L("年度数据表 · 精确值")) {
                 AnnualUsageTable(days: days)
             }.font(AppFont.secondary)
-        }.sheet(isPresented: $showDay) { if days.indices.contains(selected) { let day = days[selected]; VStack(alignment: .leading, spacing: 14) { Text(day.key).font(AppFont.title); Text(label(day)).textSelection(.enabled); CacheSummaryCard(tokens: day.tokens); Button(L("关闭")) { showDay = false }.keyboardShortcut(.cancelAction) }.padding(DesignTokens.dialogPadding).frame(width: 520) } }
+        }
+        .sheet(item: $detailSheet) { item in
+            HeatmapDayDetailSheet(
+                days: days,
+                initialIndex: item.index,
+                groupedModels: groupedModels,
+                initialCost: cost,
+                modelNames: modelNames,
+                onDismiss: { detailSheet = nil }
+            )
+        }
     }
-    private func move(_ offset: Int) { selected = min(max(0, days.count - 1), max(0, selected + offset)) }
+    private func move(_ offset: Int) {
+        guard !days.isEmpty else { return }
+        keyboardActive = true
+        hoveredIndex = nil
+        selected = min(days.count - 1, max(0, selected + offset))
+    }
+}
+
+private struct HeatmapHoverCard: View {
+    let day: Aggregate, level: Int, models: [DayModel], cost: Bool
+    let modelNames: [String: String], partColors: [Color]
+    let chartPalette: String, chartContrast: String
+    @Environment(\.colorScheme) private var scheme
+    @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
+    var body: some View {
+        let _ = interfaceLanguage
+        let wd = AieyesLocale.shortWeekday(for: day.key)
+        let parts = [day.tokens.input, day.tokens.output, day.tokens.cacheRead, day.tokens.cacheWrite]
+        let tokenSum = parts.reduce(0, +)
+        let metricSum = models.reduce(0.0) { $0 + (cost ? $1.usage.cost : $1.usage.total) }
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Text(day.key).font(.system(size: DesignTokens.fontEntry, weight: .semibold)).monospacedDigit()
+                if !wd.isEmpty { Text(wd).font(.system(size: DesignTokens.fontCaption)).foregroundStyle(.secondary) }
+                Spacer()
+                RoundedRectangle(cornerRadius: DesignTokens.heatCellRadius)
+                    .fill(HeatmapLayout.cellColor(level: level))
+                    .overlay { if level == 0 { RoundedRectangle(cornerRadius: DesignTokens.heatCellRadius).strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75) } }
+                    .frame(width: 10, height: 10)
+            }
+            if day.total <= 0 {
+                Text(L("当日暂无用量记录")).font(.system(size: DesignTokens.fontCaption)).foregroundStyle(.secondary)
+            } else {
+                Divider().opacity(0.5)
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Token").font(.system(size: 11)).foregroundStyle(.secondary)
+                        Text(Format.compact(day.total)).font(.system(size: DesignTokens.fontCaption, weight: .semibold)).monospacedDigit()
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(L("API 等价成本")).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                        Text(day.costAvailable ? Format.money(day.cost) : "—").font(.system(size: DesignTokens.fontCaption, weight: .semibold)).monospacedDigit()
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(L("读取命中率")).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                        Text(Format.percent(day.tokens.cacheRate.map { $0 * 100 })).font(.system(size: DesignTokens.fontCaption, weight: .semibold)).monospacedDigit()
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if tokenSum > 0 {
+                    GeometryReader { g in
+                        HStack(spacing: 1) {
+                            ForEach(0..<4, id: \.self) { i in
+                                if parts[i] > 0 {
+                                    Rectangle()
+                                        .fill(partColors[i % partColors.count])
+                                        .frame(width: max(2, g.size.width * CGFloat(parts[i] / tokenSum)))
+                                }
+                            }
+                        }
+                    }
+                    .frame(height: 5)
+                    .clipShape(RoundedRectangle(cornerRadius: 2.5))
+                }
+                Text(L("输入 {0} · 输出 {1} · 缓读 {2}", Format.compact(day.tokens.input), Format.compact(day.tokens.output), Format.compact(day.tokens.cacheRead)))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                if !models.isEmpty {
+                    Divider().opacity(0.5)
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(models.prefix(3)) { row in
+                            let share = metricSum > 0 ? (cost ? row.usage.cost : row.usage.total) / metricSum * 100 : 0
+                            HStack(spacing: 6) {
+                                Circle().fill(Palette.model(row.model, preset: chartPalette, contrast: chartContrast)).frame(width: 7, height: 7)
+                                Text(modelNames[row.model] ?? row.model).font(.system(size: DesignTokens.fontCaption)).lineLimit(1).truncationMode(.tail)
+                                Spacer(minLength: 4)
+                                Text(Format.percent(share)).font(.system(size: DesignTokens.fontCaption, weight: .medium)).foregroundStyle(.secondary).monospacedDigit()
+                            }
+                        }
+                        if models.count > 3 {
+                            Text(L("另有 {0} 个模型", models.count - 3)).font(.system(size: 11)).foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+                Divider().opacity(0.5)
+                Text(L("点击查看完整模型占比与明细")).font(.system(size: 11)).foregroundStyle(Palette.accent)
+            }
+        }
+        .padding(11)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: DesignTokens.radiusOverlay))
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.radiusOverlay).strokeBorder(Palette.cardBorder.opacity(scheme == .dark ? 0.45 : 0.35), lineWidth: 1))
+        .shadow(color: .black.opacity(scheme == .dark ? 0.45 : 0.16), radius: 14, y: 6)
+    }
+}
+
+private struct HeatmapDayDetailSheet: View {
+    let days: [Aggregate]
+    let groupedModels: [String: [DayModel]]
+    let modelNames: [String: String]
+    let onDismiss: () -> Void
+    @State private var index: Int
+    @State private var costMetric: Bool
+    @State private var copied = false
+    @AppStorage("appearance.chartPalette") private var chartPalette = "classic"
+    @AppStorage("appearance.chartContrast") private var chartContrast = "high"
+    @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
+    init(days: [Aggregate], initialIndex: Int, groupedModels: [String: [DayModel]], initialCost: Bool, modelNames: [String: String], onDismiss: @escaping () -> Void) {
+        self.days = days
+        self.groupedModels = groupedModels
+        self.modelNames = modelNames
+        self.onDismiss = onDismiss
+        _index = State(initialValue: min(max(0, initialIndex), max(0, days.count - 1)))
+        _costMetric = State(initialValue: initialCost)
+    }
+    private func tokenPartColors() -> [Color] {
+        let family = Palette.chartPreset(named: chartPalette)
+        let light = family.colors(dark: false, contrast: chartContrast)
+        let dark = family.colors(dark: true, contrast: chartContrast)
+        return (0..<4).map { i in Palette.adaptive(light[i % light.count], dark[i % dark.count]) }
+    }
+    var body: some View {
+        let _ = interfaceLanguage
+        let day = days.indices.contains(index) ? days[index] : Aggregate()
+        let wd = AieyesLocale.shortWeekday(for: day.key)
+        let models = (groupedModels[day.key] ?? []).sorted {
+            let lhs = costMetric ? $0.usage.cost : $0.usage.total
+            let rhs = costMetric ? $1.usage.cost : $1.usage.total
+            return lhs == rhs ? $0.model < $1.model : lhs > rhs
+        }
+        let canToggleMetric = models.count > 1 && models.contains { $0.usage.costAvailable && $0.usage.cost > 0 }
+        let metricSum = models.reduce(0.0) { $0 + (costMetric ? $1.usage.cost : $1.usage.total) }
+        let partColors = tokenPartColors()
+        let tokenParts: [(String, Double)] = [
+            (L("普通输入"), day.tokens.input),
+            (L("输出"), day.tokens.output),
+            (L("缓存读取"), day.tokens.cacheRead),
+            (L("缓存写入"), day.tokens.cacheWrite),
+        ]
+        let tokenSum = tokenParts.reduce(0.0) { $0 + $1.1 }
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(day.key).font(AppFont.title).monospacedDigit()
+                    if !wd.isEmpty { Text(wd).font(AppFont.secondary).foregroundStyle(.secondary) }
+                }
+                Spacer()
+                HStack(spacing: 6) {
+                    Button { index = max(0, index - 1); copied = false } label: {
+                        Label(L("前一天"), systemImage: "chevron.left").labelStyle(.titleAndIcon)
+                    }.disabled(index <= 0).controlSize(.small)
+                    Button { index = min(days.count - 1, index + 1); copied = false } label: {
+                        HStack(spacing: 3) { Text(L("后一天")); Image(systemName: "chevron.right") }
+                    }.disabled(index >= days.count - 1).controlSize(.small)
+                }
+                Button(copied ? L("已复制当日明细") : L("复制明细")) {
+                    var lines = ["\(day.key)\t\(Int64(day.total)) Token\t\(day.costAvailable ? String(format: "%.6f USD", day.cost) : "—")\t\(L("读取命中率")) \(Format.percent(day.tokens.cacheRate.map { $0 * 100 }))"]
+                    for m in models {
+                        lines.append("\(modelNames[m.model] ?? m.model)\t\(Int64(m.usage.total)) Token\t\(m.usage.costAvailable ? String(format: "%.6f USD", m.usage.cost) : "—")\t\(L("读取命中率")) \(Format.percent(m.usage.tokens.cacheRate.map { $0 * 100 }))")
+                    }
+                    Pasteboard.copy(lines.joined(separator: "\n"))
+                    copied = true
+                }.controlSize(.small)
+            }
+
+            HStack(spacing: 10) {
+                detailTile(title: L("总 Token"), value: Format.compact(day.total), subtitle: String(format: "%.0f Token", day.total))
+                detailTile(title: L("API 等价成本"), value: day.costAvailable ? Format.money(day.cost) : "—", subtitle: day.costAvailable ? String(format: "%.6f USD", day.cost) : L("暂无可用定价"))
+                detailTile(title: L("读取命中率"), value: Format.percent(day.tokens.cacheRate.map { $0 * 100 }), subtitle: (day.events ?? 0) > 0 ? L("{0} 条记录", Int(day.events ?? 0)) : L("无用量记录"))
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text(L("Token 构成")).font(.system(size: DesignTokens.fontEntry, weight: .semibold))
+                if tokenSum > 0 {
+                    GeometryReader { g in
+                        HStack(spacing: 1.5) {
+                            ForEach(0..<4, id: \.self) { i in
+                                if tokenParts[i].1 > 0 {
+                                    Rectangle()
+                                        .fill(partColors[i % partColors.count])
+                                        .frame(width: max(2, g.size.width * CGFloat(tokenParts[i].1 / tokenSum)))
+                                }
+                            }
+                        }
+                    }
+                    .frame(height: 8)
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                }
+                HStack(spacing: 8) {
+                    ForEach(0..<4, id: \.self) { i in
+                        let part = tokenParts[i]
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 5) {
+                                Circle().fill(partColors[i % partColors.count]).frame(width: 7, height: 7)
+                                Text(part.0).font(.system(size: DesignTokens.fontCaption)).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Text(Format.compact(part.1)).font(.system(size: DesignTokens.fontSecondary, weight: .semibold)).monospacedDigit().textSelection(.enabled).help(String(format: "%.0f Token", part.1))
+                            Text(tokenSum > 0 ? Format.percent(part.1 / tokenSum * 100) : "0%").font(.system(size: DesignTokens.fontHint)).foregroundStyle(.tertiary).monospacedDigit()
+                        }
+                        .padding(9)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: DesignTokens.radiusControl))
+                        .overlay(RoundedRectangle(cornerRadius: DesignTokens.radiusControl).strokeBorder(Color.primary.opacity(0.07), lineWidth: 1))
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(L("模型占比")).font(.system(size: DesignTokens.fontEntry, weight: .semibold))
+                        if !models.isEmpty {
+                            Text(L("共 {0} 个模型", models.count)).font(.system(size: DesignTokens.fontCaption)).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    if canToggleMetric {
+                        Picker(L("模型占比口径"), selection: $costMetric) {
+                            Text("Token").tag(false)
+                            Text(L("成本")).tag(true)
+                        }.pickerStyle(.segmented).labelsHidden().frame(width: 130).controlSize(.small)
+                    }
+                }
+
+                if !models.isEmpty && metricSum > 0 {
+                    GeometryReader { g in
+                        HStack(spacing: 1.5) {
+                            ForEach(models) { row in
+                                let val = costMetric ? row.usage.cost : row.usage.total
+                                if val > 0 {
+                                    Rectangle()
+                                        .fill(Palette.model(row.model, preset: chartPalette, contrast: chartContrast))
+                                        .frame(width: max(2, g.size.width * CGFloat(val / metricSum)))
+                                }
+                            }
+                        }
+                    }
+                    .frame(height: 8)
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                }
+
+                if models.isEmpty {
+                    Text(day.total > 0 ? L("当日暂无按模型拆分的明细") : L("当日暂无用量记录"))
+                        .font(AppFont.secondary).foregroundStyle(.secondary).padding(.vertical, 8)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(models) { row in
+                                let val = costMetric ? row.usage.cost : row.usage.total
+                                let share = metricSum > 0 ? val / metricSum * 100 : 0
+                                let swatch = Palette.model(row.model, preset: chartPalette, contrast: chartContrast)
+                                let name = modelNames[row.model] ?? row.model
+                                let exactStr = String(format: "%.0f Token", row.usage.total) + " · " + (row.usage.costAvailable ? String(format: "%.6f USD", row.usage.cost) : L("API 等价成本 —")) + L(" · 读取命中率 ") + Format.percent(row.usage.tokens.cacheRate.map { $0 * 100 })
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack(spacing: 7) {
+                                        Circle().fill(swatch).frame(width: 9, height: 9)
+                                        Text(name).font(.system(size: DesignTokens.fontSecondary, weight: .medium)).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+                                        Spacer()
+                                        Text(Format.percent(share)).font(.system(size: DesignTokens.fontSecondary, weight: .semibold)).monospacedDigit()
+                                    }
+                                    GeometryReader { g in
+                                        ZStack(alignment: .leading) {
+                                            RoundedRectangle(cornerRadius: 2.5).fill(Color.primary.opacity(DesignTokens.progressTrackOpacity))
+                                            RoundedRectangle(cornerRadius: 2.5).fill(swatch).frame(width: max(share > 0 ? 3 : 0, g.size.width * CGFloat(share / 100)))
+                                        }
+                                    }.frame(height: 5)
+                                    HStack(spacing: 12) {
+                                        Text(Format.compact(row.usage.total) + " Token").help(String(format: "%.0f Token", row.usage.total))
+                                        Text(row.usage.costAvailable ? Format.money(row.usage.cost) : "—").help(row.usage.costAvailable ? String(format: "%.6f USD", row.usage.cost) : L("API 等价成本 —"))
+                                        Text(L("命中率 {0}", Format.percent(row.usage.tokens.cacheRate.map { $0 * 100 })))
+                                    }.font(.system(size: DesignTokens.fontCaption)).monospacedDigit().textSelection(.enabled)
+                                    Text(L("普通输入 {0} · 输出 {1} · 缓存读取 {2} · 缓存写入 {3}", Format.compact(row.usage.tokens.input), Format.compact(row.usage.tokens.output), Format.compact(row.usage.tokens.cacheRead), Format.compact(row.usage.tokens.cacheWrite)))
+                                        .font(.system(size: DesignTokens.fontHint))
+                                        .foregroundStyle(.secondary)
+                                        .monospacedDigit()
+                                }
+                                .padding(10)
+                                .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: DesignTokens.radiusControl))
+                                .overlay(RoundedRectangle(cornerRadius: DesignTokens.radiusControl).strokeBorder(Color.primary.opacity(0.07), lineWidth: 1))
+                                .contextMenu {
+                                    Button(L("复制模型与精确数值")) {
+                                        Pasteboard.copy(day.key + "\t" + name + "\t" + exactStr)
+                                    }
+                                }
+                            }
+                        }
+                    }.frame(maxHeight: 240)
+                }
+            }
+
+            HStack {
+                Text(L("按当前已应用来源、账户和模型筛选。缺价时成本仅含已计价部分。"))
+                    .font(.system(size: DesignTokens.fontHint))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button(L("关闭")) { onDismiss() }.keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(DesignTokens.dialogPadding)
+        .frame(width: 600)
+    }
+    private func detailTile(title: String, value: String, subtitle: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.system(size: DesignTokens.fontCaption)).foregroundStyle(.secondary)
+            Text(value).font(.system(size: DesignTokens.fontSection, weight: .semibold)).monospacedDigit().textSelection(.enabled)
+            Text(subtitle).font(.system(size: DesignTokens.fontHint)).foregroundStyle(.tertiary).monospacedDigit().lineLimit(1).truncationMode(.tail).textSelection(.enabled)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: DesignTokens.radiusControl))
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.radiusControl).strokeBorder(Color.primary.opacity(0.07), lineWidth: 1))
+    }
 }
 
 

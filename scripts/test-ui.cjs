@@ -148,13 +148,10 @@ const output = path.resolve(__dirname, '../.local/ui-previews');
     await page.emulateMedia({forcedColors:'none',colorScheme:'light'});
     await page.setViewportSize({width:1120,height:800});
     await page.locator('[data-page=analysis]').click();
-    await page.locator('.daily>summary').click();
-    await page.locator('[data-day-toggle]').first().click();
-    await page.locator('[data-day-toggle]').first().focus();
+    await page.locator('[data-heat-day]').first().focus();
     await page.evaluate(()=>loadDashboard());
-    assert.equal(await page.locator('.daily[open]').count(),1);
-    assert.equal(await page.locator('tbody[open]').count(),1);
-    assert.equal(await page.locator('[data-day-toggle]').first().evaluate(e=>e===document.activeElement),true);
+    assert.equal(await page.locator('.daily').count(),0);
+    assert.equal(await page.locator('[data-heat-day]').first().evaluate(e=>e===document.activeElement),true);
 
     await page.locator('[data-settings-tab=integrations]').click();
     assert.deepEqual(await page.locator('[data-settings-tab]').allTextContents(),['接入与账户','机器与采集','模型价格','定时唤醒','桌宠配置','设置']);

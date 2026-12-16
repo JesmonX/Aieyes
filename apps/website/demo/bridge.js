@@ -128,6 +128,7 @@
           ...result, summary: sum(start, end), models, modelOptions: usage.models.map(model => model.key),
           days: flat(start, end), trendDays: flat(trendStart, end), heatmap: flat(explicit ? start : 0, end),
           dayModels: rows.slice(trendStart, end + 1).flatMap(row => row.models.map(model => ({ day: row.key, model: model.key, usage: model.usage }))),
+          heatmapDayModels: rows.slice(explicit ? start : 0, end + 1).flatMap(row => row.models.filter(model => model.usage.total > 0).map(model => ({ day: row.key, model: model.key, usage: model.usage }))),
           comparison: range?.kind === 'all' || start - length < 0 ? null : { current: side(start, end), previous: side(start - length, start - 1), currentOpen: end === last },
         };
       }

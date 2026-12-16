@@ -260,6 +260,7 @@ struct Tokens: Codable, Equatable {
 }
 struct Aggregate: Codable, Identifiable, Equatable {
     var key = "", tokens = Tokens(), total: Double = 0, cost: Double = 0, pricedTokens: Double = 0
+    var events: Double? = nil
     var nativeCredits: [String: NativeCreditsTotal]?
     var hasNativeCredits: Bool { nativeCredits?.values.contains { $0.requests > 0 } == true }
     var costAvailable: Bool { pricedTokens > 0 || (total == 0 && !hasNativeCredits) }
@@ -579,6 +580,7 @@ struct Dashboard: Codable, Equatable {
     var billingSummary: CodexBillingSummary?
     var generatedAt: Double = 0, summary = Aggregate(), heatmap: [Aggregate] = [], models: [Aggregate] = []
     var trendDays: [Aggregate] = [], dayModels: [DayModel] = [], pricingGaps: [PricingGap] = []
+    var heatmapDayModels: [DayModel]? = nil
     var modelOptions: [String]? = nil
     var modelDisplayNames: [String: String]? = nil
     func modelName(_ key: String) -> String { modelDisplayNames?[key] ?? key }

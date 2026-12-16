@@ -37,7 +37,7 @@
       const d = copy(this.data.dashboard),settings = this.data.settings;
       const sources = settings.sources.filter(s => (!params.provider || s.provider === params.provider) && (!params.sourceId || s.id === params.sourceId));
       const models = [this.data.prices[0]?.id || 'test-model', 'preview/fast-model'];
-      const summary = zero(),byModel = new Map(),days = [],trendDays = [],heatmap = [],dayModels = [];
+      const summary = zero(),byModel = new Map(),days = [],trendDays = [],heatmap = [],dayModels = [],heatmapDayModels = [];
       const stamp = new Date(this.data.stamp * 1000),range = params.dateRange;
       const keyOf = day => `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
       const shifted = offset => {const day = new Date(stamp);day.setHours(12, 0, 0, 0);day.setDate(day.getDate() + offset);return keyOf(day);};
@@ -58,6 +58,7 @@
           add(total, value);
           if (key >= start) {add(summary, value);byModel.set(model, add(byModel.get(model) || zero(), value));}
           if (sources.length && inHistory && key >= trendStart) dayModels.push({ day: key, model, usage: value });
+          if (sources.length && inHistory && key >= heatStart && value.total > 0) heatmapDayModels.push({ day: key, model, usage: value });
         }
         if (key >= start) days.push({ ...copy(total), key });
         if (key >= trendStart) trendDays.push({ ...copy(total), key });
@@ -70,7 +71,7 @@
       });
       const order = d.quotaOrder || [];d.quotas.sort((a, b) => {const rank = q => {const i = order.indexOf(`${q.provider}:${q.accountId}`);return i < 0 ? 10000 : i;};return rank(a) - rank(b);});d.quotaOrder = d.quotas.map(q => `${q.provider}:${q.accountId}`);
       d.quotaEstimates = (d.quotaEstimates || []).filter(e => d.quotaOrder.includes(e.accountKey));d.creditEstimates = (d.creditEstimates || []).filter(e => d.quotaOrder.includes(e.accountKey));
-      return { ...d, generatedAt: this.data.stamp, summary, models: [...byModel].filter(([, v]) => v.events).map(([key, v]) => ({ ...v, key })), modelOptions: models, trendDays, heatmap, dayModels, days, sources: sources.map(s => ({ ...s, status: { updatedAt: this.data.stamp, error: this.data.scenario === 'failure' ? '模拟采集失败' : null } })) };
+      return { ...d, generatedAt: this.data.stamp, summary, models: [...byModel].filter(([, v]) => v.events).map(([key, v]) => ({ ...v, key })), modelOptions: models, trendDays, heatmap, dayModels, heatmapDayModels, days, sources: sources.map(s => ({ ...s, status: { updatedAt: this.data.stamp, error: this.data.scenario === 'failure' ? '模拟采集失败' : null } })) };
     }
     validateSettings(next) {
       for (const key of ['accounts', 'sources', 'hosts']) if (!Array.isArray(next[key])) throw new Error(`模拟配置缺少 ${key}`);

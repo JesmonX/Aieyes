@@ -151,6 +151,7 @@ dialog { border-radius:var(--radius-overlay); --control-md:32px; }
 #quota-dialog[data-layout=selection] { width:var(--dialog-selection-width); }
 #quota-dialog[data-layout=valuation] { width:var(--dialog-valuation-width); }
 #quota-dialog[data-layout=automatic] { width:var(--dialog-automatic-width); }
+#quota-dialog[data-layout=day-detail] { width:var(--dialog-automatic-width); }
 #quota-dialog[data-layout=api],#codex-switch { width:var(--dialog-api-width); }
 #account-targets { width:var(--dialog-targets-width); }
 #session-hooks { width:var(--dialog-hooks-width); }
@@ -392,7 +393,7 @@ html[data-platform=windows] :is(.dialog-foot,.dialog-actions) > [role=status] { 
 /* The global reduced-motion switch lives once, in style.css overrides. */
 @media(forced-colors:active) {
   button.danger,button.danger:enabled:hover,button.danger:enabled:active { background:Canvas; color:ButtonText; border-color:ButtonText; }
-  button,input,select,textarea,dialog,.panel-menu,.panel-more-menu,.refresh-menu,.multi-panel,.hint { background:Canvas; color:CanvasText; border-color:ButtonText; }
+  button,input,select,textarea,dialog,.panel-menu,.panel-more-menu,.refresh-menu,.multi-panel,.hint,#heat-tooltip { background:Canvas; color:CanvasText; border-color:ButtonText; }
   nav button.active,aside nav button.active,.panel-tabs button.active,.settings-tabs button.active,.metric-picker button[aria-pressed=true] { forced-color-adjust:none; background:Highlight; color:HighlightText; box-shadow:none; }
   .primary,.primary:enabled:hover,.primary:enabled:active { forced-color-adjust:none; background:Highlight; color:HighlightText; border-color:ButtonText; box-shadow:none; }
   .primary:disabled { background:Canvas; color:GrayText; border-color:GrayText; }

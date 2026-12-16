@@ -462,6 +462,13 @@ pub(crate) fn read(store: &Store, f: &Filter, summary: bool) -> Result<(Dashboar
             let a = &entry.usage;
             if date >= heat_start {
                 merge(heat.entry(day.clone()).or_default(), a);
+                if !summary && a.total > 0 {
+                    d.heatmap_day_models.push(DayModel {
+                        day: day.clone(),
+                        model: model.clone(),
+                        usage: a.clone(),
+                    });
+                }
             }
             if date >= trend_start {
                 merge(trend.entry(day.clone()).or_default(), a);
@@ -656,7 +663,7 @@ mod tests {
         assert_eq!(store.dashboard(&filter).unwrap().summary.total, 620);
     }
     fn projection(d: Dashboard) -> Value {
-        json!({"summary":d.summary,"days":d.days,"trend":d.trend_days,"heat":d.heatmap,"models":d.models,"options":d.model_options,"dayModels":d.day_models,"gaps":d.pricing_gaps})
+        json!({"summary":d.summary,"days":d.days,"trend":d.trend_days,"heat":d.heatmap,"models":d.models,"options":d.model_options,"dayModels":d.day_models,"heatmapDayModels":d.heatmap_day_models,"gaps":d.pricing_gaps})
     }
     fn parity(store: &Store, filter: &Filter) {
         let (cached, pending) = read(store, filter, false).unwrap();

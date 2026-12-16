@@ -31,6 +31,14 @@ enum AieyesLocale {
         calendar.locale = locale
         return calendar.veryShortWeekdaySymbols[(mondayIndex + 1) % 7]
     }
+    static func shortWeekday(for key: String) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        calendar.locale = locale
+        let parts = key.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3, let date = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2], hour: 12)) else { return "" }
+        return calendar.shortWeekdaySymbols[calendar.component(.weekday, from: date) - 1]
+    }
     static func month(_ number: Int) -> String { language == "en" ? ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][min(11, max(0, number - 1))] : "\(number)月" }
     static func normalize(_ language: String?) -> String { language == "en" ? "en" : "zh-CN" }
     static func fromSystemLocale(_ identifier: String?) -> String {

@@ -329,7 +329,7 @@ html[data-style=vitals][data-platform=windows] :is(.panel-head, .panel-foot) {
 :root[data-style=vitals][data-surface=panel][data-theme=light] #content > .card:not(.overview-usage):not([data-style-level=danger]) { background: var(--v-tile); box-shadow: var(--v-tile-shadow); }
 
 /* --- Overlays ----------------------------------------------------------- */
-html[data-style=vitals][data-platform=windows] :where(dialog, .win-select-menu, .multi-panel, .refresh-menu, .theme-menu-body, .panel-menu, .panel-more-menu, #token-popover, .hint) {
+html[data-style=vitals][data-platform=windows] :where(dialog, .win-select-menu, .multi-panel, .refresh-menu, .theme-menu-body, .panel-menu, .panel-more-menu, #token-popover, .hint, #heat-tooltip) {
   border-color: var(--v-edge-strong);
 }
 

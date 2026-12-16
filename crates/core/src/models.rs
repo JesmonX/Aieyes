@@ -1194,6 +1194,8 @@ pub struct Dashboard {
     pub model_display_names: BTreeMap<String, String>,
     pub trend_days: Vec<Aggregate>,
     pub day_models: Vec<DayModel>,
+    #[serde(default)]
+    pub heatmap_day_models: Vec<DayModel>,
     pub pricing_gaps: Vec<PricingGap>,
     pub quotas: Vec<QuotaSnapshot>,
     pub quota_order: Vec<String>,
