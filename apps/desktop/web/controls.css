@@ -384,3 +384,18 @@ html[data-platform=windows] :is(.dialog-foot,.dialog-actions) > [role=status] { 
 @media (forced-colors:active) { .subscription-badge { border:1px solid CanvasText; box-shadow:none; } }
 @media (forced-colors:active) { .segmented > button[aria-pressed=true] { forced-color-adjust:none; color:HighlightText; background:Highlight; } }
 }
+
+.auth-location {
+  --location-color: var(--accent);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--location-color) 40%, transparent);
+  background: color-mix(in srgb, var(--location-color) 8%, transparent);
+  overflow-wrap: anywhere;
+}
+.auth-location[data-remote="true"] { --location-color: var(--warn); }
+.auth-location strong { color: var(--location-color); }
+.auth-location select { width: 100%; min-width: 0; }

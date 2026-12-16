@@ -127,6 +127,7 @@ struct Surface {
     info: RefCell<Value>,
     press: Cell<Option<(POINT, RECT)>>,
     dragged: Cell<bool>,
+    alternate_drag: Cell<bool>,
     drag_start: Cell<std::time::Instant>,
     hover: Cell<bool>,
     digimon_flip_left: Cell<bool>,
@@ -149,6 +150,7 @@ struct Surface {
     tooltip_text: RefCell<Vec<u16>>,
     font: PetFont,
     pet_sprite: RefCell<pet::Sprite>,
+    transition: RefCell<crate::pet_frames::WorkTransition>,
     pet_start: Cell<std::time::Instant>,
     pet_state: RefCell<aieyes_core::pets::PetState>,
     orbit_agents: RefCell<Vec<aieyes_core::pets::PetOrbitAgent>>,
@@ -213,6 +215,7 @@ impl NativePet {
                     info: RefCell::new(Value::Null),
                     press: Cell::new(None),
                     dragged: Cell::new(false),
+                    alternate_drag: Cell::new(false),
                     drag_start: Cell::new(std::time::Instant::now()),
                     hover: Cell::new(false),
                     digimon_flip_left: Cell::new(false),
@@ -234,6 +237,7 @@ impl NativePet {
                     tooltip_text: RefCell::new(Vec::new()),
                     font: PetFont::new(),
                     pet_sprite: RefCell::new(pet::Sprite::empty()),
+                    transition: Default::default(),
                     pet_start: Cell::new(std::time::Instant::now()),
                     pet_state: RefCell::new(aieyes_core::pets::project(&Default::default())),
                     orbit_agents: RefCell::new(Vec::new()),
@@ -504,14 +508,19 @@ unsafe fn area(hwnd: HWND) -> RECT {
 impl Surface {
     fn with_animation<T>(&self, render: impl FnOnce(&aieyes_core::pets::PetState, u64) -> T) -> T {
         if self.dragged.get()
-            && let Some(drag) = &self.pet_sprite.borrow().drag_animation
+            && let Some(drag) = self
+                .pet_sprite
+                .borrow()
+                .drag_clips
+                .selected(self.alternate_drag.get())
         {
             return render(drag, self.drag_start.get().elapsed().as_millis() as u64);
         }
-        render(
-            &self.pet_state.borrow(),
-            self.pet_start.get().elapsed().as_millis() as u64,
-        )
+        let transition = self.transition.borrow();
+        let state = self.pet_state.borrow();
+        let (clip, elapsed) =
+            transition.sample(&state, self.pet_start.get().elapsed().as_millis() as u64);
+        render(clip, elapsed)
     }
 
     fn frame_index(&self, reduced: bool) -> u32 {
@@ -1176,10 +1185,26 @@ unsafe extern "system" fn window_proc(
                         }
                         surface.orbit_agents.replace(next_orbit);
                         let changed = asset_changed
+                            || surface.pet_state.borrow().behavior != state.behavior
                             || !aieyes_core::pets::same_animation(
                                 &surface.pet_state.borrow(),
                                 &state,
                             );
+                        if changed {
+                            let transition = if asset_changed
+                                || surface.dragged.get()
+                                || pet::reduced_motion()
+                            {
+                                Default::default()
+                            } else {
+                                crate::pet_frames::WorkTransition::between(
+                                    &surface.pet_state.borrow(),
+                                    &state,
+                                    &info["petAsset"],
+                                )
+                            };
+                            surface.transition.replace(transition);
+                        }
                         surface.pet_state.replace(state);
                         surface.info.replace(info);
                         if !surface.dragged.get() {
@@ -1466,6 +1491,13 @@ unsafe extern "system" fn window_proc(
                     if !surface.dragged.get() {
                         let prev = pet_canvas_size(hwnd);
                         surface.dragged.set(true);
+                        surface
+                            .transition
+                            .borrow_mut()
+                            .cancel_pending(surface.pet_start.get().elapsed().as_millis() as u64);
+                        surface
+                            .alternate_drag
+                            .set(crate::pet_frames::DragClips::choose_alternate());
                         surface.drag_start.set(std::time::Instant::now());
                         animate(hwnd);
                         let _ = InvalidateRect(Some(hwnd), None, false);

@@ -6,7 +6,7 @@ import SwiftUI
     @MainActor static func main() async throws {
         for (term, target) in [("我的桌宠", "pet-library"), ("导入桌宠", "pet-import"), ("导入并使用", "pet-import"), ("数码兽", "digimon"), ("Import and use", "pet-import"), ("Digimon", "digimon")] {
             let match = SettingsIndex.search(term).first
-            precondition(match?.page == "desktop" && match?.target == target, term)
+            precondition(match?.category == "pets" && match?.page == nil && match?.target == target, term)
         }
         _ = NSApplication.shared
         NSApp.finishLaunching()
@@ -73,8 +73,14 @@ import SwiftUI
             precondition(unsafeBitCast(implementation, to: Action.self)(eye, selector), "Eye button must accept presses")
         }
         guard let list = descendants(view).compactMap({ $0 as? NSOutlineView }).first else { fatalError("Missing native navigation List") }
-        precondition(list.numberOfRows == 12)
+        precondition(list.numberOfRows == 13)
         let overview = pageHost()!
+        list.selectRowIndexes(IndexSet(integer: 10), byExtendingSelection: false)
+        try await settle()
+        precondition(model.settingsTab == "pets" && window.title == "桌宠选择 — Aieyes")
+        list.selectRowIndexes(IndexSet(integer: 11), byExtendingSelection: false)
+        try await settle()
+        precondition(model.settingsTab == "general" && window.title == "设置 — Aieyes")
         // Native List selection exercises the SwiftUI binding and retained page host.
         list.selectRowIndexes(IndexSet(integer:2), byExtendingSelection:false)
         try await settle()
@@ -150,7 +156,7 @@ import SwiftUI
         precondition(model.detailPage == "settings" && model.settingsTab == "general" && model.generalPage == "webhooks", "A result opens the page that holds the setting")
         enter("")
         try await settle()
-        precondition(outline().numberOfRows == 12, "Clearing the query restores the navigation")
+        precondition(outline().numberOfRows == 13, "Clearing the query restores the navigation")
 
         // Panel → main window: the overview takes the request, scrolls to the account's card and
         // outlines it once.

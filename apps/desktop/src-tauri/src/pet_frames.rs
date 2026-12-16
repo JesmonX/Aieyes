@@ -1,7 +1,130 @@
 //! Shared atlas decoding: isolated frames with premultiplied BGRA pixels.
+use aieyes_core::pets::PetState;
 use serde_json::Value;
+use std::cell::{Cell, OnceCell};
+use std::hash::{BuildHasher, RandomState};
+
+/// The timer and the renderer sample the same draw, even when a skill repeats.
+#[derive(Default)]
+struct WorkSkills {
+    clips: OnceCell<Vec<(PetState, u64)>>,
+    current: Cell<Option<(usize, u64)>>,
+}
+impl WorkSkills {
+    fn sample<'a>(
+        &'a self,
+        state: &'a PetState,
+        elapsed: u64,
+        choose: impl FnOnce(usize) -> usize,
+    ) -> (&'a PetState, u64) {
+        if state.behavior != "running" || (state.extra_rows.is_empty() && state.alt_row.is_none()) {
+            return (state, elapsed);
+        }
+        let clips = self.clips.get_or_init(|| {
+            let mut primary = state.clone();
+            primary.extra_rows.clear();
+            primary.alt_row = None;
+            primary.alt_frames = None;
+            primary.alt_frame_durations_ms.clear();
+            let mut rows = vec![primary.clone()];
+            for (row, timing) in aieyes_core::pets::resolved_extra_rows(state) {
+                rows.push(PetState {
+                    row,
+                    frames: timing.len() as u8,
+                    frame_durations_ms: timing,
+                    ..primary.clone()
+                });
+            }
+            rows.into_iter()
+                .map(|clip| {
+                    let duration = if clip.frame_durations_ms.len() == usize::from(clip.frames) {
+                        clip.frame_durations_ms.iter().sum::<u64>()
+                    } else {
+                        u64::from(clip.frames) * clip.frame_ms
+                    };
+                    (clip, duration.max(1))
+                })
+                .collect()
+        });
+        let (index, start) = match self.current.get() {
+            Some((index, start)) if elapsed.saturating_sub(start) < clips[index].1 => {
+                (index, start)
+            }
+            _ => {
+                let selection = (choose(clips.len()), elapsed);
+                self.current.set(Some(selection));
+                selection
+            }
+        };
+        (&clips[index].0, elapsed.saturating_sub(start))
+    }
+}
+
+/// A single strip before the normal timeline. Keep it out of the repeating
+/// sequence, including when the work state contains several skills.
+#[derive(Default)]
+pub(crate) struct WorkTransition {
+    skills: WorkSkills,
+    clip: Option<PetState>,
+    duration: u64,
+}
+impl WorkTransition {
+    pub(crate) fn between(previous: &PetState, next: &PetState, asset: &Value) -> Self {
+        let key = match (previous.behavior.as_str(), next.behavior.as_str()) {
+            ("idle", "running") => "workEntryAnimation",
+            ("running", "idle") => "workExitAnimation",
+            _ => return Self::default(),
+        };
+        let Ok(clip) = serde_json::from_value::<PetState>(asset[key].clone()) else {
+            return Self::default();
+        };
+        let duration = clip.frame_durations_ms.iter().sum();
+        Self {
+            skills: Default::default(),
+            clip: Some(clip),
+            duration,
+        }
+    }
+
+    pub(crate) fn cancel_pending(&mut self, elapsed: u64) {
+        self.duration = self.duration.min(elapsed);
+    }
+
+    pub(crate) fn sample<'a>(&'a self, state: &'a PetState, elapsed: u64) -> (&'a PetState, u64) {
+        if elapsed < self.duration
+            && let Some(clip) = &self.clip
+        {
+            (clip, elapsed)
+        } else {
+            self.skills
+                .sample(state, elapsed.saturating_sub(self.duration), |count| {
+                    RandomState::new().hash_one(0u8) as usize % count
+                })
+        }
+    }
+}
+#[derive(Default)]
+pub(crate) struct DragClips {
+    primary: Option<aieyes_core::pets::PetState>,
+    alternate: Option<aieyes_core::pets::PetState>,
+}
+
+impl DragClips {
+    pub(crate) fn choose_alternate() -> bool {
+        RandomState::new().hash_one(0u8) & 1 != 0
+    }
+
+    pub(crate) fn selected(&self, alternate: bool) -> Option<&aieyes_core::pets::PetState> {
+        if alternate {
+            self.alternate.as_ref().or(self.primary.as_ref())
+        } else {
+            self.primary.as_ref()
+        }
+    }
+}
+
 pub(crate) struct Sprite {
-    pub(crate) drag_animation: Option<aieyes_core::pets::PetState>,
+    pub(crate) drag_clips: DragClips,
     pub(crate) frames: Vec<Vec<u8>>,
     pub(crate) cell_width: u32,
     pub(crate) cell_height: u32,
@@ -20,7 +143,7 @@ impl Sprite {
     #[cfg(any(target_os = "windows", test))]
     pub fn empty() -> Self {
         Self {
-            drag_animation: None,
+            drag_clips: DragClips::default(),
             frames: Vec::new(),
             cell_width: 0,
             cell_height: 0,
@@ -178,7 +301,10 @@ impl Sprite {
             })
             .collect();
         Some(Self {
-            drag_animation: serde_json::from_value(asset["dragAnimation"].clone()).ok(),
+            drag_clips: DragClips {
+                primary: serde_json::from_value(asset["dragAnimation"].clone()).ok(),
+                alternate: serde_json::from_value(asset["alternateDragAnimation"].clone()).ok(),
+            },
             frames,
             cell_width,
             cell_height,
@@ -193,6 +319,50 @@ impl Sprite {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn independent_work_draws_include_repeats() {
+        let mut work = aieyes_core::pets::project(&Default::default());
+        work.behavior = "running".into();
+        work.row = 1;
+        work.extra_rows.push(aieyes_core::pets::PetAnimationRow {
+            row: 2,
+            frames: 2,
+            frame_durations_ms: vec![35, 55],
+        });
+        let skills = WorkSkills::default();
+        assert_eq!(skills.sample(&work, 0, |_| 1).0.row, 2);
+        assert_eq!(skills.sample(&work, 89, |_| panic!()).1, 89);
+        assert_eq!(skills.sample(&work, 90, |_| 1).0.row, 2);
+        assert_eq!(skills.sample(&work, 90, |_| panic!()).1, 0);
+        assert_eq!(skills.sample(&work, 180, |_| 0).0.row, 1);
+    }
+
+    #[test]
+    fn work_boundaries_do_not_repeat() {
+        let idle = aieyes_core::pets::project(&Default::default());
+        let mut work = idle.clone();
+        work.behavior = "running".into();
+        work.row = 1;
+        let mut clip = work.clone();
+        clip.row = 12;
+        clip.frames = 2;
+        clip.frame_durations_ms = vec![55, 95];
+        let asset = serde_json::json!({"workEntryAnimation":clip,"workExitAnimation":clip});
+        let entry = super::WorkTransition::between(&idle, &work, &asset);
+        assert_eq!(entry.sample(&work, 149).0.row, 12);
+        assert_eq!(entry.sample(&work, 150), (&work, 0));
+        assert_eq!(entry.sample(&work, 5000), (&work, 4850));
+        let mut interrupted = entry;
+        interrupted.cancel_pending(50);
+        assert_eq!(interrupted.sample(&work, 80), (&work, 30));
+        let exit = super::WorkTransition::between(&work, &idle, &asset);
+        assert_eq!(exit.sample(&idle, 150), (&idle, 0));
+        assert_eq!(
+            super::WorkTransition::between(&work, &work, &asset).sample(&work, 0),
+            (&work, 0)
+        );
+    }
+
     use super::*;
     #[test]
     fn frames_are_isolated_and_transparent_rgb_is_premultiplied() {

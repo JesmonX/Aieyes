@@ -1,5 +1,34 @@
 import SwiftUI
 
+struct AccountLocation: View {
+    let sources: [AgentSource]
+    @Binding var sourceID: String
+    let machineName: (String) -> String
+    var review = false
+
+    var body: some View {
+        let selected = sources.first { $0.id == sourceID }
+        let remote = selected?.hostId != nil
+        let tint = remote ? Palette.warn : Color.accentColor
+        VStack(alignment: .leading, spacing: 6) {
+            Label(L("运行位置") + " · " + (selected.map { machineName($0.hostId ?? "local") } ?? L("请选择来源")),
+                  systemImage: remote ? "server.rack" : "desktopcomputer")
+                .font(.headline).foregroundStyle(tint)
+            if review {
+                if let selected { Text(selected.path.isEmpty ? selected.name : selected.path).font(.callout).textSelection(.enabled) }
+            } else {
+                Picker(L("运行位置"), selection: $sourceID) {
+                    Text(L("请选择来源")).tag("")
+                    ForEach(sources) { Text(machineName($0.hostId ?? "local") + " · " + $0.displayLocation).tag($0.id).help($0.path) }
+                }.labelsHidden().frame(maxWidth: .infinity)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+        .background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(tint.opacity(0.4)))
+    }
+}
+
 struct CodexProfile: Decodable, Identifiable {
     struct Identity: Decodable { var key: String, workspace: String, email: String, plan: String }
     var id: String, name: String, identity: Identity, current: Bool?
@@ -107,7 +136,8 @@ struct CodexAccountsView: View {
             Section(intent == "switch" ? L("切换账户") : L("Codex 登录")) {
                 Text(intent == "switch" ? L("选择目标账户后，检查并确认切换。") : account.map { L("在所选机器登录「") + $0.name + L("」，请使用同一个账户。") } ?? L("登录成功后自动添加账户，默认以邮箱命名；已有账户会自动识别。")).foregroundStyle(.secondary)
                 Text(L("切换会改变机器当前使用的账户。")).foregroundStyle(.secondary)
-                Picker(L("运行位置"), selection: $sourceID) { Text(L("请选择来源")).tag(""); ForEach(sources) { Text(model.machineName($0.hostId ?? "local") + " · " + $0.displayLocation).tag($0.id).help($0.path) } }.disabled(busy || operation != nil)
+                AccountLocation(sources: sources, sourceID: $sourceID, machineName: model.machineName)
+                    .disabled(busy || operation != nil)
                 if sources.isEmpty { Text(L("暂无可用运行位置。请启用 Codex、选择机器并开启目录采集。")).foregroundStyle(.secondary); Button(L("机器与采集设置")) { model.openSettings(.init(provider: "codex", section: "machines")); dismiss() } }
                 if let source { Text(source.path).font(AppFont.secondary).textSelection(.enabled) }
                 if let error { HStack { ErrorNotice(message: error); Button(L("重试读取")) { perform { if let id = switchedProfileID { await refreshAfterSwitch(profileID: id) } else if let pendingAdoptNotice { try await completeAdopt(message: pendingAdoptNotice) } else if let pendingConnection { try await completeConnection(pendingConnection.kind, message: pendingConnection.message) } else { try await refresh() } } }.disabled(busy) } }
@@ -160,7 +190,8 @@ struct CodexAccountsView: View {
         .onChange(of: busy) { _, value in onBusyChanged(value) }
         .onChange(of: sources.map(\.id)) { _, _ in if source == nil && operation == nil { sourceID = "" } }
         .task {
-            if sourceID.isEmpty { sourceID = initialSourceID ?? sources.first?.id ?? "" }
+            if sourceID.isEmpty { sourceID = initialSourceID ?? (targetAccountID == nil && intent == "login"
+                    ? sources.first { $0.hostId == nil }?.id : nil) ?? sources.first?.id ?? "" }
             if let id = UserDefaults.standard.string(forKey:"codexLogin.operation"), let sid = UserDefaults.standard.string(forKey:"codexLogin.source"), sources.contains(where: { $0.id == sid }) {
                 restoredAccountID = UserDefaults.standard.string(forKey: "codexLogin.account") ?? ""; sourceID = sid; operation = CodexOperation(operationId:id,status:"running",authUrl:nil,userCode:nil,error:nil,message:nil,processes:nil)
             }
@@ -194,6 +225,7 @@ struct CodexAccountsView: View {
         .sheet(isPresented:$loginSheet) {
             VStack(alignment:.leading, spacing:16) {
                 Text(reauthID == nil ? L("添加 Codex 账户") : L("重新登录原账户")).font(AppFont.section)
+                AccountLocation(sources: sources, sourceID: $sourceID, machineName: model.machineName, review: true)
                 Text(L("默认以邮箱命名，可在账户设置中修改。")).foregroundStyle(.secondary)
                 if let error { ErrorNotice(message: error).foregroundStyle(Palette.warn) }
                 HStack { Button(L("取消")) { loginSheet = false }; Spacer(); Button(L("开始登录")) {
@@ -205,7 +237,7 @@ struct CodexAccountsView: View {
                         UserDefaults.standard.set(accountID,forKey:"codexLogin.account"); UserDefaults.standard.set(sourceID,forKey:"codexLogin.source"); UserDefaults.standard.set(result.operationId,forKey:"codexLogin.operation")
                         operation = result; loginSheet = false
                     }
-                }.buttonStyle(.aieyesPrimary) }.disabled(busy)
+                }.buttonStyle(.aieyesPrimary).disabled(source == nil) }.disabled(busy)
             }.padding(DesignTokens.dialogPadding).frame(width:450).interactiveDismissDisabled(busy)
         }
         .sheet(item:$removeProfile) { profile in

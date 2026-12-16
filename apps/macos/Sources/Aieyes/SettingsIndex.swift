@@ -28,6 +28,7 @@ enum SettingsIndex {
         case "servers": return L("机器与采集")
         case "prices": return L("模型价格")
         case "wakeups": return L("定时唤醒")
+        case "pets": return L("桌宠选择")
         default: return L("设置")
         }
     }
@@ -72,9 +73,9 @@ enum SettingsIndex {
         Entry(title: "面板宽度", category: "general", page: "panel", keywords: ["panel", "width", #"紧凑"#]),
         Entry(title: "面板显示账户", category: "general", page: "panel", keywords: ["panel", "accounts"]),
         Entry(title: "账户顺序", category: "general", page: "panel", keywords: ["order", "sort", #"排序"#]),
-        Entry(title: "我的桌宠", category: "general", page: "desktop", keywords: ["my pets", "pet library", #"桌宠库"#, #"选择桌宠"#], target: "pet-library"),
-        Entry(title: "导入桌宠", category: "general", page: "desktop", keywords: ["import pet", "import and use", #"导入并使用"#, #"自定义桌宠"#], target: "pet-import"),
-        Entry(title: "数码兽桌宠（实验性）", category: "general", page: "desktop", keywords: ["digimon"], target: "digimon"),
+        Entry(title: "我的桌宠", category: "pets", keywords: ["my pets", "pet library", #"桌宠库"#, #"选择桌宠"#], target: "pet-library"),
+        Entry(title: "导入桌宠", category: "pets", keywords: ["import pet", "import and use", #"导入并使用"#, #"自定义桌宠"#], target: "pet-import"),
+        Entry(title: "数码兽桌宠（实验性）", category: "pets", keywords: ["digimon"], target: "digimon"),
         Entry(title: "显示桌宠", category: "general", page: "desktop", keywords: ["pet", #"桌面宠物"#]),
         Entry(title: "全屏时隐藏", category: "general", page: "desktop", keywords: ["pet", "fullscreen"]),
         Entry(title: "菜单栏", category: "general", page: "appearance", keywords: ["menu bar", #"显示内容"#, #"额度圆环"#]),

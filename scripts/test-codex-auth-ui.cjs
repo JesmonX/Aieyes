@@ -50,6 +50,28 @@ function fixture(){
  await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser;
  try{
   browser=await chromium.launch({headless:true});const page=await browser.newPage({locale:'zh-CN',viewport:{width:1180,height:900}}),errors=[];page.on('pageerror',e=>errors.push(String(e)));await page.addInitScript(fixture);await page.goto(`http://127.0.0.1:${server.address().port}/`);await page.waitForFunction(()=>typeof state!=='undefined'&&state.dashboard&&!state.busy);
+  for (const provider of ['codex', 'antigravity']) {
+    const locations = await page.evaluate(provider => {
+      const saved = state.settings;
+      const auth = provider === 'codex' ? AieyesCodexAuth : AieyesAgyAuth;
+      const remote = {provider, id:'ssh', hostId:'server', enabled:true, path:'/remote'};
+      const local = {provider, id:'local', enabled:true, path:'/local'};
+      state.settings = {...saved, agents:[], sources:[remote,local], localDeviceEnabled:true,
+        hosts:[{id:'server', name:'SSH host', enabled:true}]};
+      const location = source => {
+        auth.open('', source, 'login');
+        const root = document.createElement('div');
+        root.innerHTML = auth.html();
+        return [root.querySelector('.auth-location select').value, root.querySelector('.auth-location strong').textContent];
+      };
+      try {
+        const explicit = location('ssh'), fresh = location('');
+        state.settings.localDeviceEnabled = false;
+        return [explicit, fresh, location('')];
+      } finally { auth.leave(); state.settings = saved; }
+    }, provider);
+    assert.deepEqual(locations, [['ssh','运行位置 · SSH host'], ['local','运行位置 · 本机'], ['ssh','运行位置 · SSH host']]);
+  }
   await page.evaluate(()=>{state.page='settings';state.settingsTab='accounts';render();});
   await page.locator('#agent-section-machines > summary').click();
   await page.locator('.machine-menu > summary').first().click();await page.locator('[data-device-manage][data-intent="switch"]').first().click();
@@ -130,7 +152,7 @@ function fixture(){
   await page.getByText('账户已切换，请按需重新打开 Codex 或 ChatGPT 并恢复会话',{exact:false}).waitFor();
   assert.equal(await page.evaluate(()=>state.settings.accounts.some(a=>a.id==='b')),true,'a switched saved profile must appear in this installation account list');
   await page.setViewportSize({width:1180,height:900});
-  await page.evaluate(()=>authTest.loggedIn=false);assert.equal(await page.locator('#auth-source').count(),0,'successful switch returns to its caller');if(await page.locator('#account-detail-back').count())await page.locator('#account-detail-back').click();await page.locator('.machine-menu > summary').first().click();await page.locator('[data-device-manage][data-intent="login"]').first().click();await page.locator('[data-auth="reauth"][data-profile="one"]').click();assert.equal(await page.locator('#field-name').count(),0);await page.locator('#codex-login-confirm [data-login-start]').click();await page.getByText('FIXTURE-CODE',{exact:true}).waitFor();assert.equal(await page.evaluate(()=>authTest.calls.find(c=>c.method==='codexAuth.login.start').params.profileId),'one');
+  await page.evaluate(()=>authTest.loggedIn=false);assert.equal(await page.locator('#auth-source').count(),0,'successful switch returns to its caller');if(await page.locator('#account-detail-back').count())await page.locator('#account-detail-back').click();await page.locator('.machine-menu > summary').first().click();await page.locator('[data-device-manage][data-intent="login"]').first().click();await page.locator('[data-auth="reauth"][data-profile="one"]').click();assert.equal(await page.locator('#field-name').count(),0);assert.match(await page.locator('#codex-login-confirm .auth-location').innerText(), /本机/);await page.locator('#codex-login-confirm [data-login-start]').click();await page.getByText('FIXTURE-CODE',{exact:true}).waitFor();assert.equal(await page.evaluate(()=>authTest.calls.find(c=>c.method==='codexAuth.login.start').params.profileId),'one');
   await page.locator('[data-auth="open"]').click();assert.equal(await page.evaluate(()=>authTest.calls.find(c=>c.method==='codexAuth.openUrl').params.url),'https://auth.openai.com/device');
   await page.screenshot({path:path.resolve(__dirname,'../.local/codex-accounts.png'),fullPage:true});
   await page.locator('[data-auth="cancelLogin"]').click();await page.getByText('登录成功，已启用此账户的额度查询。',{exact:false}).waitFor();

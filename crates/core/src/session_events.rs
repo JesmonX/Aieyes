@@ -1313,6 +1313,17 @@ impl Activity {
     pub fn apply(&mut self, e: Event) {
         self.apply_event(e, None);
     }
+    pub(crate) fn apply_log(&mut self, provider: &str, event: Event) {
+        let generation = self.generation;
+        let unbound_start = provider == "codex" && event.kind == "start" && event.pid == 0;
+        self.apply(event);
+        // A desktop client can resume a CLI transcript. Only a newly accepted
+        // turn releases the previous writer; process matching runs again below.
+        if unbound_start && self.generation != generation {
+            self.pid = 0;
+            self.process_start = 0;
+        }
+    }
     pub fn apply_hook(&mut self, provider: &str, mut event: Event) {
         let claude = provider == "claude";
         if claude {

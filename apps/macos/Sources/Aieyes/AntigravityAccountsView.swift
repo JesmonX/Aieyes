@@ -160,10 +160,8 @@ struct AntigravityAccountsView: View {
                      ?? L("独立登录新账户不会覆盖当前日常账号；登录成功后可随时原地切换并后台查询所有账号额度。"))
                     .foregroundStyle(.secondary)
                 Text(L("切换会更新机器当前使用的 Antigravity 账号；使用 API Key 或 ADC 的进程会保留。")).foregroundStyle(.secondary)
-                Picker(L("运行位置"), selection: $sourceID) {
-                    Text(L("请选择来源")).tag("")
-                    ForEach(sources) { Text(model.machineName($0.hostId ?? "local") + " · " + $0.displayLocation).tag($0.id).help($0.path) }
-                }.disabled(busy || operation != nil)
+                AccountLocation(sources: sources, sourceID: $sourceID, machineName: model.machineName)
+                    .disabled(busy || operation != nil)
                 if sources.isEmpty {
                     Text(L("暂无可用运行位置。请启用 Antigravity、选择机器并开启目录采集。")).foregroundStyle(.secondary)
                     Button(L("机器与采集设置")) { model.openSettings(.init(provider: "antigravity", section: "machines")); dismiss() }
@@ -342,7 +340,8 @@ struct AntigravityAccountsView: View {
         .onChange(of: flowBusy) { _, value in onBusyChanged(value) }
         .onChange(of: sources.map(\.id)) { _, _ in if source == nil && operation == nil { sourceID = "" } }
         .task {
-            if sourceID.isEmpty { sourceID = initialSourceID ?? sources.first?.id ?? "" }
+            if sourceID.isEmpty { sourceID = initialSourceID ?? (targetAccountID == nil && intent == "login"
+                    ? sources.first { $0.hostId == nil }?.id : nil) ?? sources.first?.id ?? "" }
         }
         .task(id: sourceID) {
             info = nil; prepared = nil; switchSheet = false; switchedProfileID = nil; pendingConnection = nil; pendingAdoptNotice = nil; resumeSessions = []
@@ -391,6 +390,7 @@ struct AntigravityAccountsView: View {
         .sheet(isPresented: $loginSheet) {
             VStack(alignment: .leading, spacing: 16) {
                 Text(reauthID == nil ? L("添加 Antigravity 账户") : L("重新登录原账户")).font(AppFont.section)
+                AccountLocation(sources: sources, sourceID: $sourceID, machineName: model.machineName, review: true)
                 Text(L("点击「开始登录」后将在隔离环境中获取 Google 授权链接，不会影响当前日常账号。在浏览器完成授权后，若页面显示授权码，请粘贴并点击「提交授权码」完成登录。默认以邮箱命名，可在账户设置中修改。")).foregroundStyle(.secondary)
                 if let error { ErrorNotice(message: error).foregroundStyle(Palette.warn) }
                 HStack {
@@ -404,7 +404,7 @@ struct AntigravityAccountsView: View {
                             let result: AgyOperation = try await loginCall("login.start", params)
                             loginCode = ""; codeSubmitted = false; operation = result; loginSheet = false
                         }
-                    }.buttonStyle(.aieyesPrimary)
+                    }.buttonStyle(.aieyesPrimary).disabled(source == nil)
                 }.disabled(busy)
             }.padding(DesignTokens.dialogPadding).frame(width: 450).interactiveDismissDisabled(busy)
         }

@@ -944,7 +944,7 @@ struct AieyesCommands: Commands {
                 model.sessions = sessions; model.sessionsUnavailable = unavailable
             }
             try await capture(TokenBreakdown(tokens: model.dashboard.summary.tokens, inline: true), size: NSSize(width: 414, height: 90), dark: false, to: root.appendingPathComponent("token-breakdown.png"))
-            for tab in ["sources", "accounts", "servers", "prices", "wakeups", "general"] {
+            for tab in ["sources", "accounts", "servers", "prices", "wakeups", "pets", "general"] {
                 model.settingsTab = tab
                 for dark in [false, true] { try await capture(SettingsView(model: model), size: NSSize(width: 760, height: 600), dark: dark, to: root.appendingPathComponent("settings-\(tab)-\(dark ? "dark" : "light").png")) }
             }

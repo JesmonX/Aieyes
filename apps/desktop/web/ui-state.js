@@ -1,5 +1,14 @@
 /* Shared UI semantics. Query timestamps deliberately never imply a successful sync. */
 window.AieyesUI = {
+  loginSourceId(sources, newAccount) {
+    const local = newAccount && sources.find(s => !s.hostId);
+    return (local || sources[0])?.id ?? '';
+  },
+  loginLocation(settings, source) {
+    const host = source?.hostId;
+    const machine = host ? settings.hosts.find(h => h.id === host)?.name || host : AieyesI18n.t("本机");
+    return AieyesI18n.t("运行位置") + ' · ' + machine;
+  },
   /* Previous-period line for an analysis KPI. metric: 'tokens' | 'cost'. Returns null when there is
      no comparison (the "all" range). `direction` is 'up', 'down', 'flat' or null when no percent is shown. */
   periodChange(comparison, metric) {

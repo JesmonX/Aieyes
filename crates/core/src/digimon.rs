@@ -20,7 +20,6 @@ const CONFIG_KEY: &str = "pet.digimon.v1";
 const INTRO_SEEN_KEY: &str = "pet.digimon.intro_seen.v1";
 const BUNDLED_AGUMON: &[u8] = include_bytes!("../assets/digimon-agumon.zip");
 const BUNDLED_TAILMON: &[u8] = include_bytes!("../assets/digimon-tailmon.zip");
-const GABUMON_ENABLED: bool = false;
 const BUNDLED_GABUMON: &[u8] = include_bytes!("../assets/digimon-gabumon.zip");
 
 pub const DEFAULT_LINE_ID: &str = "agumon";
@@ -351,8 +350,8 @@ impl StageSpec {
     }
 }
 
-/// Escalating evolution curve culminating at 15B tokens for WarGreymon X:
-///   0 -> 300M (+300M) -> 1.0B (+700M) -> 2.5B (+1.5B) -> 5.5B (+3.0B) -> 10.0B (+4.5B) -> 15.0B (+5.0B)
+/// Cumulative token thresholds shared by every evolution line.
+///   0 -> 150M -> 500M -> 1.25B -> 2.75B -> 5B -> 7.5B
 const AGUMON_STAGES: &[StageSpec] = &[
     StageSpec {
         index: 0,
@@ -378,7 +377,7 @@ const AGUMON_STAGES: &[StageSpec] = &[
         name_en: "Koromon",
         level: "幼年期Ⅱ",
         level_en: "Baby II",
-        threshold: 300_000_000,
+        threshold: 150_000_000,
         accent_hex: "#F472B6",
         working: "泡泡",
         working_en: "Bubble Blow",
@@ -394,7 +393,7 @@ const AGUMON_STAGES: &[StageSpec] = &[
         name_en: "Agumon",
         level: "成长期",
         level_en: "Rookie",
-        threshold: 1_000_000_000,
+        threshold: 500_000_000,
         accent_hex: "#F59E0B",
         working: "小型火焰",
         working_en: "Baby Flame",
@@ -410,7 +409,7 @@ const AGUMON_STAGES: &[StageSpec] = &[
         name_en: "Greymon",
         level: "成熟期",
         level_en: "Champion",
-        threshold: 2_500_000_000,
+        threshold: 1_250_000_000,
         accent_hex: "#EA580C",
         working: "超级火焰",
         working_en: "Mega Flame",
@@ -426,7 +425,7 @@ const AGUMON_STAGES: &[StageSpec] = &[
         name_en: "MetalGreymon",
         level: "完全体",
         level_en: "Ultimate",
-        threshold: 5_500_000_000,
+        threshold: 2_750_000_000,
         accent_hex: "#8B5CF6",
         working: "千兆破坏炮",
         working_en: "Giga Destroyer",
@@ -442,7 +441,7 @@ const AGUMON_STAGES: &[StageSpec] = &[
         name_en: "WarGreymon",
         level: "究极体",
         level_en: "Mega",
-        threshold: 10_000_000_000,
+        threshold: 5_000_000_000,
         accent_hex: "#EAB308",
         working: "盖亚能量炮",
         working_en: "Gaia Force",
@@ -464,7 +463,7 @@ const AGUMON_STAGES: &[StageSpec] = &[
         name_en: "WarGreymon X",
         level: "究极体",
         level_en: "Mega",
-        threshold: 15_000_000_000,
+        threshold: 7_500_000_000,
         accent_hex: "#0EA5E9",
         working: "盖亚能量炮 ZERO",
         working_en: "Gaia Force ZERO",
@@ -733,11 +732,53 @@ struct StageManifest {
     row_durations_ms: Vec<Vec<u64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     drag_row: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    alternate_drag_row: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    work_entry_row: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    work_exit_row: Option<u8>,
 }
 
 impl StageManifest {
     fn drag_animation(&self) -> Option<crate::pets::PetState> {
-        let row = self.drag_row?;
+        self.clip(self.drag_row?, "dragging", "拖拽 · 开心", "drag")
+    }
+
+    fn alternate_drag_animation(&self) -> Option<crate::pets::PetState> {
+        let row = self.alternate_drag_row?;
+        if row == self.drag_animation()?.row {
+            return None;
+        }
+        let mut state = self.clip(row, "dragging", "拖拽 · 闹脾气", "drag")?;
+        state.key.push_str(":alternate");
+        Some(state)
+    }
+
+    fn work_transition(&self, entering: bool) -> Option<crate::pets::PetState> {
+        let entry = self.work_entry_row?;
+        let exit = self.work_exit_row?;
+        if entry == exit
+            || [entry, exit]
+                .iter()
+                .any(|&r| r <= self.alternate_drag_row.unwrap_or(8))
+        {
+            return None;
+        }
+        if entering {
+            self.clip(entry, "workEntry", "工作入场", "workEntry")
+        } else {
+            self.clip(exit, "workExit", "工作退场", "workExit")
+        }
+    }
+
+    fn clip(
+        &self,
+        row: u8,
+        behavior: &str,
+        label: &str,
+        key: &str,
+    ) -> Option<crate::pets::PetState> {
         let frames = *self.row_frames.get(usize::from(row))?;
         let durations = self.row_durations_ms.get(usize::from(row))?;
         if u32::from(row) >= self.rows
@@ -749,9 +790,9 @@ impl StageManifest {
             return None;
         }
         Some(crate::pets::PetState {
-            behavior: "dragging".into(),
-            label: "拖拽中".into(),
-            key: format!("drag:{}", self.stage_id),
+            behavior: behavior.into(),
+            label: label.into(),
+            key: format!("{key}:{}", self.stage_id),
             row,
             frames,
             columns: self.columns.try_into().ok(),
@@ -783,7 +824,7 @@ fn stages_for_line(line_id: &str) -> Result<&'static [StageSpec]> {
     match normalize_line_id(line_id) {
         "agumon" => Ok(AGUMON_STAGES),
         "tailmon" => Ok(TAILMON_STAGES),
-        "gabumon" if GABUMON_ENABLED => Ok(GABUMON_STAGES),
+        "gabumon" => Ok(GABUMON_STAGES),
         _ => bail!("不支持的数码兽进化系：{line_id}"),
     }
 }
@@ -806,7 +847,7 @@ fn line_display(line_id: &str) -> (&'static str, &'static str) {
 }
 
 fn available_lines(config: &DigimonConfig, dev_mode: bool) -> Vec<DigimonLineSummary> {
-    let mut lines = vec![
+    vec![
         DigimonLineSummary {
             id: DEFAULT_LINE_ID.into(),
             name: "亚古兽".into(),
@@ -823,18 +864,15 @@ fn available_lines(config: &DigimonConfig, dev_mode: bool) -> Vec<DigimonLineSum
             description_en: "YukimiBotamon → Gatomon → Magnadramon (X Antibody)".into(),
             state: config.line_state("tailmon", dev_mode),
         },
-    ];
-    if GABUMON_ENABLED {
-        lines.push(DigimonLineSummary {
+        DigimonLineSummary {
             id: "gabumon".into(),
             name: "加布兽".into(),
             name_en: "Gabumon".into(),
             description: "布尼兽 → 加布兽 → 钢铁加鲁鲁兽（X抗体）".into(),
             description_en: "Punimon → Gabumon → MetalGarurumon (X Antibody)".into(),
             state: config.line_state("gabumon", dev_mode),
-        });
-    }
-    lines
+        },
+    ]
 }
 
 pub fn stage_index_for_tokens(tokens: u64) -> u8 {
@@ -1361,6 +1399,9 @@ fn build_dev_animations(
     if let Some(drag) = pet.and_then(|p| p.drag_animation.as_ref()) {
         list.push(drag.clone());
     }
+    if let Some(drag) = pet.and_then(|p| p.alternate_drag_animation.as_ref()) {
+        list.push(drag.clone());
+    }
     list
 }
 
@@ -1648,6 +1689,9 @@ pub fn ensure_stage_pet(
         anchor_x: manifest.anchor_x,
         anchor_y: manifest.anchor_y,
         drag_animation: manifest.drag_animation(),
+        alternate_drag_animation: manifest.alternate_drag_animation(),
+        work_entry_animation: manifest.work_transition(true),
+        work_exit_animation: manifest.work_transition(false),
         row_frames: manifest.row_frames,
         row_durations_ms: manifest.row_durations_ms,
         source: Some("Aieyes Experimental Digimon".into()),
@@ -1903,21 +1947,21 @@ mod tests {
     use crate::usage;
 
     #[test]
-    fn evolution_curve_scales_from_easy_to_hard_up_to_15b() {
+    fn evolution_curve_scales_from_easy_to_hard_up_to_7_5b() {
         assert_eq!(stage_index_for_tokens(0), 0);
-        assert_eq!(stage_index_for_tokens(299_999_999), 0);
-        assert_eq!(stage_index_for_tokens(300_000_000), 1);
-        assert_eq!(stage_index_for_tokens(999_999_999), 1);
-        assert_eq!(stage_index_for_tokens(1_000_000_000), 2);
-        assert_eq!(stage_index_for_tokens(2_499_999_999), 2);
-        assert_eq!(stage_index_for_tokens(2_500_000_000), 3);
-        assert_eq!(stage_index_for_tokens(5_499_999_999), 3);
-        assert_eq!(stage_index_for_tokens(5_500_000_000), 4);
-        assert_eq!(stage_index_for_tokens(9_999_999_999), 4);
-        assert_eq!(stage_index_for_tokens(10_000_000_000), 5);
-        assert_eq!(stage_index_for_tokens(14_999_999_999), 5);
-        assert_eq!(stage_index_for_tokens(15_000_000_000), 6);
-        assert_eq!(stage_index_for_tokens(25_000_000_000), 6);
+        assert_eq!(stage_index_for_tokens(149_999_999), 0);
+        assert_eq!(stage_index_for_tokens(150_000_000), 1);
+        assert_eq!(stage_index_for_tokens(499_999_999), 1);
+        assert_eq!(stage_index_for_tokens(500_000_000), 2);
+        assert_eq!(stage_index_for_tokens(1_249_999_999), 2);
+        assert_eq!(stage_index_for_tokens(1_250_000_000), 3);
+        assert_eq!(stage_index_for_tokens(2_749_999_999), 3);
+        assert_eq!(stage_index_for_tokens(2_750_000_000), 4);
+        assert_eq!(stage_index_for_tokens(4_999_999_999), 4);
+        assert_eq!(stage_index_for_tokens(5_000_000_000), 5);
+        assert_eq!(stage_index_for_tokens(7_499_999_999), 5);
+        assert_eq!(stage_index_for_tokens(7_500_000_000), 6);
+        assert_eq!(stage_index_for_tokens(12_500_000_000), 6);
 
         // Strictly increasing deltas between consecutive stages (easy -> hard).
         let deltas: Vec<u64> = AGUMON_STAGES
@@ -1927,12 +1971,12 @@ mod tests {
         assert_eq!(
             deltas,
             vec![
-                300_000_000,
-                700_000_000,
+                150_000_000,
+                350_000_000,
+                750_000_000,
                 1_500_000_000,
-                3_000_000_000,
-                4_500_000_000,
-                5_000_000_000
+                2_250_000_000,
+                2_500_000_000
             ]
         );
         assert!(deltas.windows(2).all(|w| w[1] > w[0]));
@@ -1942,11 +1986,11 @@ mod tests {
             evolved_stage: Some(3),
             ..Default::default()
         };
-        let mid_greymon = build_status(&cfg_greymon, 4_000_000_000).unwrap();
+        let mid_greymon = build_status(&cfg_greymon, 2_000_000_000).unwrap();
         assert_eq!(mid_greymon.stage_id, "greymon");
         assert!((mid_greymon.progress - 0.5).abs() < 1e-6);
         assert_eq!(mid_greymon.next_stage_name.as_deref(), Some("机械暴龙兽"));
-        assert_eq!(mid_greymon.tokens_to_next, 1_500_000_000);
+        assert_eq!(mid_greymon.tokens_to_next, 750_000_000);
         assert!(!mid_greymon.can_evolve);
 
         let cfg_mega = DigimonConfig {
@@ -1954,15 +1998,15 @@ mod tests {
             evolved_stage: Some(5),
             ..Default::default()
         };
-        let mid_mega = build_status(&cfg_mega, 12_500_000_000).unwrap();
+        let mid_mega = build_status(&cfg_mega, 6_250_000_000).unwrap();
         assert_eq!(mid_mega.stage_id, "wargreymon");
         assert!(!mid_mega.is_max_stage);
         assert!((mid_mega.progress - 0.5).abs() < 1e-6);
-        assert_eq!(mid_mega.next_threshold, Some(15_000_000_000));
+        assert_eq!(mid_mega.next_threshold, Some(7_500_000_000));
         assert_eq!(mid_mega.next_stage_name.as_deref(), Some("战斗暴龙兽X"));
         assert!(!mid_mega.can_evolve);
 
-        let ready_mega_x = build_status(&cfg_mega, 15_000_000_000).unwrap();
+        let ready_mega_x = build_status(&cfg_mega, 7_500_000_000).unwrap();
         assert!(ready_mega_x.can_evolve);
         assert_eq!(ready_mega_x.evolve_target_stage_index, Some(6));
         assert_eq!(
@@ -1975,12 +2019,33 @@ mod tests {
             evolved_stage: Some(6),
             ..Default::default()
         };
-        let mega_x = build_status(&cfg_mega_x, 18_500_000_000).unwrap();
+        let mega_x = build_status(&cfg_mega_x, 9_250_000_000).unwrap();
         assert_eq!(mega_x.stage_id, "wargreymon-x");
         assert!(mega_x.is_max_stage);
         assert_eq!(mega_x.progress, 1.0);
         assert!(mega_x.next_threshold.is_none());
         assert!(!mega_x.can_evolve);
+    }
+
+    #[test]
+    fn alternate_drag_uses_its_own_timing_and_rejects_invalid_rows() {
+        let mut manifest: StageManifest = serde_json::from_value(json!({
+            "stageId":"fixture","columns":2,"rows":2,"cellWidth":16,"cellHeight":16,
+            "rowFrames":[2,1],"rowDurationsMs":[[150,200],[300]],"dragRow":0,"alternateDragRow":1
+        }))
+        .unwrap();
+        let primary = manifest.drag_animation().unwrap();
+        let alt = manifest.alternate_drag_animation().unwrap();
+        assert_ne!(primary.key, alt.key);
+        assert_eq!(alt.frame_durations_ms, [300]);
+        assert_eq!(crate::pets::frame(&alt, 400, false), 2);
+        for row in [0, 2] {
+            manifest.alternate_drag_row = Some(row);
+            assert!(manifest.alternate_drag_animation().is_none());
+        }
+        manifest.alternate_drag_row = Some(1);
+        manifest.row_durations_ms[1] = vec![0];
+        assert!(manifest.alternate_drag_animation().is_none());
     }
 
     #[test]
@@ -1990,13 +2055,53 @@ mod tests {
                 assert_eq!(stage.threshold, agumon.threshold);
                 let (manifest, image) = read_stage_from_archive(line_id, stage).unwrap();
                 assert_eq!(manifest.stage_id, stage.stage_id);
+                {
+                    let idle = &manifest.row_durations_ms[0];
+                    if stage.stage_id == "angewomon" {
+                        assert_eq!(idle, &[1000]);
+                    } else {
+                        assert!(idle[0] >= 3000);
+                        assert_eq!(idle[1], 110);
+                    }
+                    assert_eq!(usize::from(manifest.row_frames[0]), idle.len());
+                    let drag = manifest.drag_animation().unwrap();
+                    let alternate = manifest.alternate_drag_animation().unwrap();
+                    assert_eq!(alternate.row, drag.row + 1);
+                    assert_eq!(manifest.rows, u32::from(alternate.row) + 3);
+                    assert_eq!(
+                        manifest.work_transition(true).unwrap().row,
+                        alternate.row + 1
+                    );
+                    assert_eq!(
+                        manifest.work_transition(false).unwrap().row,
+                        alternate.row + 2
+                    );
+                    assert_eq!((drag.frames, alternate.frames), (4, 4));
+                }
                 let durations = &manifest.row_durations_ms;
                 let frames = &manifest.row_frames;
-                assert!(frames[1] >= 4);
+                assert!(
+                    frames[1]
+                        >= if matches!(stage.stage_id, "nyaromon" | "yukimibotamon") {
+                            3
+                        } else {
+                            4
+                        }
+                );
                 assert_eq!(frames[1] as usize, durations[1].len());
                 for (extra, _) in stage.working_extras.iter().enumerate() {
                     let row = usize::from(working_extra_row_index(extra).unwrap());
-                    assert!(frames[row] >= 4);
+                    assert!(
+                        frames[row]
+                            >= if matches!(
+                                stage.stage_id,
+                                "nyaromon" | "yukimibotamon" | "angewomon"
+                            ) {
+                                3
+                            } else {
+                                4
+                            }
+                    );
                     assert_eq!(frames[row] as usize, durations[row].len());
                 }
                 let size = image::ImageReader::with_format(Cursor::new(image), ImageFormat::WebP)
@@ -2047,25 +2152,33 @@ mod tests {
         add_usage("agumon", now - 1, 16_000_000_000);
         let ready = status(&store).unwrap();
         assert!(ready.can_evolve);
-        assert_eq!(states(ready), [InProgress, Locked]);
+        assert_eq!(states(ready), [InProgress, Locked, Locked]);
         assert!(configure(json!({"startLineId": "gabumon"})).is_err());
         assert!(configure(json!({"lineId": "tailmon"})).is_err());
         let simulated = evolve_with_dev(&store, &json!({"devSimulate": true}), true).unwrap();
         assert_eq!(simulated["digimon"]["stageId"], "wargreymon-x");
-        assert_eq!(states(status(&store).unwrap()), [InProgress, Locked]);
+        assert_eq!(
+            states(status(&store).unwrap()),
+            [InProgress, Locked, Locked]
+        );
 
         evolve(&store, &json!({})).unwrap();
-        assert_eq!(states(status(&store).unwrap()), [Completed, Available]);
-        assert!(configure(json!({"startLineId": "gabumon"})).is_err());
+        assert_eq!(
+            states(status(&store).unwrap()),
+            [Completed, Available, Available]
+        );
         assert!(configure(json!({"lineId": "gabumon"})).is_err());
-        assert!(stage_asset(&store, Some("gabumon"), "punimon").is_err());
         let started = configure(json!({"startLineId": "tailmon"})).unwrap();
         assert_eq!(
             started["selection"]["pet"]["id"],
             "digimon-tailmon-yukimibotamon"
         );
         assert_eq!(started["digimon"]["lifetimeTokens"], 0);
-        assert_eq!(states(status(&store).unwrap()), [Completed, InProgress]);
+        assert_eq!(
+            states(status(&store).unwrap()),
+            [Completed, InProgress, Locked]
+        );
+        assert!(configure(json!({"startLineId": "gabumon"})).is_err());
         let tailmon_started_at = started["digimon"]["startedAt"].as_i64().unwrap();
 
         let agumon = configure(json!({"lineId": "agumon", "previewStage": 2})).unwrap();
@@ -2073,17 +2186,25 @@ mod tests {
         assert_eq!(agumon["digimon"]["evolvedStageIndex"], FINAL_STAGE);
         assert!(configure(json!({"startLineId": "tailmon"})).is_err());
         let reopened = Store::open(dir.path()).unwrap();
-        assert_eq!(states(status(&reopened).unwrap()), [Completed, InProgress]);
-        add_usage("tailmon", tailmon_started_at, 15_000_000_000);
+        assert_eq!(
+            states(status(&reopened).unwrap()),
+            [Completed, InProgress, Locked]
+        );
+        add_usage("tailmon", tailmon_started_at, 7_500_000_000);
         let resumed = configure(json!({"lineId": "tailmon"})).unwrap();
         assert_eq!(resumed["digimon"]["evolvedStageIndex"], 0);
-        assert_eq!(resumed["digimon"]["lifetimeTokens"], 15_000_000_000u64);
+        assert_eq!(resumed["digimon"]["lifetimeTokens"], 7_500_000_000u64);
         assert!(configure(json!({"startLineId": "tailmon"})).is_err());
 
         for _ in 0..FINAL_STAGE {
             evolve(&store, &json!({})).unwrap();
         }
-        assert_eq!(states(status(&store).unwrap()), [Completed, Completed]);
+        assert_eq!(
+            states(status(&store).unwrap()),
+            [Completed, Completed, Available]
+        );
+        let third = configure(json!({"startLineId":"gabumon"})).unwrap();
+        assert_eq!(third["digimon"]["stageId"], "punimon");
         let restored = configure(json!({"lineId": "agumon"})).unwrap();
         assert_eq!(restored["digimon"]["stageId"], "agumon");
         assert_eq!(restored["digimon"]["evolvedStageIndex"], FINAL_STAGE);
@@ -2222,7 +2343,7 @@ mod tests {
         insert("ev-backfill", started_at - 10, 400_000_000, 0, 0);
         assert_eq!(status(&store).unwrap().lifetime_tokens, 0);
 
-        // Consume 1.2B tokens (crossing BOTH Koromon 300M and Agumon 1.0B) without clicking Evolve yet.
+        // Consume 1.2B tokens (crossing BOTH Koromon 150M and Agumon 500M) without clicking Evolve yet.
         insert(
             "ev-new-1",
             started_at,
@@ -2240,7 +2361,7 @@ mod tests {
         assert_eq!(ready.pending_evolutions, 2);
         assert_eq!(ready.evolve_target_stage_index, Some(1));
         assert_eq!(ready.evolve_target_stage_id.as_deref(), Some("koromon"));
-        assert_eq!(ready.overflow_tokens, 900_000_000);
+        assert_eq!(ready.overflow_tokens, 1_050_000_000);
         assert_eq!(ready.progress, 1.0);
 
         // First evolve: Botamon (0) -> Koromon (1), step-by-step; overflow tokens carry over so Agumon (2) is immediately ready too.
@@ -2255,9 +2376,9 @@ mod tests {
         assert_eq!(step1["digimon"]["canEvolve"], true);
         assert_eq!(step1["digimon"]["pendingEvolutions"], 1);
         assert_eq!(step1["digimon"]["evolveTargetStageIndex"], 2);
-        assert_eq!(step1["digimon"]["overflowTokens"], 200_000_000);
+        assert_eq!(step1["digimon"]["overflowTokens"], 700_000_000);
 
-        // Second evolve: Koromon (1) -> Agumon (2); the 200M overflow tokens count directly toward Greymon (2.5B)!
+        // Second evolve: Koromon (1) -> Agumon (2); the 700M overflow tokens count directly toward Greymon (1.25B)!
         let step2 = evolve_with_dev(&store, &json!({}), false).unwrap();
         assert_eq!(step2["evolvedFromStageIndex"], 1);
         assert_eq!(step2["evolvedToStageIndex"], 2);
@@ -2265,8 +2386,8 @@ mod tests {
         assert_eq!(step2["digimon"]["evolvedStageIndex"], 2);
         assert_eq!(step2["digimon"]["canEvolve"], false);
         assert_eq!(step2["digimon"]["pendingEvolutions"], 0);
-        assert_eq!(step2["digimon"]["tokensInStage"], 200_000_000);
-        assert_eq!(step2["digimon"]["tokensToNext"], 1_300_000_000);
+        assert_eq!(step2["digimon"]["tokensInStage"], 700_000_000);
+        assert_eq!(step2["digimon"]["tokensToNext"], 50_000_000);
 
         // Locked stage selection is rejected; switching among evolved stages works without
         // mutating evolution progress.
@@ -2335,7 +2456,7 @@ mod tests {
         assert_eq!(load_config(&store).unwrap().started_at, migrated.started_at);
 
         // Simulate v0.2.24 saved config with startedAt and 500M tokens but no evolvedStage yet:
-        // migrates evolvedStage = 1 (Koromon) without regressing.
+        // the saved total now lands exactly on Agumon.
         let started_before = crate::models::now() - 300;
         let tx = store.write_transaction().unwrap();
         tx.execute(
@@ -2350,8 +2471,9 @@ mod tests {
         .unwrap();
         tx.commit().unwrap();
         let v24 = status(&store).unwrap();
-        assert_eq!(v24.evolved_stage_index, 1);
-        assert_eq!(v24.stage_id, "koromon");
+        assert_eq!(v24.lifetime_tokens, 500_000_000);
+        assert_eq!(v24.evolved_stage_index, 2);
+        assert_eq!(v24.stage_id, "agumon");
         assert!(!v24.can_evolve);
     }
 
@@ -2378,7 +2500,13 @@ mod tests {
             let expected_min_rows = 9 + stage.working_extras.len().saturating_sub(1) as u32;
             let drag = manifest.drag_animation().unwrap();
             assert_eq!(u32::from(drag.row), expected_min_rows);
-            assert_eq!(manifest.rows, expected_min_rows + 1);
+            assert_eq!(manifest.rows, expected_min_rows + 4);
+            assert_eq!(manifest.work_transition(true).unwrap().row, drag.row + 2);
+            assert_eq!(manifest.work_transition(false).unwrap().row, drag.row + 3);
+            let alternate = manifest.alternate_drag_animation().unwrap();
+            assert_eq!(alternate.row, drag.row + 1);
+            assert_eq!(alternate.frames, 4);
+            assert_eq!(alternate.frame_durations_ms.iter().sum::<u64>(), 1020);
             assert_eq!(drag.frames, 4);
             let first = expected_min_rows * manifest.columns;
             let mut elapsed = 0;
@@ -2406,7 +2534,7 @@ mod tests {
             assert_eq!(height, manifest.cell_height * manifest.rows);
 
             let pet = if stage.index == 0 || stage.index == 6 {
-                // Full WebP -> RGBA PNG extraction & data-URL encoding check (including 10-row WarGreymon X).
+                // Full WebP -> RGBA PNG extraction & data-URL encoding check (including 14-row WarGreymon X).
                 let asset = stage_asset(&store, Some(DEFAULT_LINE_ID), stage.stage_id).unwrap();
                 let extracted: ImportedPet = serde_json::from_value(asset["pet"].clone()).unwrap();
                 assert!(
@@ -2437,6 +2565,9 @@ mod tests {
                     anchor_x: manifest.anchor_x,
                     anchor_y: manifest.anchor_y,
                     drag_animation: manifest.drag_animation(),
+                    alternate_drag_animation: manifest.alternate_drag_animation(),
+                    work_entry_animation: manifest.work_transition(true),
+                    work_exit_animation: manifest.work_transition(false),
                     row_frames: manifest.row_frames.clone(),
                     row_durations_ms: manifest.row_durations_ms.clone(),
                     source: Some("Aieyes Experimental Digimon".into()),
@@ -2526,7 +2657,7 @@ mod tests {
             )
             .unwrap();
         let config = load_config(&store).unwrap();
-        assert_eq!(config.line_id, DEFAULT_LINE_ID);
+        assert_eq!(config.line_id, "gabumon");
         assert_eq!(config.line_state("tailmon", false), Locked);
         assert_eq!(config.line_state("tailmon", true), Available);
         let mut completed = config.clone();
@@ -2534,11 +2665,11 @@ mod tests {
         assert_eq!(completed.line_state("tailmon", false), Available);
         let dev = |params| configure_with_dev(&store, &params, true);
         assert!(dev(json!({"startLineId":"gabumon"})).is_err());
-        assert!(dev(json!({"lineId":"gabumon"})).is_err());
+        assert_eq!(config.evolved_stage, Some(2));
         let started = dev(json!({"startLineId":"tailmon", "previewStage":4})).unwrap();
         assert_eq!(started["digimon"]["lineId"], "tailmon");
         assert_eq!(started["digimon"]["evolvedStageIndex"], 0);
-        let back = dev(json!({"lineId":"agumon"})).unwrap();
+        let back = dev(json!({"lineId":"gabumon"})).unwrap();
         assert_eq!(back["digimon"]["evolvedStageIndex"], 2);
         assert_eq!(back["digimon"]["previewStage"], 0);
         assert!(dev(json!({"startLineId":"tailmon"})).is_err());
@@ -2569,7 +2700,7 @@ mod tests {
         assert_eq!(mg["selection"]["pet"]["cellWidth"], 528);
         assert_eq!(mg["selection"]["pet"]["cellHeight"], 256);
         let mg_anims = mg["digimon"]["devAnimations"].as_array().unwrap();
-        assert_eq!(mg_anims.len(), 10);
+        assert_eq!(mg_anims.len(), 11);
         assert_eq!(mg_anims[0]["row"], 1);
         assert_eq!(mg_anims[1]["row"], 2);
         assert_eq!(mg_anims[2]["row"], 7);
@@ -2578,9 +2709,11 @@ mod tests {
         let wgx = configure_with_dev(&store, &json!({"previewStage": 6}), true).unwrap();
         assert_eq!(wgx["digimon"]["stageId"], "wargreymon-x");
         assert_eq!(wgx["selection"]["pet"]["id"], "digimon-agumon-wargreymon-x");
-        assert_eq!(wgx["selection"]["pet"]["rows"], 11);
+        assert_eq!(wgx["selection"]["pet"]["rows"], 14);
+        assert_eq!(wgx["selection"]["pet"]["workEntryAnimation"]["row"], 12);
+        assert_eq!(wgx["selection"]["pet"]["workExitAnimation"]["row"], 13);
         let wgx_anims = wgx["digimon"]["devAnimations"].as_array().unwrap();
-        assert_eq!(wgx_anims.len(), 11);
+        assert_eq!(wgx_anims.len(), 12);
         assert_eq!(wgx_anims[0]["row"], 1);
         assert_eq!(wgx_anims[1]["row"], 2);
         assert_eq!(wgx_anims[2]["row"], 9);
@@ -2588,7 +2721,10 @@ mod tests {
 
         let agu = configure_with_dev(&store, &json!({"previewStage": 2}), true).unwrap();
         assert_eq!(agu["digimon"]["stageId"], "agumon");
-        assert_eq!(agu["digimon"]["devAnimations"].as_array().unwrap().len(), 9);
+        assert_eq!(
+            agu["digimon"]["devAnimations"].as_array().unwrap().len(),
+            10
+        );
 
         // Production mode still blocks locked stages, dev prompt, dev simulate, and omits devAnimations.
         assert!(configure_with_dev(&store, &json!({"previewStage": 6}), false).is_err());
@@ -2640,7 +2776,7 @@ mod tests {
         let st = status_with_dev(&store, false).unwrap();
         assert_eq!(st.line_id, DEFAULT_LINE_ID);
         assert_eq!(st.line_name, "亚古兽进化系");
-        assert_eq!(st.available_lines.len(), 2);
+        assert_eq!(st.available_lines.len(), 3);
         assert_eq!(st.available_lines[0].id, DEFAULT_LINE_ID);
         assert_eq!(st.started_at, Some(started_at));
         assert!(st.vfx_sprite_path.is_none());

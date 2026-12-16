@@ -97,6 +97,15 @@ import Darwin
         NSApp.finishLaunching()
         let context = CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         let images = (0..<8).map { frame -> CGImage in context.setFillColor(CGColor(gray: Double(frame)/8, alpha: 1)); context.fill(CGRect(x:0,y:0,width:8,height:8)); return context.makeImage()! }
+        let tomahawk = [116, 85, 90, 118, 98, 85, 92, 115]
+        let slower = PetWideGeometry.playbackDurations(tomahawk, speed: .twoThirds)
+        precondition(slower == [174, 128, 135, 177, 147, 127, 138, 173])
+        precondition(slower.reduce(0, +) == (tomahawk.reduce(0, +) * 3 + 1) / 2)
+        precondition(PetWideGeometry.playbackDurations([510], speed: .twoThirds) == [540])
+        precondition(PetWideGeometry.playbackDurations(tomahawk, speed: .half) == tomahawk.map { $0 * 2 })
+        precondition(PetWideGeometry.playbackDurations([510], speed: .half) == [720])
+        precondition(PetWideGeometry.playbackDurations([510], wide: false, speed: .half) == [1020])
+        precondition(PetWideGeometry.playbackDurations([760, 510, 300, 230, 260, 230]) == [360, 360, 300, 230, 260, 230])
         for durations in CoreContract.petFrameDurations {
             let animation = PetLayerImage.keyframes(images: images, durations: durations)!
             precondition(animation.calculationMode == .discrete && animation.values?.count == durations.count)
@@ -297,6 +306,116 @@ import Darwin
             if let rootLayer = panel.contentView?.superview?.layer {
                 precondition(!hasBackdropLayer(rootLayer), "Animated transparent pet panel must not host CABackdropLayer/CAChameleonLayer")
             }
+            let sample = LiveSessionState()
+            var dual = model.importedPet!
+            dual.dragAnimation = .idle
+            dual.alternateDragAnimation = .unknown
+            sample.asset = dual
+            sample.beginPetDrag(alternate: true)
+            sample.beginPetDrag(alternate: false)
+            precondition(sample.spriteState == .unknown)
+            sample.endPetDrag()
+            sample.beginPetDrag(alternate: false)
+            sample.pet = .unknown
+            precondition(sample.spriteState == .idle)
+            sample.endPetDrag()
+            precondition(sample.spriteState == .unknown)
+            dual.alternateDragAnimation = nil
+            sample.asset = dual
+            sample.beginPetDrag(alternate: true)
+            precondition(sample.spriteState == .idle)
+            sample.endPetDrag()
+            var work = PetState.idle
+            work.behavior = "running"; work.row = 1
+            var entry = work
+            entry.behavior = "workEntry"; entry.row = 12; entry.frames = 2; entry.frameDurationsMs = [55, 95]
+            var exit = entry
+            exit.behavior = "workExit"; exit.row = 13
+            dual.workEntryAnimation = entry; dual.workExitAnimation = exit
+            dual.alternateDragAnimation = .unknown
+            sample.asset = dual
+            sample.pet = .idle
+            sample.pet = work
+            if !Motion.reduced {
+                precondition(sample.spriteState == entry)
+                work.label = "refreshed"
+                sample.pet = work
+                precondition(sample.spriteState == entry)
+                pump(0.24)
+                precondition(sample.spriteState == work)
+                sample.beginPetDrag(alternate: true)
+                precondition(sample.spriteState == .unknown)
+                sample.endPetDrag()
+                precondition(sample.spriteState == work)
+                sample.pet = .idle
+                precondition(sample.spriteState == exit)
+                pump(0.24)
+                precondition(sample.spriteState == .idle)
+                sample.pet = work
+                sample.pet = .unknown
+                sample.pet = work
+                precondition(sample.spriteState == work)
+                pump(0.2)
+                precondition(sample.spriteState == work)
+                var draws = 0
+                sample.chooseSkill = { choices in
+                    precondition(choices.count == 3)
+                    draws += 1
+                    return draws <= 2 ? 2 : 0
+                }
+                work.extraRows = [PetAnimationRow(row: 2, frames: 2), PetAnimationRow(row: 9, frames: 2, frameDurationsMs: [100, 100])]
+                sample.pet = work
+                precondition(sample.spriteState.row == 9 && sample.spriteState.resolvedExtraRows.isEmpty)
+                work.label = "same activity"
+                sample.pet = work
+                precondition(draws == 1)
+                waitUntil("Repeated skill must be allowed") { draws >= 2 }
+                precondition(sample.spriteState.row == 9)
+                waitUntil("Primary skill remains selectable") { draws >= 3 }
+                precondition(sample.spriteState.row == 1)
+                sample.pet = .idle
+                precondition(sample.spriteState == exit)
+                pump(0.25)
+                precondition(sample.spriteState == .idle && draws == 3)
+                checkpoint("Independent random skills, repeats, refresh, drag, exit and interruption passed")
+            }
+            let original = model.live.asset
+            var wide = model.importedPet!
+            wide.anchorWidth = wide.cellWidth / 2
+            wide.anchorX = 0
+            model.live.asset = wide
+            @MainActor func overlay() -> NSWindow? {
+                panel.childWindows?.first { $0.isVisible && $0.contentView?.subviews.first is PetLayerImage }
+            }
+            @MainActor func animating() -> Bool {
+                overlay()?.contentView?.subviews.first?.layer?.animation(forKey: "pet.frames") != nil
+            }
+            waitUntil("Wide asset must appear without a click") { overlay() != nil }
+            if !Motion.reduced {
+                waitUntil("Wide playback must start without input") { animating() }
+                model.live.suspended = true
+                waitUntil("Suspension must stop the wide clock") { !animating() }
+                model.live.suspended = false
+                waitUntil("Resume must restart the wide clock without input") { animating() }
+            }
+            for scale in [1.5, 1.0] {
+                defaults.set(scale, forKey: "aieyes.pet.scale")
+                NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: defaults)
+                pump(0.1)
+                let body = NSRect(x: panel.frame.minX + 6 * scale, y: panel.frame.maxY - 143 * scale,
+                                  width: 132 * scale, height: 143 * scale)
+                let expected = PetWideGeometry.frame(asset: wide, bodyScreenRect: body, flippedLeft: false)
+                let actual = overlay()!.frame.insetBy(dx: 18, dy: 18)
+                checkpoint("Wide geometry panel=\(panel.frame), expected=\(expected), actual=\(actual), scale=\(scale)")
+                precondition(abs(actual.minX - expected.minX) <= 1 && abs(actual.maxY - expected.maxY) <= 1)
+            }
+            var narrow = wide
+            narrow.anchorWidth = nil
+            narrow.anchorHeight = nil
+            model.live.asset = narrow
+            waitUntil("Leaving a wide asset must remove its overlay without input") { overlay() == nil }
+            model.live.asset = original
+            checkpoint("Wide asset switching, scaling and suspension passed")
             var settled = false
             _ = PetWindowController.settle(panel, preferredPoint: panel.frame.origin) { settled = true }
             waitUntil("PetWindowController.settle must invoke its completion handler", condition: { settled })
@@ -325,7 +444,7 @@ import Darwin
             menu.performActionForItem(at: 1)
             precondition(model.settingsTab == "general", "The generic Settings action opens preferences")
             menu.performActionForItem(at: 2)
-            precondition(model.settingsTab == "general" && model.generalPage == "desktop")
+            precondition(model.settingsTab == "pets")
             menu.performActionForItem(at: 4)
             precondition(updateChecks == 1, "The native context menu invokes the update callback")
             menu.performActionForItem(at: 5)

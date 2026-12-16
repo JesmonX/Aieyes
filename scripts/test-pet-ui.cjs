@@ -102,6 +102,36 @@ function fixture(data){
       await page.waitForTimeout(30);continuity.add(await page.locator('#pet-sprite').getAttribute('data-frame'));
     }
     assert(continuity.size>=4,'Session changes do not hold the animation on its first frame');
+    const boundaries = await page.evaluate(() => {
+      const asset = petTest.info.petAsset;
+      const idle = petTest.info.pet;
+      const work = { ...idle, behavior:'running', row:1, frames:2, frameDurationsMs:[50,50],
+        extraRows:[{ row:2, frames:2, frameDurationsMs:[50,50] }] };
+      const now = performance.now.bind(performance);
+      const random = Math.random, draws = [0.9,0.9,0.1,0.9,0.1];
+      Math.random = () => draws.shift() ?? 0;
+      let t = now();
+      performance.now = () => t;
+      asset.workEntryAnimation = {row:7,frames:2,frameDurationsMs:[55,95]};
+      asset.workExitAnimation = {row:8,frames:2,frameDurationsMs:[105,55]};
+      function sample(state, advance) {
+        t += advance;
+        petTest.emit(state);
+        return Number(document.querySelector('#pet-sprite').dataset.frame);
+      }
+      try {
+        return [sample(work,0),sample(work,60),sample(work,91),sample(work,100),
+          sample(work,100),sample(work,400),sample(idle,0),sample(idle,110),sample(idle,51),
+          sample(work,0),sample({...idle,behavior:'thinking',row:5},15),sample(work,10)];
+      } finally {
+        delete performance.now;
+        Math.random = random;
+        delete asset.workEntryAnimation;
+        delete asset.workExitAnimation;
+        petTest.emit(idle);
+      }
+    });
+    assert.deepEqual(boundaries,[56,57,16,16,8,16,64,65,0,56,40,8],'random skills may repeat without replaying entry or exit');
     assert.deepEqual(await page.evaluate(()=>{AieyesPetAnimation.setUniform(true);const result=AieyesPetAnimation.durations(AieyesPetAnimation.idle());AieyesPetAnimation.setUniform(false);return result;}),Array(6).fill(100),'Uniform debug clock uses 100ms frames');
     assert.deepEqual(await page.evaluate(()=>AieyesPetAnimation.idle().frameDurationsMs),frameDurations[0],'library idle and the live player share the generated timing');
     assert.equal(await page.evaluate(()=>AieyesPet.frame({row:2,frames:8,frameDurationsMs:[120,120,120,120,120,120,120,220]},1059)),23,'running-left uses its eight-frame row');
@@ -216,6 +246,9 @@ function fixture(data){
     await page.evaluate(()=>petTest.failTiming=false);await page.locator('#pet-uniform').uncheck();
     await page.waitForFunction(()=>petTest.info.petUniformTiming===false);
     assert.deepEqual(await page.evaluate(()=>AieyesPetAnimation.durations(AieyesPetAnimation.idle())),frameDurations[0]);
+    assert.equal(await page.locator('#pet-library, #digimon-settings').count(),0);
+    await page.locator('[data-settings-tab=pets]').click();
+    assert.equal(await page.locator('#desktop-mode, [name=quotaAutoResume]').count(),0);
     await page.locator('#pet-library-list').scrollIntoViewIfNeeded();
     await page.waitForFunction(()=>document.querySelectorAll('.pet-library-card canvas[data-frame]').length>0);
     assert.equal(await page.locator('[data-pet-select]').count(),18,'library metadata loads independently of sprite sheets');
@@ -234,10 +267,10 @@ function fixture(data){
     assert.equal(await first.locator('canvas').getAttribute('data-frame'),offscreenFrame,'offscreen previews stop painting');
     await page.emulateMedia({reducedMotion:'reduce'});
     await page.waitForFunction(()=>document.querySelector('.pet-library-card:last-child canvas').dataset.frame==='0');
-    await page.evaluate(()=>{petTest.previewCanvas=document.querySelector('.pet-library-card:last-child canvas');petTest.previewPaints=0;new MutationObserver(()=>petTest.previewPaints++).observe(petTest.previewCanvas,{attributes:true,attributeFilter:['data-frame']});state.generalTab='appearance';renderSettings();});
+    await page.evaluate(()=>{petTest.previewCanvas=document.querySelector('.pet-library-card:last-child canvas');petTest.previewPaints=0;new MutationObserver(()=>petTest.previewPaints++).observe(petTest.previewCanvas,{attributes:true,attributeFilter:['data-frame']});state.settingsTab='general';state.generalTab='appearance';renderSettings();});
     await page.emulateMedia({reducedMotion:'no-preference'});await page.waitForTimeout(380);
     assert.equal(await page.evaluate(()=>petTest.previewPaints),0,'leaving desktop settings disposes preview playback');
-    await page.evaluate(()=>{state.generalTab='desktop';renderSettings();});
+    await page.evaluate(()=>{state.settingsTab='pets';renderSettings();});
     await page.evaluate(()=>{petTest.failImport=true;});
     await revealControl(page, '#pet-import-input');await page.locator('#pet-import-input').fill('npx @fixture/pet@latest');await page.locator('#import-pet').click();
     await page.getByText('模拟导入失败',{exact:true}).waitFor();
@@ -268,18 +301,18 @@ function fixture(data){
     await retina.close();
     const race=await browser.newPage({locale:'zh-CN',viewport:{width:1120,height:850},reducedMotion:'reduce'});race.on('pageerror',e=>errors.push(String(e)));await race.addInitScript(fixture,data);
     await race.goto(`http://127.0.0.1:${server.address().port}/index.html`);await race.evaluate(()=>AieyesApp.ready);
-    await race.evaluate(()=>{petTest.holdList=true;state.page='settings';state.settingsTab='general';state.generalTab='desktop';render();});
+    await race.evaluate(()=>{petTest.holdList=true;state.page='settings';state.settingsTab='pets';render();});
     await race.waitForFunction(()=>petTest.releaseList);
     await revealControl(race, '#pet-import-input');await race.locator('#pet-import-input').fill('@fixture/fast-import');await race.locator('#import-pet').click();
     await race.waitForFunction(()=>petTest.selection.pet.libraryId==='imported');await race.evaluate(()=>petTest.releaseList());
     await race.waitForFunction(()=>document.querySelector('#current-pet').textContent.includes('导入成功')&&!document.querySelector('#import-pet').disabled);
     assert.equal(await race.locator('[data-pet-select]').count(),19,'a late initial list cannot hide a pet imported while metadata was loading');
-    await race.evaluate(()=>{state.generalTab='appearance';renderSettings();delete petTest.releaseList;petTest.holdList=true;state.generalTab='desktop';renderSettings();});
+    await race.evaluate(()=>{state.settingsTab='general';state.generalTab='appearance';renderSettings();delete petTest.releaseList;petTest.holdList=true;state.settingsTab='pets';renderSettings();});
     await race.waitForFunction(()=>petTest.releaseList);await race.locator('[data-pet-select="fixture-1"]').click();
     await race.waitForFunction(()=>petTest.selection.pet.libraryId==='fixture-1');await race.evaluate(()=>petTest.releaseList());
     await race.waitForFunction(()=>document.querySelector('[data-pet-select="fixture-1"]').getAttribute('aria-pressed')==='true'&&!document.querySelector('#import-pet').disabled);
     assert.equal(await race.locator('[data-pet-select="imported"]').getAttribute('aria-pressed'),'false','a list captured before selecting cannot restore the previous pet');
-    await race.evaluate(()=>{state.generalTab='appearance';renderSettings();petTest.selection.pet=petTest.pets.find(p=>p.libraryId==='fixture-2');state.generalTab='desktop';renderSettings();});
+    await race.evaluate(()=>{state.settingsTab='general';state.generalTab='appearance';renderSettings();petTest.selection.pet=petTest.pets.find(p=>p.libraryId==='fixture-2');state.settingsTab='pets';renderSettings();});
     await race.waitForFunction(()=>document.querySelector('[data-pet-select="fixture-2"]').getAttribute('aria-pressed')==='true');
     assert.match(await race.locator('#current-pet').textContent(),/桌宠 2/,'reopening desktop settings reloads an externally changed selection');
     assert.equal(await race.locator('#pet-import-status').textContent(),'','an external selection clears the previous selection success text');await race.close();

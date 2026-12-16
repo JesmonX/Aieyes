@@ -53,7 +53,7 @@
   }
   function open(row) {
     if (!row) return;
-    state.settingsSearch = '';pendingTitle = row.category === 'general' ? row.title : null;
+    state.settingsSearch = '';pendingTitle = ['general', 'pets'].includes(row.category) ? row.title : null;
     void openSettings({ category: row.category, provider: row.provider, section: row.page ?? undefined }).then(reveal);
   }
   window.AieyesSettingsPages = {

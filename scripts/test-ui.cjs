@@ -157,7 +157,7 @@ const output = path.resolve(__dirname, '../.local/ui-previews');
     assert.equal(await page.locator('[data-day-toggle]').first().evaluate(e=>e===document.activeElement),true);
 
     await page.locator('[data-settings-tab=integrations]').click();
-    assert.deepEqual(await page.locator('[data-settings-tab]').allTextContents(),['接入与账户','机器与采集','模型价格','定时唤醒','设置']);
+    assert.deepEqual(await page.locator('[data-settings-tab]').allTextContents(),['接入与账户','机器与采集','模型价格','定时唤醒','桌宠选择','设置']);
     assert.equal(await page.locator('[data-add-query]').count(),0);
     await page.locator('[data-settings-tab=integrations]').click();
     await page.evaluate(()=>AieyesAgentSettings.advanced(null,'codex'));

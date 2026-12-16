@@ -478,6 +478,7 @@ struct PetState: Decodable, Equatable {
         }
         return []
     }
+    var isWorkTransition: Bool { behavior == "workEntry" || behavior == "workExit" }
     var primaryDurations: [Int] { rowDurations(row: row, count: frames, supplied: frameDurationsMs) }
     var extraRowDurations: [(row: Int, durations: [Int])] {
         resolvedExtraRows.map { entry in
@@ -541,6 +542,9 @@ struct ImportedPet: Decodable, Equatable, Identifiable {
     var anchorY: Int? = nil
     var columns: Int? = nil
     var dragAnimation: PetState? = nil
+    var alternateDragAnimation: PetState? = nil
+    var workEntryAnimation: PetState? = nil
+    var workExitAnimation: PetState? = nil
     var rowFrames: [Int]? = nil
     var rowDurationsMs: [[Int]]? = nil
     var libraryId: String? = nil, importedAt: String? = nil, source: String? = nil, creator: String? = nil
@@ -585,14 +589,98 @@ struct PetLibrary: Decodable { var pets: [ImportedPet]; var selectedLibraryId: S
     @Published var sources: [SessionSourceHealth] = []
     @Published var unavailable = false
     @Published var requestFailed = false
-    @Published var petVisible = true
-    @Published var suspended = false
-    @Published var asset: ImportedPet?
-    @Published var pet = PetState.idle
+    @Published var petVisible = true {
+        didSet { if oldValue != petVisible { updateWorkPlayback() } }
+    }
+    @Published var suspended = false {
+        didSet { if oldValue != suspended { updateWorkPlayback() } }
+    }
+    @Published var asset: ImportedPet? {
+        didSet { if oldValue?.contentHash != asset?.contentHash { updateWorkPlayback() } }
+    }
+    @Published var pet = PetState.idle {
+        didSet {
+            if oldValue.behavior != pet.behavior || oldValue.animationIdentity != pet.animationIdentity {
+                updateWorkPlayback(from: oldValue.behavior)
+            }
+        }
+    }
+    // Both the wide overlay and its hit mask consume the same choice. Session
+    // refreshes must never draw again in the middle of a skill.
+    @Published private(set) var workClip: PetState?
+    private var workTask: Task<Void, Never>?
+    var chooseSkill: (Range<Int>) -> Int = { Int.random(in: $0) }
+
+    func refreshWorkTiming() {
+        guard let clip = workClip else { return }
+        updateWorkPlayback(resuming: clip)
+    }
+
+    private func updateWorkPlayback(from previous: String? = nil, resuming clip: PetState? = nil) {
+        workTask?.cancel()
+        workTask = nil
+        if clip == nil && workClip != nil { workClip = nil }
+        guard petVisible, !suspended, !Motion.reduced else { return }
+        if alternateDrag == nil {
+            switch (previous, pet.behavior) {
+            case ("idle", "running"): workClip = asset?.workEntryAnimation
+            case ("running", "idle"): workClip = asset?.workExitAnimation
+            default: break
+            }
+        }
+        let extras = pet.resolvedExtraRows
+        let randomize = pet.behavior == "running" && !extras.isEmpty
+        guard workClip != nil || randomize else { return }
+        let rows = [PetAnimationRow(row: pet.row, frames: pet.frames, frameDurationsMs: pet.frameDurationsMs)] + extras
+        let entryDuration = workClip.map(clipDuration) ?? 0
+        let first = entryDuration == 0 ? selectWorkSkill(rows) : entryDuration
+        workTask = Task { [weak self] in
+            var delay = first
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                guard randomize, !Motion.reduced else { self.workClip = nil; return }
+                delay = self.selectWorkSkill(rows)
+            }
+        }
+    }
+
+    private func selectWorkSkill(_ rows: [PetAnimationRow]) -> Int {
+        let selected = rows[chooseSkill(rows.indices)]
+        var clip = pet
+        clip.row = selected.row
+        clip.frames = selected.frames
+        clip.frameDurationsMs = selected.frameDurationsMs
+        clip.extraRows = nil
+        clip.altRow = nil
+        clip.altFrames = nil
+        clip.altFrameDurationsMs = nil
+        workClip = clip
+        return clipDuration(clip)
+    }
+
+    private func clipDuration(_ clip: PetState) -> Int {
+        let defaults = UserDefaults.standard
+        let uniform = defaults.bool(forKey: "aieyes.pet.uniformTiming") && !clip.isWorkTransition
+        let timing = uniform ? Array(repeating: 100, count: clip.frames) : clip.primaryDurations
+        return PetWideGeometry.playbackDurations(timing, wide: asset?.isWideSprite == true,
+            speed: PetPlaybackSpeed.current).reduce(0, +)
+    }
     @Published var digimon: DigimonStatus?
     @Published var digimonEvolutions = 0
     @Published var digimonEvolutionSequence: DigimonEvolutionSequence? = nil
-    @Published var draggingPet = false
+    // nil outside a drag. Both the hit mask and overlay read the same choice.
+    @Published private var alternateDrag: Bool?
+    func beginPetDrag(alternate: Bool = Bool.random()) {
+        guard alternateDrag == nil else { return }
+        alternateDrag = alternate
+        if workClip?.isWorkTransition == true { updateWorkPlayback() }
+    }
+    func endPetDrag() { alternateDrag = nil }
+    var spriteState: PetState {
+        guard let alternateDrag, let primary = asset?.dragAnimation else { return workClip ?? pet }
+        return alternateDrag ? (asset?.alternateDragAnimation ?? primary) : primary
+    }
     @Published var digimonFlippedLeft = false
     @Published var summary: String?
 }

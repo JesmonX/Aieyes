@@ -57,7 +57,7 @@
     }).join('');
 
     const actions = enabled
-      ? `<button type="button" id="intro-settings" ${busy ? 'disabled' : ''}>${AieyesI18n.t("前往桌宠设置")}</button>
+      ? `<button type="button" id="intro-settings" ${busy ? 'disabled' : ''}>${AieyesI18n.t("前往桌宠选择")}</button>
          <button type="button" class="primary" id="intro-done" ${busy ? 'disabled' : ''}>${AieyesI18n.t("开始使用")}</button>`
       : `<button type="button" id="intro-skip" ${busy ? 'disabled' : ''}>${AieyesI18n.t("暂不切换")}</button>
          <button type="button" class="primary" id="intro-enable" ${busy ? 'disabled' : ''}>${busy ? AieyesI18n.t("切换中…") : AieyesI18n.t("立即切换为数码兽")}</button>`;
@@ -88,7 +88,7 @@
       </ul>
       ${error ? `<p class="error" role="alert">${esc(error)}</p>` : ''}
       <footer class="digimon-intro-foot">
-        <span class="muted tiny">${enabled ? AieyesI18n.t("你已启用数码兽桌宠，可在设置中查看进化进度与已解锁形态。") : AieyesI18n.t("开启后随时可在「设置 › 通用 › 桌面显示」切回原桌宠。")}</span>
+        <span class="muted tiny">${enabled ? AieyesI18n.t("你已启用数码兽桌宠，可在「桌宠选择」中查看进化进度与已解锁形态。") : AieyesI18n.t("开启后随时可在「配置 › 桌宠选择」切回原桌宠。")}</span>
         <div class="digimon-intro-actions">${actions}</div>
       </footer>
     `;
@@ -131,7 +131,7 @@
         await markSeen();
         try {
           await window.__TAURI__?.core?.invoke('desktop_action', {
-            action: 'settings-target:' + JSON.stringify({ category: 'general', section: 'desktop' }),
+            action: 'settings-target:' + JSON.stringify({ category: 'pets' }),
           });
         } catch (_) {}
         closeWindow();

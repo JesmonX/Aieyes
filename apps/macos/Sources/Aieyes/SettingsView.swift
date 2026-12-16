@@ -88,6 +88,7 @@ struct SettingsView: View {
             }
             RetainedPageHost(selection: model.settingsTab == "general" ? "general." + model.generalPage : model.settingsTab, active: parentActive || CommandLine.arguments.contains("--render")) { _ in
                 switch model.settingsTab {
+                case "pets": petSelection
                 case "prices": prices
                 case "integrations", "accounts", "codexAuth", "agyAuth": AgentsSettingsView(model: model)
                 case "wakeups": WakeupsView(model: model)
@@ -307,10 +308,35 @@ struct SettingsView: View {
             }
         }
     }
+    private var petSelection: some View {
+        GeometryReader { viewport in
+            ScrollViewReader { reader in
+                Form {
+                    Section(L("数码兽桌宠（实验性）")) {
+                        DigimonSettingsSection(model: model).id("digimon")
+                    }
+                    Section {
+                        PetLibraryView(model: model).id("pet-library")
+                    }
+                    Section {
+                        Button(L("桌宠与会话")) { model.openSettings(.init(category: "general", section: "desktop")) }
+                    }
+                }
+                .formStyle(AdaptiveGroupedFormStyle())
+                .background(OverlayScrollStyle())
+                .environment(\.petPreviewViewport, viewport.frame(in: .global))
+                .onChange(of: model.petSettingsTarget, initial: true) { _, target in
+                    guard let target else { return }
+                    reader.scrollTo(target == "pet-import" ? "pet-library" : target, anchor: .center)
+                }
+            }
+        }.padding(.top, 12)
+    }
+
     private var general: some View {
         HStack(alignment: .top, spacing: 12) {
 
-            GeometryReader { viewport in ScrollViewReader { reader in Form {
+            GeometryReader { viewport in Form {
             if model.generalPage == "appearance" {
             Section(L("界面")) {
                 Picker(L("语言"), selection: Binding(get: { model.settingsDraft.appearance?.language ?? AieyesLocale.language }, set: { value in var appearance = model.settingsDraft.appearance ?? AppearanceSettings(); appearance.language = value; model.settingsDraft.appearance = appearance })) {
@@ -368,10 +394,6 @@ struct SettingsView: View {
                 Toggle(L("全屏时隐藏"), isOn: $hidePetInFullscreen)
                 PetScaleControl()
                 PetTimingControl()
-                PetLibraryView(model: model).id("pet-library")
-            }
-            Section(L("数码兽桌宠（实验性）")) {
-                DigimonSettingsSection(model: model).id("digimon")
             }
             Section(L("等待输入快捷交互")) {
                 PetInteractionSettingsView(store: model.interaction)
@@ -456,10 +478,7 @@ struct SettingsView: View {
             }
             if model.generalPage == "updates" { Section(L("更新")) { UpdateSettingsView(); if ReleaseNotes.bundled != nil { Button(L("查看本次更新")) { model.openWhatsNew() } } }; Section(L("关于")) { Text("Aieyes").font(AppFont.section); Link(L("项目主页"), destination: URL(string: "https://github.com/JesmonX/Aieyes")!) } }
             }.formStyle(AdaptiveGroupedFormStyle()).background(OverlayScrollStyle()).environment(\.petPreviewViewport, viewport.frame(in: .global))
-            .onChange(of: model.petSettingsTarget, initial: true) { _, target in
-                guard model.generalPage == "desktop", let target else { return }
-                reader.scrollTo(target == "pet-import" ? "pet-library" : target, anchor: .center)
-            } } }
+            }
         }.padding(.top, 12)
     }
 }

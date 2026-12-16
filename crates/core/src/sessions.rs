@@ -955,7 +955,7 @@ impl Reader {
                             .unwrap_or_default()
                     };
                     for event in &f.events {
-                        activity.apply(event.clone());
+                        activity.apply_log(&source.provider, event.clone());
                     }
                     let context = self
                         .process_contexts
@@ -1053,7 +1053,7 @@ impl Reader {
                 if f.hook {
                     cursor.activity.apply_hook(&source.provider, event);
                 } else {
-                    cursor.activity.apply(event);
+                    cursor.activity.apply_log(&source.provider, event);
                 }
             }
             // Hook files have no process candidate above; their header also records the workspace.
@@ -5843,6 +5843,61 @@ mod codex_source_tests {
             );
         }
     }
+    #[test]
+    fn codex_desktop_resume_does_not_inherit_an_exited_cli_process() {
+        let mut reader = Reader::default();
+        let source = Source {
+            provider: "codex".into(),
+            ..Default::default()
+        };
+        let key = "resume.jsonl";
+        let read = |reader: &mut Reader, events| {
+            let batch = SourceBatch {
+                files: vec![FileBatch {
+                    key: key.into(),
+                    modified: 100,
+                    events,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            reader
+                .consume(&source, batch, 100, 100, "local", None)
+                .sessions[0]
+                .phase
+        };
+        let start = |turn: &str| Event {
+            kind: "start".into(),
+            turn: turn.into(),
+            ..Default::default()
+        };
+        let identity = Event {
+            kind: "identity".into(),
+            session: "resume".into(),
+            session_source: "vscode".into(),
+            originator: "codex-tui".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            read(&mut reader, vec![identity, start("cli")]),
+            Phase::Working
+        );
+        let activity = &mut reader.cursors.get_mut(key).unwrap().activity;
+        activity.pid = 42;
+        activity.process_start = 1;
+        reader.processes.insert((42, 1), false);
+        assert_eq!(read(&mut reader, vec![]), Phase::Interrupted);
+        assert_eq!(read(&mut reader, vec![start("cli")]), Phase::Interrupted);
+        assert_eq!(read(&mut reader, vec![start("desktop")]), Phase::Working);
+        assert_eq!(read(&mut reader, vec![]), Phase::Working);
+        let abort = Event {
+            kind: "interrupted".into(),
+            turn: "desktop".into(),
+            ..Default::default()
+        };
+        assert_eq!(read(&mut reader, vec![abort]), Phase::Interrupted);
+    }
+
     #[test]
     fn chatgpt_work_keeps_codex_identity_for_hooks_and_subagents() {
         let root = tempfile::tempdir().unwrap();

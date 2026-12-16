@@ -27,7 +27,7 @@ struct MainWindowView: View {
     }
     @State private var workspaceWidth: CGFloat = 1120
     private var monitoring: [(String, String, String)] { [("agent", L("总览"), "square.grid.2x2"), ("analysis", L("用量分析"), "chart.xyaxis.line"), ("servers", L("服务器"), "server.rack"), ("sessions", L("会话"), "terminal")] }
-    private var configuration: [(String, String, String)] { [("integrations", L("接入与账户"), "person.crop.circle"), ("servers", L("机器与采集"), "desktopcomputer"), ("prices", L("模型价格"), "dollarsign.circle"), ("wakeups", L("定时唤醒"), "alarm")] }
+    private var configuration: [(String, String, String)] { [("integrations", L("接入与账户"), "person.crop.circle"), ("servers", L("机器与采集"), "desktopcomputer"), ("prices", L("模型价格"), "dollarsign.circle"), ("wakeups", L("定时唤醒"), "alarm"), ("pets", L("桌宠选择"), "pawprint")] }
     private var title: String {
         if model.detailPage == "setup" { return L("配置向导") }
         if model.detailPage != "settings" { return monitoring.first { $0.0 == model.detailPage }?.1 ?? L("总览") }

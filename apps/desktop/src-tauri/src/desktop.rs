@@ -2498,7 +2498,11 @@ pub fn desktop_info(app: AppHandle) -> Result<Value, String> {
     let state = desktop.state.lock().map_err(|_| "显示状态不可用")?;
     let materials = desktop.materials.lock().map_err(|_| "材质状态不可用")?;
     let mut pet = project_pet(&state);
-    if state.preferences.pet_uniform_timing {
+    // Preserve the resting interval between blinks even in uniform mode.
+    let blink = pet.row == 0
+        && pet.frames == 2
+        && pet.frame_durations_ms.first().is_some_and(|ms| *ms >= 3000);
+    if state.preferences.pet_uniform_timing && !blink {
         pet.frame_durations_ms = vec![100; usize::from(pet.frames)];
         if pet.alt_row.is_some() {
             pet.alt_frame_durations_ms =
@@ -3021,7 +3025,7 @@ pub(crate) fn action(app: &AppHandle, action: &str) -> Result<(), String> {
         "settings" => show_main(app, "settings"),
         "pet-settings" => show_main(
             app,
-            "settings-target:{\"category\":\"general\",\"section\":\"desktop\"}",
+            "settings-target:{\"category\":\"pets\"}",
         ),
         "prices" => show_main(app, "prices"),
         "add-source" => show_main(app, "add-source"),

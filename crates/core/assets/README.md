@@ -13,14 +13,14 @@ The original character and artwork remain attributed to their creator.
 `digimon-agumon.zip` bundles the 7 evolution stages of the experimental Agumon evolution line:
 
 0. `0-botamon` (`botamon` / 黑球兽 / 幼年期Ⅰ) — `0` tokens
-1. `1-koromon` (`koromon` / 滚球兽 / 幼年期Ⅱ) — `300M` tokens
-2. `2-agumon` (`agumon` / 亚古兽 / 成长期) — `1B` tokens
-3. `3-greymon` (`greymon` / 暴龙兽 / 成熟期) — `2.5B` tokens
-4. `4-metalgreymon` (`metalgreymon` / 机械暴龙兽 / 完全体) — `5.5B` tokens
-5. `5-wargreymon` (`wargreymon` / 战斗暴龙兽 / 究极体) — `10B` tokens
-6. `6-wargreymon-x` (`wargreymon-x` / 战斗暴龙兽X / 究极体) — `15B` tokens
+1. `1-koromon` (`koromon` / 滚球兽 / 幼年期Ⅱ) — `150M` tokens
+2. `2-agumon` (`agumon` / 亚古兽 / 成长期) — `500M` tokens
+3. `3-greymon` (`greymon` / 暴龙兽 / 成熟期) — `1.25B` tokens
+4. `4-metalgreymon` (`metalgreymon` / 机械暴龙兽 / 完全体) — `2.75B` tokens
+5. `5-wargreymon` (`wargreymon` / 战斗暴龙兽 / 究极体) — `5B` tokens
+6. `6-wargreymon-x` (`wargreymon-x` / 战斗暴龙兽X / 究极体) — `7.5B` tokens
 
-`digimon-tailmon.zip` uses the same token milestones and bundles the seven Gatomon line forms. The first-frame design was checked against the Digimon Encyclopedia artwork. The X Antibody form is Mega and unlocks at 15B tokens. [Skill effects and status pose preview](../../../docs/pet-design/tailmon-lineup.webp)
+`digimon-tailmon.zip` uses the same token milestones and bundles the seven Gatomon line forms. The first-frame design was checked against the Digimon Encyclopedia artwork. The X Antibody form is Mega and unlocks at 7.5B tokens. [Skill effects and status pose preview](../../../docs/pet-design/tailmon-lineup.webp)
 
 | Directory | Form | Working animations | Character artwork |
 | --- | --- | --- | --- |

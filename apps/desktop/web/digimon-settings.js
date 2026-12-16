@@ -22,7 +22,7 @@ window.AieyesDigimonSettings = (() => {
           <h3>${AieyesI18n.t("数码兽桌宠")}</h3>
         </div>
       </div>
-      <p class="muted tiny">${AieyesI18n.t("每条进化线独立累计 Token。确认进化至 15B Token 对应的 X 抗体形态后，可选择下一条进化线。关闭后可恢复原桌宠。")}</p>
+      <p class="muted tiny">${AieyesI18n.t("每条进化线独立累计 Token。确认进化至 7.5B Token 对应的 X 抗体形态后，可选择下一条进化线。关闭后可恢复原桌宠。")}</p>
       <div class="setting-item">
         <div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="digimon-enabled">${AieyesI18n.t("启用数码兽桌宠")}</label></div>
       </div>

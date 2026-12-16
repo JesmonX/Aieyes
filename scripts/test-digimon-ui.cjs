@@ -11,12 +11,12 @@ function digimonFixture(data) {
   const listeners = new Map();
   const stages = [
     { index: 0, stageId: 'botamon', name: '黑球兽', nameEn: 'Botamon', level: '幼年期Ⅰ', levelEn: 'Baby I', threshold: 0, accentHex: '#6366f1', unlocked: true, active: false, skills: { working: '酸性泡泡', workingEn: 'Acid Bubbles', tool: '酸性泡泡连吐', toolEn: 'Bubble Barrage', thinking: '', thinkingEn: '' } },
-    { index: 1, stageId: 'koromon', name: '滚球兽', nameEn: 'Koromon', level: '幼年期Ⅱ', levelEn: 'Baby II', threshold: 300_000_000, accentHex: '#f472b6', unlocked: true, active: false, skills: { working: '泡泡', workingEn: 'Bubble Blow', tool: '滚球撞击', toolEn: 'Koromon Tackle', thinking: '', thinkingEn: '' } },
-    { index: 2, stageId: 'agumon', name: '亚古兽', nameEn: 'Agumon', level: '成长期', levelEn: 'Rookie', threshold: 1_000_000_000, accentHex: '#f59e0b', unlocked: true, active: true, skills: { working: '小型火焰', workingEn: 'Baby Flame', tool: '利爪斩击', toolEn: 'Sharp Claw', thinking: '', thinkingEn: '' } },
-    { index: 3, stageId: 'greymon', name: '暴龙兽', nameEn: 'Greymon', level: '成熟期', levelEn: 'Champion', threshold: 2_500_000_000, accentHex: '#ea580c', unlocked: false, active: false, skills: { working: '超级火焰', workingEn: 'Mega Flame', tool: '巨角冲撞', toolEn: 'Great Antler', thinking: '', thinkingEn: '' } },
-    { index: 4, stageId: 'metalgreymon', name: '机械暴龙兽', nameEn: 'MetalGreymon', level: '完全体', levelEn: 'Ultimate', threshold: 5_500_000_000, accentHex: '#8b5cf6', unlocked: false, active: false, skills: { working: '千兆破坏炮', workingEn: 'Giga Destroyer', workingAlt: '千兆风暴', workingAltEn: 'Giga Storm', workingAll: ['千兆破坏炮', '千兆风暴'], workingAllEn: ['Giga Destroyer', 'Giga Storm'], tool: '三叉戟臂', toolEn: 'Trident Arm', thinking: '', thinkingEn: '' } },
-    { index: 5, stageId: 'wargreymon', name: '战斗暴龙兽', nameEn: 'WarGreymon', level: '究极体', levelEn: 'Mega', threshold: 10_000_000_000, accentHex: '#eab308', unlocked: false, active: false, skills: { working: '盖亚能量炮', workingEn: 'Gaia Force', workingAlt: '恐龙克星', workingAltEn: 'Dramon Killer', workingAll: ['盖亚能量炮', '恐龙克星'], workingAllEn: ['Gaia Force', 'Dramon Killer'], tool: '战斗龙卷风', toolEn: 'Brave Tornado', thinking: '', thinkingEn: '' } },
-    { index: 6, stageId: 'wargreymon-x', name: '战斗暴龙兽X', nameEn: 'WarGreymon X', level: '究极体', levelEn: 'Mega', threshold: 15_000_000_000, accentHex: '#0ea5e9', unlocked: false, active: false, skills: { working: '盖亚能量炮 ZERO', workingEn: 'Gaia Force ZERO', workingAlt: '波塞冬能量炮', workingAltEn: 'Poseidon Force', workingAll: ['盖亚能量炮 ZERO', '波塞冬能量炮', '后爆发'], workingAllEn: ['Gaia Force ZERO', 'Poseidon Force', 'Afterburst'], tool: '战斗龙卷风', toolEn: 'Brave Tornado', thinking: '', thinkingEn: '' } },
+    { index: 1, stageId: 'koromon', name: '滚球兽', nameEn: 'Koromon', level: '幼年期Ⅱ', levelEn: 'Baby II', threshold: 150_000_000, accentHex: '#f472b6', unlocked: true, active: false, skills: { working: '泡泡', workingEn: 'Bubble Blow', tool: '滚球撞击', toolEn: 'Koromon Tackle', thinking: '', thinkingEn: '' } },
+    { index: 2, stageId: 'agumon', name: '亚古兽', nameEn: 'Agumon', level: '成长期', levelEn: 'Rookie', threshold: 500_000_000, accentHex: '#f59e0b', unlocked: true, active: true, skills: { working: '小型火焰', workingEn: 'Baby Flame', tool: '利爪斩击', toolEn: 'Sharp Claw', thinking: '', thinkingEn: '' } },
+    { index: 3, stageId: 'greymon', name: '暴龙兽', nameEn: 'Greymon', level: '成熟期', levelEn: 'Champion', threshold: 1_250_000_000, accentHex: '#ea580c', unlocked: false, active: false, skills: { working: '超级火焰', workingEn: 'Mega Flame', tool: '巨角冲撞', toolEn: 'Great Antler', thinking: '', thinkingEn: '' } },
+    { index: 4, stageId: 'metalgreymon', name: '机械暴龙兽', nameEn: 'MetalGreymon', level: '完全体', levelEn: 'Ultimate', threshold: 2_750_000_000, accentHex: '#8b5cf6', unlocked: false, active: false, skills: { working: '千兆破坏炮', workingEn: 'Giga Destroyer', workingAlt: '千兆风暴', workingAltEn: 'Giga Storm', workingAll: ['千兆破坏炮', '千兆风暴'], workingAllEn: ['Giga Destroyer', 'Giga Storm'], tool: '三叉戟臂', toolEn: 'Trident Arm', thinking: '', thinkingEn: '' } },
+    { index: 5, stageId: 'wargreymon', name: '战斗暴龙兽', nameEn: 'WarGreymon', level: '究极体', levelEn: 'Mega', threshold: 5_000_000_000, accentHex: '#eab308', unlocked: false, active: false, skills: { working: '盖亚能量炮', workingEn: 'Gaia Force', workingAlt: '恐龙克星', workingAltEn: 'Dramon Killer', workingAll: ['盖亚能量炮', '恐龙克星'], workingAllEn: ['Gaia Force', 'Dramon Killer'], tool: '战斗龙卷风', toolEn: 'Brave Tornado', thinking: '', thinkingEn: '' } },
+    { index: 6, stageId: 'wargreymon-x', name: '战斗暴龙兽X', nameEn: 'WarGreymon X', level: '究极体', levelEn: 'Mega', threshold: 7_500_000_000, accentHex: '#0ea5e9', unlocked: false, active: false, skills: { working: '盖亚能量炮 ZERO', workingEn: 'Gaia Force ZERO', workingAlt: '波塞冬能量炮', workingAltEn: 'Poseidon Force', workingAll: ['盖亚能量炮 ZERO', '波塞冬能量炮', '后爆发'], workingAllEn: ['Gaia Force ZERO', 'Poseidon Force', 'Afterburst'], tool: '战斗龙卷风', toolEn: 'Brave Tornado', thinking: '', thinkingEn: '' } },
   ];
   const makeStatus = (enabled, alwaysShowProgress, previewStage = null, stageIdx = 2, lineId = 'agumon', previousProgress = {}) => {
     const active = previewStage ?? stageIdx;
@@ -41,7 +41,7 @@ function digimonFixture(data) {
       })),
       alwaysShowProgress,
       previewStage,
-      lifetimeTokens: isMax ? 15_500_000_000 : stageIdx === 0 ? 0 : 1_750_000_000,
+      lifetimeTokens: isMax ? 7_750_000_000 : stageIdx === 0 ? 0 : 875_000_000,
       naturalStageIndex: stageIdx,
       activeStageIndex: active,
       stageId: st.stageId,
@@ -56,8 +56,8 @@ function digimonFixture(data) {
       nextStageNameEn: next ? next.nameEn : null,
       nextStageLevel: next ? next.level : null,
       nextStageLevelEn: next ? next.levelEn : null,
-      tokensInStage: isMax || stageIdx === 0 ? 0 : 750_000_000,
-      tokensToNext: isMax ? 0 : stageIdx === 0 ? next.threshold : 750_000_000,
+      tokensInStage: isMax || stageIdx === 0 ? 0 : 375_000_000,
+      tokensToNext: isMax ? 0 : stageIdx === 0 ? next.threshold : 375_000_000,
       progress: isMax ? 1 : stageIdx === 0 ? 0 : 0.5,
       isMaxStage: isMax,
       skills: st.skills,
@@ -219,11 +219,27 @@ function digimonFixture(data) {
     // A drag overrides only playback, including while the live session changes.
     await page.waitForSelector('#pet-sprite[data-asset]');
     const dragIndex = data.pet.pet.dragAnimation.row * data.pet.pet.columns;
+    await page.evaluate(() => {
+      const random = Math.random;
+      try {
+        Math.random = () => 0.1;
+        AieyesPet.setDragging(true);
+        Math.random = () => 0.9;
+        AieyesPet.setDragging(true);
+      } finally { Math.random = random; }
+    });
+    assert.equal(Math.floor(Number(await page.locator('#pet-sprite').getAttribute('data-frame')) / data.pet.pet.columns), data.pet.pet.alternateDragAnimation.row);
+    await page.evaluate(() => {
+      AieyesPet.setDragging(false);
+      window.restorePetRandom = Math.random;
+      Math.random = () => 0.9;
+    });
     const ball = page.locator('#ball');
     await ball.dispatchEvent('pointerdown', { button: 0, buttons: 1, clientX: 5 });
     await ball.dispatchEvent('pointermove', { buttons: 1, clientX: 7 });
     assert.ok(Number(await page.locator('#pet-sprite').getAttribute('data-frame')) < dragIndex);
     await ball.dispatchEvent('pointermove', { buttons: 1, clientX: 20 });
+    await page.evaluate(() => { Math.random = window.restorePetRandom; delete window.restorePetRandom; });
     await page.waitForFunction(i => Number(document.querySelector('#pet-sprite').dataset.frame) > i, dragIndex);
     await page.evaluate(() => {
       digimonTest.setBehavior('thinking', '思考中', 8);
@@ -239,7 +255,7 @@ function digimonFixture(data) {
     const hoverText = await page.locator('#digimon-hover-card').textContent();
     assert.match(hoverText, /成长期 · 亚古兽/);
     assert.match(hoverText, /50%/);
-    assert.match(hoverText, /1\.75B/);
+    assert.match(hoverText, /875M/);
     assert.match(hoverText, /暴龙兽/);
     assert.match(hoverText, /小型火焰/);
 
@@ -341,7 +357,7 @@ function digimonFixture(data) {
     await settingsPage.addInitScript(digimonFixture, data);
     await settingsPage.goto(`http://127.0.0.1:${server.address().port}/index.html`);
     await settingsPage.waitForFunction(() => typeof state !== 'undefined' && state.settings);
-    await settingsPage.evaluate(() => { state.page = 'settings'; state.settingsTab = 'general'; state.generalTab = 'desktop'; render(); });
+    await settingsPage.locator('[data-settings-tab=pets]').click();
     await settingsPage.waitForSelector('#digimon-settings');
     // At stageIdx = 2 (Agumon), only stages 0, 1, 2 are unlocked; locked stages 3..5 stay hidden
     assert.equal(await settingsPage.locator('#digimon-settings .digimon-stage-pill').count(), 3);
@@ -355,12 +371,12 @@ function digimonFixture(data) {
     await revealControl(settingsPage, '#digimon-enabled');
     await enableBox.check();
     await settingsPage.waitForSelector('#digimon-always-progress');
-    assert.equal(await settingsPage.locator('[data-digimon-line]').count(), 2);
+    assert.equal(await settingsPage.locator('[data-digimon-line]').count(), 3);
     const agumon = settingsPage.locator('[data-digimon-line="agumon"]');
     const tailmon = settingsPage.locator('[data-digimon-line="tailmon"]');
     const gabumon = settingsPage.locator('[data-digimon-line="gabumon"]');
     assert.equal(await tailmon.isDisabled(), true);
-    assert.equal(await gabumon.count(), 0);
+    assert.equal(await gabumon.isDisabled(), true);
     const stage1 = settingsPage.locator('[data-digimon-stage="1"]');
     await stage1.click();
     await settingsPage.waitForSelector('#digimon-clear-preview');
@@ -374,10 +390,11 @@ function digimonFixture(data) {
       window.AieyesDigimonSettings.update(ready);
     });
     assert.equal(await tailmon.isDisabled(), true);
-    assert.equal(await gabumon.count(), 0);
+    assert.equal(await gabumon.isDisabled(), true);
     await settingsPage.locator('#digimon-evolve-now').click();
     await settingsPage.waitForSelector('[data-digimon-line="tailmon"][data-line-state="available"]:enabled');
     assert.equal(await tailmon.isEnabled(), true);
+    assert.equal(await gabumon.isEnabled(), true);
     assert.equal(await settingsPage.locator('#digimon-settings .digimon-stage-pill').count(), 7);
     assert.match(await settingsPage.locator('#digimon-settings').textContent(), /战斗暴龙兽X/);
     assert.deepEqual(
@@ -386,14 +403,14 @@ function digimonFixture(data) {
     );
     await tailmon.click();
     await settingsPage.waitForSelector('[data-digimon-line="tailmon"][data-active="true"][data-line-state="inProgress"]');
-    assert.equal(await gabumon.count(), 0);
+    assert.equal(await gabumon.isDisabled(), true);
     assert.equal(await settingsPage.locator('#digimon-settings .digimon-stage-pill').count(), 1);
     assert.match(await settingsPage.locator('.digimon-progress-card').textContent(), /雪球兽/);
     assert.match(await settingsPage.locator('.digimon-progress-card').textContent(), /累计 Token：0/);
     await agumon.click();
     await settingsPage.waitForSelector('[data-digimon-line="agumon"][data-active="true"][data-line-state="completed"]');
     assert.match(await settingsPage.locator('.digimon-progress-card').textContent(), /战斗暴龙兽X/);
-    assert.equal(await gabumon.count(), 0);
+    assert.equal(await gabumon.isDisabled(), true);
     await tailmon.click();
     await settingsPage.waitForSelector('[data-digimon-line="tailmon"][data-active="true"][data-line-state="inProgress"]');
     assert.match(await settingsPage.locator('.digimon-progress-card').textContent(), /雪球兽/);
@@ -405,7 +422,7 @@ function digimonFixture(data) {
       window.AieyesDigimonSettings.update(current);
     }, data.devStatus);
     assert.equal(await tailmon.isEnabled(), true);
-    assert.equal(await gabumon.count(), 0);
+    assert.equal(await gabumon.isEnabled(), true);
     await tailmon.click();
     await settingsPage.waitForSelector('[data-digimon-line="tailmon"][data-active="true"]');
     await agumon.click();

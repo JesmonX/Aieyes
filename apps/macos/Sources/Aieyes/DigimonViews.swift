@@ -879,23 +879,23 @@ struct DigimonIntroView: View {
 
             HStack {
                 if !alreadyEnabled {
-                    Text(L("开启后随时可在「设置 › 通用 › 桌面显示」切回原桌宠。"))
+                    Text(L("开启后随时可在「配置 › 桌宠选择」切回原桌宠。"))
                         .font(AppFont.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Text(L("你已启用数码兽桌宠，可在设置中查看进化进度与已解锁形态。"))
+                    Text(L("你已启用数码兽桌宠，可在「桌宠选择」中查看进化进度与已解锁形态。"))
                         .font(AppFont.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 12)
                 if alreadyEnabled {
-                    Button(L("前往桌宠设置")) {
+                    Button(L("前往桌宠选择")) {
                         Task {
                             if !isPreview { await model.dismissDigimonIntro() }
                             onClose()
-                            model.openSettings(.init(category: "general", section: "desktop"))
+                            model.openSettings(.init(category: "pets"))
                         }
                     }
                     Button(L("开始使用")) {
@@ -995,7 +995,7 @@ struct DigimonSettingsSection: View {
                 }
                 HelpNote(
                     title: L("数码兽桌宠"),
-                    text: L("每条进化线独立累计 Token。确认进化至 15B Token 对应的 X 抗体形态后，可选择下一条进化线。关闭后可恢复原桌宠。")
+                    text: L("每条进化线独立累计 Token。确认进化至 7.5B Token 对应的 X 抗体形态后，可选择下一条进化线。关闭后可恢复原桌宠。")
                 )
             }
 

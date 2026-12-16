@@ -69,8 +69,10 @@ struct Surface {
     visible: bool,
     press: Option<(f64, f64)>,
     dragged: bool,
+    transition: crate::pet_frames::WorkTransition,
     drag_start: Instant,
-    drag_animation: Option<PetState>,
+    drag_clips: crate::pet_frames::DragClips,
+    alternate_drag: bool,
 }
 
 /// A user explicitly opened this window. Coordinate GTK activation with X11's
@@ -202,8 +204,10 @@ impl NativePet {
             visible: false,
             press: None,
             dragged: false,
+            transition: Default::default(),
             drag_start: Instant::now(),
-            drag_animation: None,
+            drag_clips: Default::default(),
+            alternate_drag: false,
         }));
         SURFACE.with(|slot| *slot.borrow_mut() = Some(surface.clone()));
         let weak = Rc::downgrade(&surface);
@@ -263,6 +267,9 @@ impl NativePet {
                     let (next_x, next_y) = event.root();
                     if !s.dragged && (next_x - x).hypot(next_y - y) >= 5.0 {
                         s.dragged = true;
+                        let elapsed = s.start.elapsed().as_millis() as u64;
+                        s.transition.cancel_pending(elapsed);
+                        s.alternate_drag = crate::pet_frames::DragClips::choose_alternate();
                         s.drag_start = Instant::now();
                         s.area.queue_draw();
                         stop_vfx(&mut s);
@@ -468,7 +475,18 @@ impl NativePet {
             with_surface(|surface| {
                 let mut s = surface.borrow_mut();
                 if let Ok(next) = serde_json::from_value::<PetState>(info["pet"].clone()) {
-                    if !aieyes_core::pets::same_animation(&s.state, &next) {
+                    if s.state.behavior != next.behavior
+                        || !aieyes_core::pets::same_animation(&s.state, &next)
+                    {
+                        s.transition = if s.dragged || reduced() {
+                            Default::default()
+                        } else {
+                            crate::pet_frames::WorkTransition::between(
+                                &s.state,
+                                &next,
+                                &info["petAsset"],
+                            )
+                        };
                         s.start = Instant::now();
                     }
                     s.state = next;
@@ -478,6 +496,7 @@ impl NativePet {
                     && let Some(sprite) = crate::pet_frames::Sprite::load(&info["petAsset"])
                 {
                     s.start = Instant::now();
+                    s.transition = Default::default();
                     let width = sprite.cell_width as i32;
                     let height = sprite.cell_height as i32;
                     let decoded = sprite
@@ -501,7 +520,7 @@ impl NativePet {
                         sprite.anchor_height,
                     );
                     if let Ok(frames) = decoded {
-                        s.drag_animation = sprite.drag_animation;
+                        s.drag_clips = sprite.drag_clips;
                         s.frames = frames;
                         s.sprite_cell = cell;
                         s.sprite_anchor = anchor;
@@ -663,11 +682,12 @@ fn reduced() -> bool {
 impl Surface {
     fn animation(&self) -> (&PetState, u64) {
         if self.dragged
-            && let Some(drag) = &self.drag_animation
+            && let Some(drag) = self.drag_clips.selected(self.alternate_drag)
         {
             return (drag, self.drag_start.elapsed().as_millis() as u64);
         }
-        (&self.state, self.start.elapsed().as_millis() as u64)
+        self.transition
+            .sample(&self.state, self.start.elapsed().as_millis() as u64)
     }
 
     fn frame_index(&self) -> usize {

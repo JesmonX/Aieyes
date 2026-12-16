@@ -240,17 +240,45 @@
     renderDigimonHud();
     schedule();
   }
-  let dragStart = null;
+  let dragStart = null, alternateDrag = false, transition = null;
+  let skill = null;
+  function workFrame(now) {
+    if (!skill || now >= skill.end) {
+      const clips = [{row:state.row, durations:AieyesPetAnimation.durations(state)}, ...AieyesPetAnimation.extraSegments(state)];
+      const {row, durations} = clips[Math.floor(Math.random() * clips.length)];
+      skill = {row, columns:state.columns, frames:durations.length, frameDurationsMs:durations,
+        since:now, end:now + durations.reduce((sum, ms) => sum + ms, 0)};
+    }
+    return frame(skill, now - skill.since);
+  }
+  function startAnimation(previous, next, asset) {
+    skill = null;
+    const now = performance.now();
+    start = now;
+    transition = null;
+    if (!enabled || reduced.matches || dragStart !== null || asset?.spritePath !== assetKey) return;
+    const clip = previous === 'idle' && next === 'running' ? asset?.workEntryAnimation :
+      previous === 'running' && next === 'idle' ? asset?.workExitAnimation : null;
+    if (!clip) return;
+    transition = { clip, since: now };
+    start += AieyesPetAnimation.durations(clip).reduce((sum, ms) => sum + ms, 0);
+  }
   function setDragging(active) {
     if (active === (dragStart !== null)) return;
+    alternateDrag = active && Math.random() < 0.5;
     dragStart = active ? performance.now() : null;
+    if (active && transition) { transition = null; start = Math.min(start, dragStart); }
     schedule();
   }
   function paint(force = true) {
     if (evolving) { paintEvolution(performance.now()); return; }
     if (!state || !sprite) return;
-    const drag = dragStart !== null && assetMeta?.dragAnimation;
-    const index = frame(drag || state, Math.max(0, performance.now() - (drag ? dragStart : start)), reduced.matches);
+    const drag = dragStart !== null && ((alternateDrag && assetMeta?.alternateDragAnimation) || assetMeta?.dragAnimation);
+    const now = performance.now();
+    if (now >= start || reduced.matches) transition = null;
+    const randomWork = !drag && !transition && !reduced.matches && state.behavior === 'running' &&
+      (state.extraRows?.length || state.altRow != null);
+    const index = randomWork ? workFrame(now) : frame(drag || transition?.clip || state, Math.max(0, now - (drag ? dragStart : transition?.since ?? start)), reduced.matches);
     const density = (window.devicePixelRatio || 1) * scale,width = Math.round(132 * density),height = Math.round(143 * density);
     const signature = [assetKey, index, width, height, frames.length].join(':');
     if (!force && signature === painted) return;
@@ -302,7 +330,7 @@
       const anchorHeight = (Number(result.pet.anchorHeight) > 0 && Number(result.pet.anchorHeight) <= cellHeight) ? Number(result.pet.anchorHeight) : cellHeight;
       const anchorX = Math.max(0, Math.min(cellWidth - anchorWidth, Number(result.pet.anchorX) || 0));
       const anchorY = Math.max(0, Math.min(cellHeight - anchorHeight, Number(result.pet.anchorY) || 0));
-      assetMeta = { dragAnimation: result.pet.dragAnimation, cellWidth, cellHeight, anchorWidth, anchorHeight, anchorX, anchorY, isWide: anchorWidth < cellWidth || anchorHeight < cellHeight };
+      assetMeta = { alternateDragAnimation: result.pet.alternateDragAnimation, dragAnimation: result.pet.dragAnimation, cellWidth, cellHeight, anchorWidth, anchorHeight, anchorX, anchorY, isWide: anchorWidth < cellWidth || anchorHeight < cellHeight };
       const cols = Math.max(1, Math.trunc(Number(result.pet.columns)) || 8);
       // Crop at native resolution before interpolation. Adjacent atlas frames and
       // invisible RGB pixels must not bleed into a scaled frame's transparent edge.
@@ -311,7 +339,7 @@
         frame.getContext('2d').drawImage(sheet, index % cols * cellWidth, Math.floor(index / cols) * cellHeight, cellWidth, cellHeight, 0, 0, cellWidth, cellHeight);
         return frame;
       });
-      assetKey = result.pet.spritePath;start = performance.now();sprite.dataset.asset = assetKey;sprite.dataset.rows = String(rows);
+      assetKey = result.pet.spritePath;skill = null;transition = null;start = performance.now();sprite.dataset.asset = assetKey;sprite.dataset.rows = String(rows);
       paint();
     } catch (error) {frames = [];delete sprite.dataset.asset;paint();} finally
     {if (loading === key) loading = null;}
@@ -332,7 +360,7 @@
     document.body.dataset.pet = String(!!info.petEnabled);
     if (info.pet) {
       const signature = AieyesPetAnimation.signature(info.pet);
-      if (!state || animationSignature !== signature) start = performance.now();
+      if (!state || previousBehavior !== info.pet.behavior || animationSignature !== signature) startAnimation(previousBehavior, info.pet.behavior, info.petAsset);
       animationSignature = signature;state = info.pet;
     }
     if (state && info.petEnabled) {
