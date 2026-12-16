@@ -367,11 +367,17 @@ function digimonFixture(data) {
     const partialSettingsText = await settingsPage.locator('#digimon-settings').textContent();
     assert.doesNotMatch(partialSettingsText, /暴龙兽|机械暴龙兽|战斗暴龙兽/);
 
+    assert(await settingsPage.locator('#pet-scale').isVisible());
     const enableBox = settingsPage.locator('#digimon-enabled');
     await revealControl(settingsPage, '#digimon-enabled');
-    await enableBox.check();
+    assert(await settingsPage.locator('#pet-library').isVisible());
+    await enableBox.click();
     await settingsPage.waitForSelector('#digimon-always-progress');
     assert.equal(await settingsPage.locator('[data-digimon-line]').count(), 3);
+    assert(await settingsPage.locator('#pet-library').isHidden());
+    await settingsPage.waitForFunction(() => [...document.querySelectorAll('[data-digimon-line] img')].every(img => img.naturalWidth > 0));
+    assert.equal(await settingsPage.locator('[data-line-state="locked"] img').first().evaluate(el => getComputedStyle(el).filter), 'brightness(0)');
+    assert.equal(await settingsPage.locator('#digimon-line-heading').textContent(), '数码兽选择');
     const agumon = settingsPage.locator('[data-digimon-line="agumon"]');
     const tailmon = settingsPage.locator('[data-digimon-line="tailmon"]');
     const gabumon = settingsPage.locator('[data-digimon-line="gabumon"]');
@@ -396,6 +402,8 @@ function digimonFixture(data) {
     assert.equal(await tailmon.isEnabled(), true);
     assert.equal(await gabumon.isEnabled(), true);
     assert.equal(await settingsPage.locator('#digimon-settings .digimon-stage-pill').count(), 7);
+    assert.equal(await settingsPage.locator('.digimon-stage-pill').evaluateAll(cards =>
+      new Set(cards.map(card => card.offsetTop)).size), 1, 'all seven stages fit on one row at 1024px');
     assert.match(await settingsPage.locator('#digimon-settings').textContent(), /战斗暴龙兽X/);
     assert.deepEqual(
       await settingsPage.locator('[data-digimon-stage="5"] .digimon-stage-level, [data-digimon-stage="6"] .digimon-stage-level').allTextContents(),

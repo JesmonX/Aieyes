@@ -142,7 +142,7 @@
   const more = () => [
   [AieyesI18n.t("多账户与切换"), AieyesI18n.t("添加多个账户，管理各机器的登录与当前使用账户。"), { section: 'accounts' }],
   [AieyesI18n.t("Codex API 连接"), AieyesI18n.t("在 Codex 中添加 API 连接，按需切换登录方式。"), { provider: 'codex', section: 'api' }],
-  [AieyesI18n.t("桌宠选择"), AieyesI18n.t("选择桌宠、查看进化进度或导入新桌宠。"), { category: 'pets' }],
+  [AieyesI18n.t("桌宠配置"), AieyesI18n.t("选择桌宠、查看进化进度或导入新桌宠。"), { category: 'pets' }],
   [AieyesI18n.t("外观"), AieyesI18n.t("选择主题、强调色和图表配色。"), general('appearance')],
   [AieyesI18n.t("更新与关于"), AieyesI18n.t("查看版本、检查更新及更新设置。"), general('updates')]];
 

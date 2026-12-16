@@ -1926,17 +1926,17 @@ function renderSettings(capture = true) {
   if (capture) captureSettingsForms();const view = rememberView();
   if (state.settingsTab === 'connection') state.generalTab = 'network';
   state.settingsTab = settingsCategory(state.settingsTab);
-  const tabs = { integrations: AieyesI18n.t("Agent 接入"), hosts: AieyesI18n.t("服务器"), prices: AieyesI18n.t("价格"), wakeups: AieyesI18n.t("定时唤醒"), pets: AieyesI18n.t("桌宠选择"), general: AieyesI18n.t("常规") };
+  const tabs = { integrations: AieyesI18n.t("Agent 接入"), hosts: AieyesI18n.t("服务器"), prices: AieyesI18n.t("价格"), wakeups: AieyesI18n.t("定时唤醒"), pets: AieyesI18n.t("桌宠配置"), general: AieyesI18n.t("常规") };
   let body = '';const s = draftSettings();
   if (state.settingsTab === 'integrations') body = window.AieyesAgentSettings.integrationsHTML();else
   if (state.settingsTab === 'hosts') {
     const list = configuredHosts(s);
     body = `<div class="actions ssh-import-toolbar"><button id="add-item" class="tinted">${AieyesI18n.t("添加 SSH 主机")}</button><button type="button" data-ssh-import>${AieyesI18n.t("从 SSH 配置导入")}</button></div><div class="card machine-list">${list.map((item) => {const collecting = item.id === 'local' ? s.localDeviceEnabled !== false : item.enabled,monitoring = item.id === 'local' ? item.enabled : item.monitoringEnabled !== false;return `<div class="list-row machine-row"><div class="row-body machine-info"><strong title="${escapeHTML(item.name || item.target)}">${escapeHTML(item.name || item.target)}</strong>${item.id !== 'local' && item.name && item.name !== item.target ? `<small title="${escapeHTML(item.target)}">${escapeHTML(item.target)}</small>` : ''}</div><label class="machine-monitor"><input type="checkbox" role="switch" data-enable="${escapeHTML(item.id)}" ${monitoring ? 'checked' : ''} aria-label="${AieyesI18n.t("资源监控 · {0}", escapeHTML(item.name || item.target))}">${AieyesI18n.t("资源监控")}</label><label class="machine-collection"><input type="checkbox" role="switch" data-device-collection="${escapeHTML(item.id)}" ${collecting ? 'checked' : ''} aria-label="${AieyesI18n.t("Agent 采集 · {0}", escapeHTML(item.name || item.target))}">${AieyesI18n.t("Agent 采集")}</label><div class="machine-actions"><button data-edit="${escapeHTML(item.id)}" aria-label="${AieyesI18n.t("编辑 {0}", escapeHTML(item.name || item.target))}">${AieyesI18n.t("编辑")}</button>${item.id === 'local' ? '<span class="machine-action-placeholder" aria-hidden="true"></span>' : `<button class="danger" data-remove="${escapeHTML(item.id)}" aria-label="${AieyesI18n.t("移除 {0}", escapeHTML(item.name))}">${uiIcon('minusCircle')}</button>`}</div></div>`;}).join('')}${savedFeedback(state.settingsTab)}</div>`;
   } else if (state.settingsTab === 'prices') body = priceSettingsHTML(s);else
-  if (state.settingsTab === 'pets') body = `<div class="card">${window.AieyesDigimonSettings?.html() ?? ''}${window.AieyesPetLibrary?.html() ?? ''}<button type="button" id="pet-display-settings">${AieyesI18n.t("桌宠与会话")}</button></div>`;else
+  if (state.settingsTab === 'pets') body = `<div class="card">${window.AieyesDigimonSettings?.html() ?? ''}${window.AieyesPetLibrary?.html() ?? ''}</div>${window.AieyesDesktop?.petSettingsHTML() ?? ''}`;else
   if (state.settingsTab === 'wakeups') body = window.AieyesWakeups?.html() ?? `<p>${AieyesI18n.t("正在加载…")}</p>`;else
   body = generalSettingsHTML(state.settings);
-  $('#title').textContent = state.settingsTab === 'general' ? AieyesI18n.t("设置") : { integrations: AieyesI18n.t("接入与账户"), hosts: AieyesI18n.t("机器与采集"), prices: AieyesI18n.t("模型价格"), wakeups: AieyesI18n.t("定时唤醒"), pets: AieyesI18n.t("桌宠选择") }[state.settingsTab] ?? AieyesI18n.t("设置");
+  $('#title').textContent = state.settingsTab === 'general' ? AieyesI18n.t("设置") : { integrations: AieyesI18n.t("接入与账户"), hosts: AieyesI18n.t("机器与采集"), prices: AieyesI18n.t("模型价格"), wakeups: AieyesI18n.t("定时唤醒"), pets: AieyesI18n.t("桌宠配置") }[state.settingsTab] ?? AieyesI18n.t("设置");
   $('#content').innerHTML = `${window.AieyesSettingsPages.searchHTML()}${state.settingsTab === 'general' ? settingsCategoriesHTML() : ''}<div class="settings-save-bar" id="settings-save-bar"><div class="settings-draft-label" role="status"></div><button id="settings-return-draft" type="button" hidden>${AieyesI18n.t("返回草稿")}</button><button id="settings-retry-save" type="button" hidden>${AieyesI18n.t("重试保存")}</button></div><div id="settings-panel" class="settings-block" aria-label="${escapeHTML($('#title').textContent)}">${body}</div>`;
   syncNavigation();
   if (state.settings.configurationIssues?.length) $('#content').insertAdjacentHTML('afterbegin', state.settings.configurationIssues.map((v) => `<div class="error">${escapeHTML(v)}</div>`).join(''));
@@ -1945,7 +1945,6 @@ function renderSettings(capture = true) {
     try {const response = await fetch('fonts/LICENSE.txt');if (!response.ok) throw new Error(AieyesI18n.t("字体许可读取失败"));const license = await response.text();quotaDialog(AieyesI18n.t("HarmonyOS Sans 字体许可"), `<pre class="font-license-text">${escapeHTML(license)}</pre>`);}
     catch (error) {notify(String(error), 'error');}
   };
-  $('#pet-display-settings')?.addEventListener('click', () => openSettings({ category: 'general', section: 'desktop' }));
   bindSettingsDrafts();window.AieyesDesktop?.bindSettings();window.AieyesNotifications?.bind();updateSettingsSaveBar();
   window.AieyesSettingsPages.bind(state.settingsTab, state.generalTab);
   // Applied at once and kept out of the settings draft (the form's own listener never sees the change).

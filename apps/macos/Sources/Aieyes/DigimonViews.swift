@@ -510,6 +510,10 @@ enum DigimonSpriteFrames {
     }
 
     static func whiteSilhouette(from image: CGImage) -> CGImage? {
+        silhouette(from: image, black: false)
+    }
+
+    static func silhouette(from image: CGImage, black: Bool) -> CGImage? {
         let w = image.width, h = image.height
         guard w > 0, h > 0 else { return nil }
         var bytes = [UInt8](repeating: 0, count: w * h * 4)
@@ -524,8 +528,8 @@ enum DigimonSpriteFrames {
         }
         guard ok else { return nil }
         for i in stride(from: 0, to: bytes.count, by: 4) {
-            let a = bytes[i + 3]
-            // Premultiplied pure white with exact source alpha.
+            // Preserve the original alpha for both the evolution flash and locked portraits.
+            let a: UInt8 = black ? 0 : bytes[i + 3]
             bytes[i] = a
             bytes[i + 1] = a
             bytes[i + 2] = a
@@ -879,19 +883,19 @@ struct DigimonIntroView: View {
 
             HStack {
                 if !alreadyEnabled {
-                    Text(L("开启后随时可在「配置 › 桌宠选择」切回原桌宠。"))
+                    Text(L("开启后随时可在「配置 › 桌宠配置」切回原桌宠。"))
                         .font(AppFont.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Text(L("你已启用数码兽桌宠，可在「桌宠选择」中查看进化进度与已解锁形态。"))
+                    Text(L("你已启用数码兽桌宠，可在「桌宠配置」中查看进化进度与已解锁形态。"))
                         .font(AppFont.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 12)
                 if alreadyEnabled {
-                    Button(L("前往桌宠选择")) {
+                    Button(L("前往桌宠配置")) {
                         Task {
                             if !isPreview { await model.dismissDigimonIntro() }
                             onClose()
@@ -964,8 +968,29 @@ struct DigimonIntroView: View {
 }
 
 /// Digimon Pet controls inside Settings -> General -> Desktop Display.
+private struct DigimonLineButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.contentShape(Rectangle()).opacity(configuration.isPressed ? 0.75 : 1)
+    }
+}
+
 struct DigimonSettingsSection: View {
-    @FocusState private var toggleFocused: Bool
+    @State private var stageWidth: CGFloat = 640
+    private static let portraits: [String: NSImage] = {
+        var images: [String: NSImage] = [:]
+        for id in ["agumon", "tailmon", "gabumon"] {
+            if let url = Bundle.main.url(forResource: "rookie-\(id)", withExtension: "png") {
+                guard let image = NSImage(contentsOf: url) else { continue }
+                images[id] = image
+                if let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                   let mask = DigimonSpriteFrames.silhouette(from: cg, black: true) {
+                    images[id + "-locked"] = NSImage(cgImage: mask, size: image.size)
+                }
+            }
+        }
+        return images
+    }()
+
     @ObservedObject var model: AppModel
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
 
@@ -976,33 +1001,6 @@ struct DigimonSettingsSection: View {
         let alwaysShow = status?.alwaysShowProgress ?? true
 
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Toggle(
-                    L("数码兽桌宠"),
-                    isOn: Binding(
-                        get: { model.digimonStatus?.enabled == true },
-                        set: { next in Task { await model.configureDigimon(enabled: next) } }
-                    )
-                )
-                .disabled(model.digimonBusy)
-                .focused($toggleFocused)
-                .task(id: model.petSettingsTarget) {
-                    guard model.petSettingsTarget == "digimon" else { return }
-                    await Task.yield()
-                    guard !Task.isCancelled else { return }
-                    toggleFocused = true
-                    model.petSettingsTarget = nil
-                }
-                HelpNote(
-                    title: L("数码兽桌宠"),
-                    text: L("每条进化线独立累计 Token。确认进化至 7.5B Token 对应的 X 抗体形态后，可选择下一条进化线。关闭后可恢复原桌宠。")
-                )
-            }
-
-            if let error = model.digimonError {
-                ErrorNotice(message: error)
-            }
-
             if enabled, let status {
                 Toggle(
                     L("常态显示进化进度"),
@@ -1012,10 +1010,6 @@ struct DigimonSettingsSection: View {
                     )
                 )
                 .disabled(model.digimonBusy)
-                Text(L("开启后右侧常态保留细微进度条，悬停桌宠查看当前形态、剩余 Token 与当前技能。"))
-                    .font(AppFont.secondary)
-                    .foregroundStyle(.secondary)
-
                 let accent = DigimonVisual.accentColor(status.accentHex)
                 VStack(alignment: .leading, spacing: 8) {
                     if let lines = status.availableLines, lines.count > 1 {
@@ -1114,42 +1108,33 @@ struct DigimonSettingsSection: View {
                     .font(AppFont.secondary)
                     .foregroundStyle(.secondary)
 
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 148), spacing: 8)], spacing: 8) {
+                    let stageCount = max(1, min(selectableStages.count, Int((stageWidth + 5) / 81)))
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 5), count: stageCount), spacing: 5) {
                         ForEach(selectableStages) { stage in
                             let stageAccent = DigimonVisual.accentColor(stage.accentHex)
                             Button {
                                 let target: Int? = stage.index == status.naturalStageIndex ? nil : stage.index
                                 Task { await model.configureDigimon(previewStage: target, updatePreview: true) }
                             } label: {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 4) {
+                                VStack(spacing: 3) {
+                                    HStack(spacing: 2) {
                                         Text(stage.localizedLevel(lang))
                                             .font(.system(size: 10, weight: .semibold))
                                             .foregroundStyle(stage.unlocked || stage.active ? stageAccent : .secondary)
                                         if !stage.unlocked && devMode {
-                                            Text("DEV")
-                                                .font(.system(size: 8.5, weight: .bold))
-                                                .foregroundStyle(Palette.accent)
-                                                .padding(.horizontal, 4)
-                                                .padding(.vertical, 1)
-                                                .background(Palette.accent.opacity(0.14), in: Capsule())
+                                            Text("DEV").font(.system(size: 8, weight: .bold)).foregroundStyle(Palette.accent)
                                         }
-                                        Spacer()
-                                        Text(stage.threshold == 0 ? L("初始") : DigimonVisual.compactTokens(stage.threshold))
-                                            .font(.system(size: 10))
-                                            .monospacedDigit()
-                                            .foregroundStyle(.secondary)
                                     }
                                     Text(stage.localizedName(lang))
                                         .font(.system(size: 12, weight: .semibold))
                                         .foregroundStyle(stage.unlocked || stage.active ? .primary : .secondary)
-                                    Text("\(stage.skills.localizedWorking(lang)) · \(stage.skills.localizedTool(lang))")
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
+                                        .help(stage.localizedName(lang))
+                                    Text(stage.threshold == 0 ? L("初始") : DigimonVisual.compactTokens(stage.threshold))
+                                        .font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary)
                                 }
-                                .padding(8)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .lineLimit(1).minimumScaleFactor(0.72)
+                                .padding(.horizontal, 3).padding(.vertical, 7)
+                                .frame(maxWidth: .infinity)
                                 .background(
                                     stage.active
                                         ? stageAccent.opacity(0.11)
@@ -1165,6 +1150,8 @@ struct DigimonSettingsSection: View {
                             .disabled(model.digimonBusy)
                         }
                     }
+
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { stageWidth = $0 }
 
                     if devMode, let devAnims = status.devAnimations, !devAnims.isEmpty {
                         Divider().padding(.vertical, 2)
@@ -1268,18 +1255,14 @@ struct DigimonSettingsSection: View {
                 .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: DesignTokens.radiusControl))
             }
         }
-        .task { await model.loadDigimonStatus() }
     }
 
     private func lineTasks(_ lines: [DigimonLineSummary], currentLineId: String, language: String) -> some View {
-        let canStartLine = lines.contains { $0.state == .available }
-        let description = lines.first { $0.id == currentLineId }?.localizedDescription(language) ?? ""
-
-        return VStack(alignment: .leading, spacing: 6) {
-            Text(canStartLine ? L("选择下一个数码兽") : L("数码兽进化任务"))
+        VStack(alignment: .leading, spacing: 6) {
+            Text(L("数码兽选择"))
                 .font(.system(size: 12, weight: .medium))
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 115), spacing: 6)], spacing: 6) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 6), count: lines.count), spacing: 6) {
                 ForEach(lines) { line in
                     let isActive = line.id == currentLineId
                     let canStart = line.state == .available
@@ -1293,7 +1276,13 @@ struct DigimonSettingsSection: View {
                             }
                         }
                     } label: {
-                        VStack(spacing: 2) {
+                        VStack(spacing: 3) {
+                            if let portrait = Self.portraits[line.state == .locked ? line.id + "-locked" : line.id] {
+                                Image(nsImage: portrait)
+                                    .renderingMode(.original)
+                                    .resizable().scaledToFit().frame(width: 60, height: 60)
+                                    .accessibilityHidden(true)
+                            }
                             Text(line.localizedName(language))
                                 .fontWeight(isActive ? .semibold : .regular)
                             if let state = line.state {
@@ -1304,27 +1293,15 @@ struct DigimonSettingsSection: View {
                         }
                         .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
-                    .tint(isActive || canStart ? Palette.accent : Color.secondary)
+                    .buttonStyle(DigimonLineButtonStyle())
+                    .padding(.vertical, 7)
+                    .background(isActive ? Palette.accent.opacity(0.12) : Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: DesignTokens.radiusControl))
+                    .overlay(RoundedRectangle(cornerRadius: DesignTokens.radiusControl)
+                        .strokeBorder(isActive ? Palette.accent : Palette.cardBorder.opacity(0.45), lineWidth: isActive ? 2 : 1)
+                        .allowsHitTesting(false))
                     .accessibilityAddTraits(isActive ? .isSelected : [])
                     .disabled(line.state == .locked || model.digimonBusy || model.live.digimonEvolutionSequence != nil)
                 }
-            }
-
-            if canStartLine {
-                Text(L("选择一条进化线，从幼年期重新累计 Token。"))
-                    .font(AppFont.secondary)
-                    .foregroundStyle(.secondary)
-            } else if lines.contains(where: { $0.state == .locked }) {
-                Text(L("进化至当前任务的最终形态后，可选择下一条进化线。"))
-                    .font(AppFont.secondary)
-                    .foregroundStyle(.secondary)
-            }
-
-            if !description.isEmpty {
-                Text(description)
-                    .font(AppFont.secondary)
-                    .foregroundStyle(.secondary)
             }
         }
     }

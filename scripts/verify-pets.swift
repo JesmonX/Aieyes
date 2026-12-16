@@ -97,6 +97,12 @@ import Darwin
         NSApp.finishLaunching()
         let context = CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         let images = (0..<8).map { frame -> CGImage in context.setFillColor(CGColor(gray: Double(frame)/8, alpha: 1)); context.fill(CGRect(x:0,y:0,width:8,height:8)); return context.makeImage()! }
+        precondition(PetPlaybackSpeed.resolve("normal", digimon: true) == .normal)
+        precondition(PetPlaybackSpeed.resolve("half", digimon: true) == .half)
+        if !UserDefaults.standard.bool(forKey: "aieyes.pet.halfSpeed") {
+            precondition(PetPlaybackSpeed.resolve("", digimon: true) == .twoThirds)
+            precondition(PetPlaybackSpeed.resolve("", digimon: false) == .normal)
+        }
         let tomahawk = [116, 85, 90, 118, 98, 85, 92, 115]
         let slower = PetWideGeometry.playbackDurations(tomahawk, speed: .twoThirds)
         precondition(slower == [174, 128, 135, 177, 147, 127, 138, 173])
@@ -341,16 +347,14 @@ import Darwin
                 work.label = "refreshed"
                 sample.pet = work
                 precondition(sample.spriteState == entry)
-                pump(0.24)
-                precondition(sample.spriteState == work)
+                waitUntil("Work entry must finish") { sample.spriteState == work }
                 sample.beginPetDrag(alternate: true)
                 precondition(sample.spriteState == .unknown)
                 sample.endPetDrag()
                 precondition(sample.spriteState == work)
                 sample.pet = .idle
                 precondition(sample.spriteState == exit)
-                pump(0.24)
-                precondition(sample.spriteState == .idle)
+                waitUntil("Work exit must finish") { sample.spriteState == .idle }
                 sample.pet = work
                 sample.pet = .unknown
                 sample.pet = work
@@ -375,8 +379,8 @@ import Darwin
                 precondition(sample.spriteState.row == 1)
                 sample.pet = .idle
                 precondition(sample.spriteState == exit)
-                pump(0.25)
-                precondition(sample.spriteState == .idle && draws == 3)
+                waitUntil("Work exit must return to idle") { sample.spriteState == .idle }
+                precondition(draws == 3)
                 checkpoint("Independent random skills, repeats, refresh, drag, exit and interruption passed")
             }
             let original = model.live.asset

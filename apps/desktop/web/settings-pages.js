@@ -21,7 +21,7 @@
   const targets = new Map([
     ["我的桌宠", '#pet-library'],
     ["导入桌宠", '#pet-import-form'],
-    ["数码兽桌宠（实验性）", '#digimon-settings'],
+    ["数码兽桌宠", '#digimon-settings'],
     ["服务器前台", '#field-serverForegroundRefreshSeconds'],
     ["服务器后台", '#field-serverRefreshSeconds'],
     ["网络代理", '#field-appMode'],
@@ -37,6 +37,9 @@
     else if (pendingTitle) {
       const text = AieyesI18n.t(pendingTitle);
       const target = targets.get(pendingTitle);
+      if (target === '#pet-library' || target === '#pet-import-form' || target === '#digimon-settings') {
+        window.AieyesDigimonSettings?.browseLibrary(target !== '#digimon-settings');
+      }
       const label = (target && root.querySelector(target)) || [...root.querySelectorAll('label,h2,h3,legend,button,summary')].find((el) => el.textContent.trim().startsWith(text));
       mark(label?.matches('form') ? label : label?.closest('.form-row,.setting-row,section,fieldset,.card') ?? label);
     }

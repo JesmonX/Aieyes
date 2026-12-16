@@ -2479,6 +2479,55 @@ fn window_corners() -> &'static str {
     }
     "round"
 }
+// Apply the default to the outgoing snapshot only. Native and web players
+// share this timing, including skill selection and one-shot transitions.
+fn apply_digimon_speed(info: &mut Value) {
+    if info["digimon"]["enabled"] != true || info["petUniformTiming"] == true {
+        return;
+    }
+    fn slow(times: &mut Value) {
+        let mut round_up = true;
+        if let Some(frames) = times.as_array_mut() {
+            for frame in frames {
+                if let Some(ms) = frame.as_u64() {
+                    let odd = ms % 2 != 0;
+                    *frame = Value::from(ms.saturating_add(ms / 2 + u64::from(odd && round_up)));
+                    round_up ^= odd;
+                }
+            }
+        }
+    }
+    let pet = &mut info["pet"];
+    if pet["row"] != 0 {
+        for key in ["frameDurationsMs", "altFrameDurationsMs"] {
+            if let Some(times) = pet.get_mut(key) {
+                slow(times);
+            }
+        }
+        if let Some(rows) = pet.get_mut("extraRows").and_then(Value::as_array_mut) {
+            for row in rows {
+                if let Some(times) = row.get_mut("frameDurationsMs") {
+                    slow(times);
+                }
+            }
+        }
+    }
+    for key in [
+        "dragAnimation",
+        "alternateDragAnimation",
+        "workEntryAnimation",
+        "workExitAnimation",
+    ] {
+        if let Some(times) = info["petAsset"]
+            .get(key)
+            .and_then(|clip| clip.get("frameDurationsMs"))
+            && times.is_array()
+        {
+            slow(&mut info["petAsset"][key]["frameDurationsMs"]);
+        }
+    }
+}
+
 #[tauri::command]
 pub fn desktop_info(app: AppHandle) -> Result<Value, String> {
     #[cfg(target_os = "linux")]
@@ -2512,7 +2561,7 @@ pub fn desktop_info(app: AppHandle) -> Result<Value, String> {
             extra.frame_durations_ms = vec![100; usize::from(extra.frames.max(1))];
         }
     }
-    Ok(json!({
+    let mut info = json!({
         "materials": {"main": materials.main.kind, "floating": materials.floating.kind},
         "materialPreferences": {"main": state.preferences.main_material, "floating": state.preferences.floating_material},
         "platform": std::env::consts::OS, "material": materials.main.kind, "mode": state.preferences.mode,
@@ -2540,7 +2589,9 @@ pub fn desktop_info(app: AppHandle) -> Result<Value, String> {
         "panelWidth": if state.preferences.panel_compact { "compact" } else { "standard" },
         "recovery": state.recovery,
         "accent": state.accent,
-    }))
+    });
+    apply_digimon_speed(&mut info);
+    Ok(info)
 }
 #[tauri::command]
 pub fn desktop_materials(app: AppHandle, main: String, floating: String) -> Result<Value, String> {
@@ -3023,10 +3074,7 @@ pub(crate) fn action(app: &AppHandle, action: &str) -> Result<(), String> {
         }
         "open" => show_main(app, "agent"),
         "settings" => show_main(app, "settings"),
-        "pet-settings" => show_main(
-            app,
-            "settings-target:{\"category\":\"pets\"}",
-        ),
+        "pet-settings" => show_main(app, "settings-target:{\"category\":\"pets\"}"),
         "prices" => show_main(app, "prices"),
         "add-source" => show_main(app, "add-source"),
         "add-host" => show_main(app, "add-host"),
@@ -4371,6 +4419,37 @@ pub(crate) fn helper_control(app: &AppHandle, name: &str, payload: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn digimon_default_speed_preserves_idle_and_scales_work_and_drag() {
+        let mut info = json!({
+            "digimon": {"enabled":true},
+            "pet":{"row":1,"frameDurationsMs":[55,95],"extraRows":[{"frameDurationsMs":[80,90]}]},
+            "petAsset":{"dragAnimation":{"frameDurationsMs":[100]},"workEntryAnimation":{"frameDurationsMs":[55,95]}}
+        });
+        let mut normal = info.clone();
+        normal["digimon"]["enabled"] = json!(false);
+        let original = normal.clone();
+        apply_digimon_speed(&mut normal);
+        assert_eq!(normal, original);
+        let mut idle = info.clone();
+        idle["pet"]["row"] = json!(0);
+        apply_digimon_speed(&mut idle);
+        assert_eq!(idle["pet"]["frameDurationsMs"], json!([55, 95]));
+        apply_digimon_speed(&mut info);
+        assert_eq!(info["pet"]["frameDurationsMs"], json!([83, 142]));
+        assert_eq!(
+            info["pet"]["extraRows"][0]["frameDurationsMs"],
+            json!([120, 135])
+        );
+        assert_eq!(
+            info["petAsset"]["dragAnimation"]["frameDurationsMs"],
+            json!([150])
+        );
+        assert_eq!(
+            info["petAsset"]["workEntryAnimation"]["frameDurationsMs"],
+            json!([83, 142])
+        );
+    }
     fn auto_opened_orbit() -> ShellState {
         let mut state = ShellState::new(Preferences::default());
         state.panel = true;

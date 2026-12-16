@@ -664,7 +664,7 @@ struct PetLibrary: Decodable { var pets: [ImportedPet]; var selectedLibraryId: S
         let uniform = defaults.bool(forKey: "aieyes.pet.uniformTiming") && !clip.isWorkTransition
         let timing = uniform ? Array(repeating: 100, count: clip.frames) : clip.primaryDurations
         return PetWideGeometry.playbackDurations(timing, wide: asset?.isWideSprite == true,
-            speed: PetPlaybackSpeed.current).reduce(0, +)
+            speed: PetPlaybackSpeed.current(for: asset)).reduce(0, +)
     }
     @Published var digimon: DigimonStatus?
     @Published var digimonEvolutions = 0

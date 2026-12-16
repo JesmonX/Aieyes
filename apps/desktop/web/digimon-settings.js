@@ -1,7 +1,7 @@
 /* Digimon evolution pet settings card. */
 window.AieyesDigimonSettings = (() => {
   const esc = (value) => (window.AieyesUI ? window.AieyesUI.escapeHTML(value ?? '') : String(value ?? ''));
-  let status = null, busy = false, error = '', root = null;
+  let browsingLibrary = false, status = null, busy = false, error = '', root = null;
 
   function compactTokens(value) {
     const abs = Math.max(0, Number(value) || 0);
@@ -17,14 +17,9 @@ window.AieyesDigimonSettings = (() => {
 
   function html() {
     return `<section class="digimon-settings" id="digimon-settings" data-settings-section="digimon">
-      <div class="between">
-        <div class="digimon-settings-heading">
-          <h3>${AieyesI18n.t("数码兽桌宠")}</h3>
-        </div>
-      </div>
-      <p class="muted tiny">${AieyesI18n.t("每条进化线独立累计 Token。确认进化至 7.5B Token 对应的 X 抗体形态后，可选择下一条进化线。关闭后可恢复原桌宠。")}</p>
-      <div class="setting-item">
-        <div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="digimon-enabled">${AieyesI18n.t("启用数码兽桌宠")}</label></div>
+      <div class="segmented pet-modes" role="group" aria-label="${AieyesI18n.t("桌宠配置")}">
+        <button type="button" id="digimon-enabled">${AieyesI18n.t("数码兽桌宠")}</button>
+        <button type="button" id="pet-general">${AieyesI18n.t("通用桌宠")}</button>
       </div>
       <div id="digimon-details"></div>
       <p id="digimon-error" class="error" role="alert" hidden></p>
@@ -33,10 +28,13 @@ window.AieyesDigimonSettings = (() => {
 
   function render() {
     if (!root?.isConnected) return;
-    const toggle = root.querySelector('#digimon-enabled');
-    if (toggle) {
-      toggle.checked = !!status?.enabled;
-      toggle.disabled = busy;
+    const showDigimon = !!status?.enabled && !browsingLibrary;
+    const library = document.querySelector('#pet-library');
+    if (library) library.hidden = showDigimon;
+    root.querySelector('#digimon-details').hidden = !showDigimon;
+    for (const button of root.querySelectorAll('.pet-modes button')) {
+      button.setAttribute('aria-pressed', String((button.id === 'digimon-enabled') === showDigimon));
+      button.disabled = busy || !!window.AieyesPetLibrary?.busy;
     }
     const errEl = root.querySelector('#digimon-error');
     if (errEl) {
@@ -81,15 +79,7 @@ window.AieyesDigimonSettings = (() => {
     const unlockedStages = stages.filter((stage) => stage && stage.unlocked);
     const visibleStages = devMode ? stages : unlockedStages;
     const previewStage = status.previewStage ?? null;
-    const activeLine = lines.find((line) => line && line.id === status.lineId) || null;
-    const lineDesc = activeLine ? localized(activeLine.descriptionEn, activeLine.description) : '';
-    const canStartLine = lines.some((line) => line.state === 'available');
-    const lineHeading = canStartLine ? AieyesI18n.t("选择下一个数码兽") : AieyesI18n.t("数码兽进化任务");
-    const lineHint = canStartLine
-      ? AieyesI18n.t("选择一条进化线，从幼年期重新累计 Token。")
-      : lines.some((line) => line.state === 'locked')
-        ? AieyesI18n.t("进化至当前任务的最终形态后，可选择下一条进化线。")
-        : '';
+    const lineHeading = AieyesI18n.t("数码兽选择");
     const lineStateLabels = {
       inProgress: AieyesI18n.t("培养中"),
       completed: AieyesI18n.t("已完成"),
@@ -98,16 +88,14 @@ window.AieyesDigimonSettings = (() => {
     };
     const lineSwitchHTML = status.enabled && lines.length > 1
       ? `<div class="setting-item">
-          <div class="setting-row between">
+          <div class="pet-line-selection">
             <span id="digimon-line-heading">${lineHeading}</span>
             <div class="digimon-line-pills" role="group" aria-labelledby="digimon-line-heading">${lines.map((line) => {
               const active = line.id === status.lineId;
               const label = lineStateLabels[line.state];
-              return `<button type="button" class="digimon-auto-btn" data-digimon-line="${esc(line.id)}" data-line-state="${esc(line.state)}" data-active="${active}" ${line.state === 'available' ? '' : `aria-pressed="${active}"`} ${busy || line.state === 'locked' ? 'disabled' : ''}>${esc(localized(line.nameEn, line.name))}${label ? ` · ${label}` : ''}</button>`;
+              return `<button type="button" class="digimon-auto-btn" data-digimon-line="${esc(line.id)}" data-line-state="${esc(line.state)}" data-active="${active}" ${line.state === 'available' ? '' : `aria-pressed="${active}"`} ${busy || line.state === 'locked' ? 'disabled' : ''}><img width="60" height="60" src="rookie-${esc(line.id)}.png" alt=""><span>${esc(localized(line.nameEn, line.name))}</span>${label ? `<span class="muted tiny">${label}</span>` : ''}</button>`;
             }).join('')}</div>
           </div>
-          ${lineHint ? `<p class="muted tiny">${lineHint}</p>` : ''}
-          ${lineDesc ? `<p class="muted tiny">${esc(lineDesc)}</p>` : ''}
         </div>`
       : '';
 
@@ -149,7 +137,7 @@ window.AieyesDigimonSettings = (() => {
 
     details.innerHTML = `
       ${lineSwitchHTML}
-      ${status.enabled ? `<div class="setting-item"><div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="digimon-always-progress" ${status.alwaysShowProgress ? 'checked' : ''} ${busy ? 'disabled' : ''}>${AieyesI18n.t("右侧常态显示微弱进化进度条")}</label></div><p class="muted tiny">${AieyesI18n.t("常态保持极简弱化显示；鼠标悬停在桌宠上时展示完整进化进度与技能详情。")}</p></div>` : ''}
+      ${status.enabled ? `<div class="setting-item"><div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="digimon-always-progress" ${status.alwaysShowProgress ? 'checked' : ''} ${busy ? 'disabled' : ''}>${AieyesI18n.t("常态显示进化进度")}</label></div></div>` : ''}
       ${evolveBannerHTML}
       <div class="digimon-progress-card">
         <div class="between">
@@ -284,13 +272,22 @@ window.AieyesDigimonSettings = (() => {
   function bind() {
     root = document.querySelector('#digimon-settings');
     if (!root) return;
-    const toggle = root.querySelector('#digimon-enabled');
-    if (toggle) {
-      toggle.onchange = () => void configure({ enabled: toggle.checked });
+    browsingLibrary = false;
+    for (const button of root.querySelectorAll('.pet-modes button')) {
+      button.onclick = () => {
+        const enabled = button.id === 'digimon-enabled';
+        browsingLibrary = false;
+        if (enabled === status?.enabled) render();
+        else void configure({ enabled });
+      };
     }
     render();
     void refresh();
   }
 
-  return { html, bind, update, refresh };
+  function browseLibrary(browse) {
+    browsingLibrary = browse;
+    render();
+  }
+  return { html, bind, update, refresh, browseLibrary, get busy() { return busy; } };
 })();

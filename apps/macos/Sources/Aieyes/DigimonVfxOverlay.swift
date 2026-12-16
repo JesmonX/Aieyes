@@ -2,7 +2,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 
-/// Click-through 60fps cel-shaded VFX overlay for experimental Digimon ranged & sustained skills.
+/// Click-through 60fps cel-shaded VFX overlay for Digimon ranged & sustained skills.
 /// Stays completely hidden with zero timer activity when idle, reduced-motion, hidden, or disabled.
 private final class DigimonVfxPanel: NSPanel {
     override var canBecomeKey: Bool { false }

@@ -1,4 +1,4 @@
-//! Experimental Digimon desktop pet with lifetime-token-driven evolution.
+//! Digimon desktop pet with lifetime-token-driven evolution.
 //! Bundled stage spritesheets extract lazily into the app data directory and reuse
 //! the standard `ImportedPet` pipeline with flexible per-row frame counts and timings.
 use crate::{pet_import::ImportedPet, sessions::Phase, store::Store};
@@ -1694,7 +1694,7 @@ pub fn ensure_stage_pet(
         work_exit_animation: manifest.work_transition(false),
         row_frames: manifest.row_frames,
         row_durations_ms: manifest.row_durations_ms,
-        source: Some("Aieyes Experimental Digimon".into()),
+        source: Some("Aieyes Digimon".into()),
         creator: Some("Aieyes".into()),
         recovered: false,
     };
@@ -2570,7 +2570,7 @@ mod tests {
                     work_exit_animation: manifest.work_transition(false),
                     row_frames: manifest.row_frames.clone(),
                     row_durations_ms: manifest.row_durations_ms.clone(),
-                    source: Some("Aieyes Experimental Digimon".into()),
+                    source: Some("Aieyes Digimon".into()),
                     creator: Some("Aieyes".into()),
                     recovered: false,
                 }

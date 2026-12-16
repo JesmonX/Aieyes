@@ -8,7 +8,7 @@ The application imports this package on first use through the public file import
 Renderers only use the imported PNG cache. They never load this archive directly.
 The original character and artwork remain attributed to their creator.
 
-# Experimental Digimon desktop pet
+# Digimon desktop pet
 
 `digimon-agumon.zip` bundles the 7 evolution stages of the experimental Agumon evolution line:
 

@@ -6,17 +6,16 @@ window.AieyesPetLibrary = (() => {
   let root = null,observer = null,removalObserver = null,timer = null,loading = null,retryAction = null,retryKind = '',revision = 0;
   // The failed step is kept as a code so the label follows the current language.
   const retryLabels = { list: "重试读取列表", import: "重试导入", select: "重试切换" };
-  const label = (value) => typeof value === 'string' ? value : value?.name ?? value?.url ?? '';
-  const imported = (pet) => {const date = new Date(pet.importedAt);return Number.isFinite(date.getTime()) ? date.toLocaleString(AieyesI18n.locale, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', ...AieyesI18n.clock }) : '';};
-  function html() {return `<section class="pet-library" id="pet-library"><h3>${AieyesI18n.t("我的桌宠")}</h3><p id="current-pet" class="sr-only" role="status">${AieyesI18n.t("正在读取桌宠…")}</p><div id="pet-library-list" class="pet-library-grid"></div><div id="pet-library-warnings"></div><details class="settings-details" id="pet-import-options" ${!library.pets.length ? 'open' : ''}><summary>${AieyesI18n.t("导入桌宠")}</summary><form id="pet-import-form"><label for="pet-import-input">${AieyesI18n.t("链接、npx 命令或 npm 包名")}</label><input id="pet-import-input" type="text" value="${e(library.input)}" placeholder="https://… / npx … / @scope/package" autocomplete="off" spellcheck="false"><div class="actions"><button id="import-pet" type="submit">${AieyesI18n.t("导入并使用")}</button><button id="select-pet-file" type="button">${AieyesI18n.t("选择本地文件…")}</button>${helpHTML(AieyesI18n.t("桌宠资源"), AieyesI18n.t("支持 ZIP、pet.json、桌宠链接、npx 命令和 npm 包名。导入后立即使用，已有桌宠保留。"))}</div></form></details><p id="pet-import-status" role="status"></p><button id="pet-import-retry" type="button" hidden>${AieyesI18n.t("重试导入")}</button></section>`;}
+  function html() {return `<section class="pet-library" id="pet-library"><h3>${AieyesI18n.t("我的桌宠")}</h3><p id="current-pet" class="sr-only" role="status">${AieyesI18n.t("正在读取桌宠…")}</p><div id="pet-library-list" class="pet-library-grid"></div><div id="pet-library-warnings"></div><h3 id="pet-import-options">${AieyesI18n.t("导入桌宠")}</h3><form id="pet-import-form"><label for="pet-import-input">${AieyesI18n.t("链接、npx 命令或 npm 包名")}</label><input id="pet-import-input" type="text" value="${e(library.input)}" placeholder="https://… / npx … / @scope/package" autocomplete="off" spellcheck="false"><div class="actions"><button id="import-pet" type="submit">${AieyesI18n.t("导入并使用")}</button><button id="select-pet-file" type="button">${AieyesI18n.t("选择本地文件…")}</button>${helpHTML(AieyesI18n.t("桌宠资源"), AieyesI18n.t("支持 ZIP、pet.json、桌宠链接、npx 命令和 npm 包名。导入后立即使用，已有桌宠保留。"))}</div></form><p id="pet-import-status" role="status"></p><button id="pet-import-retry" type="button" hidden>${AieyesI18n.t("重试导入")}</button></section>`;}
 
   function status() {
     if (!root?.isConnected) return;
+    document.querySelectorAll('.pet-modes button').forEach(button => { button.disabled = library.busy || !!window.AieyesDigimonSettings?.busy; });
     const line = root.querySelector('#pet-import-status');if (library.error) AieyesUI.showError(line, library.error, AieyesI18n.t("桌宠操作失败"));else line.textContent = AieyesI18n.message(library.status);line.className = library.error ? 'error' : 'muted tiny';
     const retry = root.querySelector('#pet-import-retry');retry.hidden = !library.error || !retryAction;retry.disabled = library.busy;retry.textContent = AieyesI18n.t(retryLabels[retryKind] ?? "重试");
     for (const id of ['import-pet', 'select-pet-file']) root.querySelector('#' + id).disabled = library.busy;
     root.querySelector('#import-pet').textContent = library.busy ? AieyesI18n.t("处理中…") : AieyesI18n.t("导入并使用");
-    root.querySelectorAll('[data-pet-select]').forEach((button) => {const selected = button.dataset.petSelect === library.selectedLibraryId;button.disabled = library.busy || selected;button.textContent = selected ? AieyesI18n.t("使用中") : AieyesI18n.t("使用");button.setAttribute('aria-pressed', String(selected));});
+    root.querySelectorAll('[data-pet-select]').forEach((button) => {const selected = button.dataset.petSelect === library.selectedLibraryId;button.disabled = library.busy || selected;button.setAttribute('aria-pressed', String(selected));});
     const current = library.pets.find((p) => p.libraryId === library.selectedLibraryId);
     root.querySelector('#current-pet').textContent = current ? AieyesI18n.t("当前桌宠：") + current.displayName : library.loaded ? '' : AieyesI18n.t("正在读取桌宠…");
   }
@@ -25,9 +24,11 @@ window.AieyesPetLibrary = (() => {
     stopPreviews();
     const list = root.querySelector('#pet-library-list');
     list.innerHTML = library.pets.map((pet) => {
-      const duplicate = library.pets.filter((other) => other.displayName === pet.displayName).length > 1;
-      const meta = [label(pet.creator), label(pet.source)].filter(Boolean).join(' · ');
-      return `<article class="pet-library-card" data-pet-id="${e(pet.libraryId)}"><canvas width="88" height="96" aria-label="${AieyesI18n.t("{0}空闲动画预览", e(pet.displayName))}"></canvas><div class="pet-library-info"><strong title="${e(pet.displayName)}">${e(pet.displayName)}</strong>${meta ? `<small title="${e(meta)}">${e(meta)}</small>` : ''}${duplicate || pet.displayName.startsWith('历史桌宠') ? `<small>${e(imported(pet) || pet.libraryId.slice(0, 12))}</small>` : ''}<span class="pet-preview-error error" hidden></span></div><button type="button" data-pet-select="${e(pet.libraryId)}" aria-label="${AieyesI18n.t("使用 {0}", e(pet.displayName))}">${AieyesI18n.t("使用")}</button></article>`;
+      return `<button type="button" class="pet-library-card" data-pet-id="${e(pet.libraryId)}" data-pet-select="${e(pet.libraryId)}" aria-label="${AieyesI18n.t("使用 {0}", e(pet.displayName))}">
+        <canvas width="88" height="96" aria-hidden="true"></canvas>
+        <strong title="${e(pet.displayName)}">${e(pet.displayName)}</strong>
+        <span class="pet-preview-error error" hidden></span>
+      </button>`;
     }).join('') || (library.loaded ? `<p class="muted">${AieyesI18n.t("还没有桌宠。")}</p>` : `<p class="muted">${AieyesI18n.t("正在读取列表…")}</p>`);
     root.querySelector('#pet-library-warnings').innerHTML = (library.warnings ?? []).map((w) => `<div class="error">${e(w.path)}：${e(AieyesI18n.message(w.error))}</div>`).join('');
     list.querySelectorAll('[data-pet-select]').forEach((button) => button.onclick = () => select(button.dataset.petSelect));
@@ -142,5 +143,5 @@ window.AieyesPetLibrary = (() => {
     renderList();void refresh();
   }
   reduced.addEventListener('change', schedule);document.addEventListener('visibilitychange', schedule);window.addEventListener('pagehide', dispose);
-  return { html, bind, dispose };
+  return { html, bind, dispose, refresh, get busy() { return library.busy; } };
 })();

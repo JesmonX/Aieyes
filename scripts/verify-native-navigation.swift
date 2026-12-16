@@ -4,7 +4,7 @@ import SwiftUI
 
 @main struct VerifyNativeNavigation {
     @MainActor static func main() async throws {
-        for (term, target) in [("我的桌宠", "pet-library"), ("导入桌宠", "pet-import"), ("导入并使用", "pet-import"), ("数码兽", "digimon"), ("Import and use", "pet-import"), ("Digimon", "digimon")] {
+        for (term, target) in [("桌宠缩放", "pet-display"), ("播放速度", "pet-display"), ("我的桌宠", "pet-library"), ("导入桌宠", "pet-import"), ("导入并使用", "pet-import"), ("数码兽", "digimon"), ("Import and use", "pet-import"), ("Digimon", "digimon")] {
             let match = SettingsIndex.search(term).first
             precondition(match?.category == "pets" && match?.page == nil && match?.target == target, term)
         }
@@ -66,18 +66,18 @@ import SwiftUI
                 return nil
             }
             let selector = NSSelectorFromString("accessibilityPerformPress")
-            guard let eye = find(view), eye.responds(to: selector), let implementation = eye.method(for: selector) else {
+            guard let button = find(view), button.responds(to: selector), let implementation = button.method(for: selector) else {
                 fatalError("Missing eye button")
             }
             typealias Action = @convention(c) (AnyObject, Selector) -> Bool
-            precondition(unsafeBitCast(implementation, to: Action.self)(eye, selector), "Eye button must accept presses")
+            precondition(unsafeBitCast(implementation, to: Action.self)(button, selector), "Eye button must accept presses")
         }
         guard let list = descendants(view).compactMap({ $0 as? NSOutlineView }).first else { fatalError("Missing native navigation List") }
         precondition(list.numberOfRows == 13)
         let overview = pageHost()!
         list.selectRowIndexes(IndexSet(integer: 10), byExtendingSelection: false)
         try await settle()
-        precondition(model.settingsTab == "pets" && window.title == "桌宠选择 — Aieyes")
+        precondition(model.settingsTab == "pets" && window.title == "桌宠配置 — Aieyes")
         list.selectRowIndexes(IndexSet(integer: 11), byExtendingSelection: false)
         try await settle()
         precondition(model.settingsTab == "general" && window.title == "设置 — Aieyes")
@@ -123,10 +123,16 @@ import SwiftUI
         }
         clickEye()
         try await settle()
+        precondition(defaults.bool(forKey: "main.sidebarCollapsed"), "Collapse must be saved before reopening")
         view = NSHostingView(rootView: MainWindowView(model: model).defaultAppStorage(defaults))
         window.contentView = view
         try await settle()
         guard let restoredList = descendants(view).compactMap({ $0 as? NSOutlineView }).first else { fatalError("Missing restored navigation List") }
+        for _ in 0..<30 {
+            if restoredList.isHiddenOrHasHiddenAncestor { break }
+            try await Task.sleep(for: .milliseconds(50))
+            view.layoutSubtreeIfNeeded()
+        }
         precondition(restoredList.isHiddenOrHasHiddenAncestor, "Reopening must honor the saved collapsed state")
         clickSidebarToggle()
         try await settle()

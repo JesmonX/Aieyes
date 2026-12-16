@@ -64,11 +64,15 @@ final class EngineClient: @unchecked Sendable {
             while autoreleasepool(invoking: { () -> Bool in
                 let data = output.availableData
                 guard !data.isEmpty else { return false }
-                buffer.append(data)
-                while let end = buffer.firstIndex(of: 10) {
-                    let line = Data(buffer[..<end]); buffer.removeSubrange(...end)
-                    self?.receive(line)
+                // The buffered part of a large sprite response has already been scanned.
+                var remaining = data[...]
+                while let end = remaining.firstIndex(of: 10) {
+                    buffer.append(remaining[..<end])
+                    self?.receive(buffer)
+                    buffer = Data()
+                    remaining = remaining[remaining.index(after: end)...]
                 }
+                buffer.append(remaining)
                 return true
             }) {}
             self?.disconnected(p)

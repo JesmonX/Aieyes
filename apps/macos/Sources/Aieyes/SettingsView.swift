@@ -308,27 +308,63 @@ struct SettingsView: View {
             }
         }
     }
+    @State private var browsingLibrary = false
+    @FocusState private var petModeFocused: Bool
     private var petSelection: some View {
-        GeometryReader { viewport in
+        let enabled = model.digimonStatus?.enabled == true
+        let showingDigimon = enabled && !browsingLibrary
+        return GeometryReader { viewport in
             ScrollViewReader { reader in
                 Form {
-                    Section(L("数码兽桌宠（实验性）")) {
-                        DigimonSettingsSection(model: model).id("digimon")
-                    }
                     Section {
-                        PetLibraryView(model: model).id("pet-library")
+                        Picker(L("桌宠配置"), selection: Binding(
+                            get: { showingDigimon },
+                            set: { next in
+                                browsingLibrary = false
+                                if next != enabled { Task { await model.configureDigimon(enabled: next) } }
+                            }
+                        )) {
+                            Text(L("数码兽桌宠")).tag(true)
+                            Text(L("通用桌宠")).tag(false)
+                        }
+                        .labelsHidden().pickerStyle(.segmented).focused($petModeFocused)
+                        .disabled(model.digimonStatus == nil || model.digimonBusy || model.petImportBusy || model.petSelectionBusy != nil || model.live.digimonEvolutionSequence != nil)
+                        .id("digimon")
+                        if let error = model.digimonError { ErrorNotice(message: error) }
                     }
-                    Section {
-                        Button(L("桌宠与会话")) { model.openSettings(.init(category: "general", section: "desktop")) }
+                    if showingDigimon {
+                        Section { DigimonSettingsSection(model: model) }
+                    } else if model.digimonStatus != nil || model.digimonError != nil || browsingLibrary {
+                        Section { PetLibraryView(model: model).id("pet-library") }
+                    } else {
+                        ProgressView()
                     }
+                    Section(L("桌面显示")) {
+                        HStack { Toggle(L("显示桌宠"), isOn: $petEnabled); HelpNote(title: L("桌面显示"), text: L("桌宠展示本机和 SSH 会话，悬浮球额度跟随各 Agent 当前登录账户。单击打开面板，拖动移动。")) }
+                        Toggle(L("全屏时隐藏"), isOn: $hidePetInFullscreen)
+                        PetScaleControl()
+                        PetTimingControl(digimon: model.digimonStatus?.enabled == true)
+                    }.id("pet-display")
                 }
                 .formStyle(AdaptiveGroupedFormStyle())
                 .background(OverlayScrollStyle())
                 .environment(\.petPreviewViewport, viewport.frame(in: .global))
+                .task { await model.loadDigimonStatus() }
                 .onChange(of: model.petSettingsTarget, initial: true) { _, target in
                     guard let target else { return }
-                    reader.scrollTo(target == "pet-import" ? "pet-library" : target, anchor: .center)
+                    if target == "pet-display" {
+                        reader.scrollTo(target, anchor: .top)
+                        model.petSettingsTarget = nil
+                        return
+                    }
+                    browsingLibrary = target == "pet-import" || target == "pet-library"
+                    if target == "digimon" {
+                        reader.scrollTo(target, anchor: .top)
+                        petModeFocused = true
+                        model.petSettingsTarget = nil
+                    }
                 }
+                .onDisappear { browsingLibrary = false }
             }
         }.padding(.top, 12)
     }
@@ -389,12 +425,6 @@ struct SettingsView: View {
             if model.generalPage == "webhooks" { WebhookSettingsView(model: model, service: model.outbound) }
             if model.generalPage == "channels" { ChatChannelSettingsView(service: model.channels) }
             if model.generalPage == "desktop" {
-            Section(L("桌面宠物")) {
-                HStack { Toggle(L("显示桌宠"), isOn: $petEnabled); HelpNote(title: L("桌面显示"), text: L("桌宠展示本机和 SSH 会话，悬浮球额度跟随各 Agent 当前登录账户。单击打开面板，拖动移动。")) }
-                Toggle(L("全屏时隐藏"), isOn: $hidePetInFullscreen)
-                PetScaleControl()
-                PetTimingControl()
-            }
             Section(L("等待输入快捷交互")) {
                 PetInteractionSettingsView(store: model.interaction)
             }

@@ -1,5 +1,5 @@
 //! Shared 60fps click-through VFX choreography engine & 4x4 premultiplied BGRA atlas loader
-//! for experimental Digimon ranged & sustained signature skills on Windows and Linux.
+//! for Digimon ranged & sustained signature skills on Windows and Linux.
 #![allow(dead_code)]
 use aieyes_core::{digimon::DigimonVfxSpec, pets::PetState};
 use std::f64::consts::PI;

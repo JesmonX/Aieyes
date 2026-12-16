@@ -84,7 +84,7 @@ enum SetupGuide {
     static let more: [(String, String, SettingsDestination)] = [
         (L("多账户与切换"), L("添加多个账户，管理各机器的登录与当前使用账户。"), .init(section: "accounts")),
         (L("Codex API 连接"), L("在 Codex 中添加 API 连接，按需切换登录方式。"), .init(provider: "codex", section: "api")),
-        (L("桌宠选择"), L("选择桌宠、查看进化进度或导入新桌宠。"), .init(category: "pets")),
+        (L("桌宠配置"), L("选择桌宠、查看进化进度或导入新桌宠。"), .init(category: "pets")),
         (L("外观"), L("选择主题、强调色和图表配色。"), .init(category: "general", section: "appearance")),
         (L("更新与关于"), L("查看版本、检查更新及更新设置。"), .init(category: "general", section: "updates")),
     ]

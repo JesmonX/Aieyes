@@ -1,4 +1,19 @@
 @layer components {
+.auth-location {
+  --location-color: var(--accent);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding: 12px;
+  border-radius: var(--radius-card);
+  border: 1px solid color-mix(in srgb, var(--location-color) 40%, transparent);
+  background: color-mix(in srgb, var(--location-color) 8%, transparent);
+  overflow-wrap: anywhere;
+}
+.auth-location[data-remote="true"] { --location-color: var(--warn); }
+.auth-location strong { color: var(--location-color); }
+.auth-location select { width: 100%; min-width: 0; }
+
 /* Shared control roles. Geometry comes from ui-design-tokens.json; Web finishes live in tokens.css.
    Window chrome and page layout live in style.css; compact layout lives in panel.css. */
 button,input,select,textarea { font:inherit; color:inherit; border-radius:var(--radius-control); }
@@ -206,13 +221,14 @@ dialog[open] { animation:control-reveal .18s var(--ease); }
 #pet-import-form { display:grid; gap:8px; }
 #pet-import-form label { margin:0; }
 #pet-import-form input { width:100%; min-width:0; box-sizing:border-box; }
-.pet-library-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(255px,100%),1fr)); gap:12px; max-height:430px; overflow:auto; scrollbar-gutter:stable; }
-.pet-library-card { display:grid; grid-template-columns:88px minmax(0,1fr); align-items:center; gap:8px 12px; padding:12px; border:1px solid var(--border); border-radius:var(--radius-card); background:var(--surface-sunken); }
-.pet-library-card canvas { display:block; width:88px; height:96px; grid-row:1 / 3; }
-.pet-library-info { min-width:0; display:grid; gap:4px; }
-.pet-library-info strong,.pet-library-info small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.pet-library-info small { color:var(--muted); font-size:var(--font-caption); }
-.pet-library-card > button { justify-self:start; }
+.pet-library-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(128px,100%),1fr)); gap:10px; max-height:320px; overflow:auto; padding:3px; scrollbar-gutter:stable; }
+.pet-library-card { display:grid; justify-items:center; gap:6px; height:auto; padding:10px; border:1px solid var(--border); border-radius:var(--radius-card); background:var(--surface-sunken); }
+.pet-library-card canvas { display:block; width:88px; height:96px; }
+.pet-library-card strong { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pet-library-card[aria-pressed=true] { opacity:1; color:inherit; border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent); background:color-mix(in srgb,var(--accent) 12%,var(--surface-sunken)); }
+#pet-import-options { margin-top:16px; }
+.pet-modes { display:flex; }
+.pet-modes > button { flex:1; }
 .pet-preview-error { font-size:var(--font-caption); overflow-wrap:anywhere; }
 #pet-library-warnings .error { font-size:var(--font-caption); overflow-wrap:anywhere; }
 @container (max-width:600px) {
@@ -384,18 +400,3 @@ html[data-platform=windows] :is(.dialog-foot,.dialog-actions) > [role=status] { 
 @media (forced-colors:active) { .subscription-badge { border:1px solid CanvasText; box-shadow:none; } }
 @media (forced-colors:active) { .segmented > button[aria-pressed=true] { forced-color-adjust:none; color:HighlightText; background:Highlight; } }
 }
-
-.auth-location {
-  --location-color: var(--accent);
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 6px;
-  padding: 12px;
-  border-radius: 10px;
-  border: 1px solid color-mix(in srgb, var(--location-color) 40%, transparent);
-  background: color-mix(in srgb, var(--location-color) 8%, transparent);
-  overflow-wrap: anywhere;
-}
-.auth-location[data-remote="true"] { --location-color: var(--warn); }
-.auth-location strong { color: var(--location-color); }
-.auth-location select { width: 100%; min-width: 0; }

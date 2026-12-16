@@ -32,7 +32,7 @@ const {fixture}=require('./workspace-ui-fixture.cjs');
       assert(await page.locator('#settings-search').evaluate(el=>el===document.activeElement),'collapsed sidebar opens and focuses settings search');
       await page.setViewportSize({width:1294,height:840});
       await page.locator('[data-settings-tab=integrations]').click();
-      assert.deepEqual(await page.locator('[data-settings-tab]').allTextContents(), ['接入与账户','机器与采集','模型价格','定时唤醒','桌宠选择','设置']);
+      assert.deepEqual(await page.locator('[data-settings-tab]').allTextContents(), ['接入与账户','机器与采集','模型价格','定时唤醒','桌宠配置','设置']);
       assert.equal(await page.locator('aside nav button:not(#sidebar-settings-search)').count(), 10, 'only ten primary navigation entries');
       assert.equal(await page.locator('[data-settings-agent]').count(), 5);
       assert.equal(await page.locator('[data-agent-enable]').count(), 1);
@@ -99,7 +99,7 @@ const {fixture}=require('./workspace-ui-fixture.cjs');
       await page.locator('#cancel-editor').click();
 
       await page.locator('[data-settings-tab=general]').click();
-      assert.deepEqual(await page.locator('[data-general-page]').allTextContents(), ['外观','面板','桌宠与会话','启动与系统','网络代理','刷新与历史','通知','Webhook','聊天渠道','高级','更新与关于']);
+      assert.deepEqual(await page.locator('[data-general-page]').allTextContents(), ['外观','面板','会话','启动与系统','网络代理','刷新与历史','通知','Webhook','聊天渠道','高级','更新与关于']);
       assert.equal(await page.locator('[data-general-page=panel]').getAttribute('aria-current'), 'page', 'the general page last opened stays selected');
       await openGeneralPage(page, 'appearance');
       assert.equal(await page.locator('#field-menuQuotaRingEnabled').count(), 1, 'Tray ring controls belong to Appearance');

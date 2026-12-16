@@ -330,7 +330,7 @@
       const anchorHeight = (Number(result.pet.anchorHeight) > 0 && Number(result.pet.anchorHeight) <= cellHeight) ? Number(result.pet.anchorHeight) : cellHeight;
       const anchorX = Math.max(0, Math.min(cellWidth - anchorWidth, Number(result.pet.anchorX) || 0));
       const anchorY = Math.max(0, Math.min(cellHeight - anchorHeight, Number(result.pet.anchorY) || 0));
-      assetMeta = { alternateDragAnimation: result.pet.alternateDragAnimation, dragAnimation: result.pet.dragAnimation, cellWidth, cellHeight, anchorWidth, anchorHeight, anchorX, anchorY, isWide: anchorWidth < cellWidth || anchorHeight < cellHeight };
+      assetMeta = { alternateDragAnimation: asset.alternateDragAnimation ?? result.pet.alternateDragAnimation, dragAnimation: asset.dragAnimation ?? result.pet.dragAnimation, cellWidth, cellHeight, anchorWidth, anchorHeight, anchorX, anchorY, isWide: anchorWidth < cellWidth || anchorHeight < cellHeight };
       const cols = Math.max(1, Math.trunc(Number(result.pet.columns)) || 8);
       // Crop at native resolution before interpolation. Adjacent atlas frames and
       // invisible RGB pixels must not bleed into a scaled frame's transparent edge.

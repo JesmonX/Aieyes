@@ -49,18 +49,26 @@ enum PetPlaybackSpeed: String {
     case normal, twoThirds, half
 
     static let key = "aieyes.pet.playbackSpeed"
-    static var current: Self {
-        let defaults = UserDefaults.standard
-        if let raw = defaults.string(forKey: key), let value = Self(rawValue: raw) { return value }
-        return defaults.bool(forKey: "aieyes.pet.halfSpeed") ? .half : .normal
+    static func resolve(_ raw: String, digimon: Bool) -> Self {
+        if let value = Self(rawValue: raw) { return value }
+        if UserDefaults.standard.bool(forKey: "aieyes.pet.halfSpeed") { return .half }
+        return digimon ? .twoThirds : .normal
+    }
+
+    static func current(for asset: ImportedPet?) -> Self {
+        resolve(UserDefaults.standard.string(forKey: key) ?? "", digimon: asset?.id.hasPrefix("digimon-") == true)
     }
 }
 
 struct PetTimingControl: View {
+    let digimon: Bool
     @AppStorage("aieyes.pet.uniformTiming") private var enabled = false
-    @AppStorage(PetPlaybackSpeed.key) private var speed = PetPlaybackSpeed.current
+    @AppStorage(PetPlaybackSpeed.key) private var savedSpeed = ""
     var body: some View {
-        Picker(L("桌宠动画速度"), selection: $speed) {
+        Picker(L("桌宠动画速度"), selection: Binding(
+            get: { PetPlaybackSpeed.resolve(savedSpeed, digimon: digimon) },
+            set: { savedSpeed = $0.rawValue }
+        )) {
             Text("1×").tag(PetPlaybackSpeed.normal)
             Text("2/3×").tag(PetPlaybackSpeed.twoThirds)
             Text("0.5×").tag(PetPlaybackSpeed.half)
@@ -398,9 +406,9 @@ private struct PetSpriteView: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     @StateObject private var frames = PetFrameStore()
     @AppStorage("aieyes.pet.uniformTiming") private var uniformTiming = false
-    @AppStorage(PetPlaybackSpeed.key) private var speed = PetPlaybackSpeed.current
+    @AppStorage(PetPlaybackSpeed.key) private var savedSpeed = ""
     private var displayedState: PetState {
-        Self.resolveState(state, asset: asset, loadedRow: frames.row, loadedExtraRows: frames.extraRows, uniformTiming: uniformTiming, speed: speed)
+        Self.resolveState(state, asset: asset, loadedRow: frames.row, loadedExtraRows: frames.extraRows, uniformTiming: uniformTiming, speed: PetPlaybackSpeed.resolve(savedSpeed, digimon: asset?.id.hasPrefix("digimon-") == true))
     }
     static func resolveState(_ state: PetState, asset: ImportedPet?, loadedRow: Int, loadedExtraRows: [Int], uniformTiming: Bool, speed: PetPlaybackSpeed) -> PetState {
         var value = state
@@ -1046,7 +1054,7 @@ private final class PetHost: NSHostingView<PetView> {
                                       language:UserDefaults.standard.string(forKey:"aieyes.language") ?? "zh-CN",
                                       hideInFullscreen:UserDefaults.standard.bool(forKey:"aieyes.pet.hideInFullscreen"),
                                       uniformTiming:UserDefaults.standard.bool(forKey:"aieyes.pet.uniformTiming"),
-                                      speed: PetPlaybackSpeed.current)
+                                      speed: PetPlaybackSpeed.current(for: model?.live.asset))
         guard appliedPreferences != preferences else { return }
         if let previous = appliedPreferences,
            previous.speed != preferences.speed || previous.uniformTiming != preferences.uniformTiming {
@@ -1467,7 +1475,7 @@ private final class PetHost: NSHostingView<PetView> {
             wideLoadedImages = images
             wideLoadedKey = requestKey
             let uniform = UserDefaults.standard.bool(forKey: "aieyes.pet.uniformTiming")
-            let resolved = PetSpriteView.resolveState(petState, asset: asset, loadedRow: petState.row, loadedExtraRows: targetExtraIndices, uniformTiming: uniform, speed: PetPlaybackSpeed.current)
+            let resolved = PetSpriteView.resolveState(petState, asset: asset, loadedRow: petState.row, loadedExtraRows: targetExtraIndices, uniformTiming: uniform, speed: PetPlaybackSpeed.current(for: asset))
             let assetHash = asset.contentHash
             let playing = model?.live.petVisible == true && model?.live.suspended != true
             let evolveGlow = model?.live.digimon?.isEvolveReady == true
@@ -1693,20 +1701,19 @@ enum PetPreviewVisibility {
 }
 
 struct PetLibraryView: View {
-    @State private var importing = false
     @FocusState private var inputFocused: Bool
     @FocusState private var libraryFocused: Bool
     @ObservedObject var model: AppModel
     @State private var input = ""
     @Environment(\.surfaceActive) private var active
-    private var height: CGFloat { min(260, max(100, CGFloat(model.petLibrary.count) * 96)) }
+    private var height: CGFloat { model.petLibrary.count <= 2 ? 136 : 272 }
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
         let _ = interfaceLanguage;
         VStack(alignment: .leading, spacing: 10) {
             if !model.petLibrary.isEmpty {
                 GeometryReader { viewport in
-                    ScrollView { LazyVStack(alignment: .leading, spacing: 8) {
+                    ScrollView { LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 8)], spacing: 8) {
                         ForEach(model.petLibrary, id: \.libraryKey) { pet in
                             PetLibraryRow(model: model, pet: pet, viewport: viewport.frame(in: .global), playing: active)
                         }
@@ -1716,7 +1723,7 @@ struct PetLibraryView: View {
             if let error = model.petImportError { ErrorNotice(message: error) }
             if let error = model.petLibraryError { HStack { ErrorNotice(message: error).foregroundStyle(Palette.warn); Button(L("重试读取")) { Task { await model.loadPetLibrary() } } }.font(AppFont.secondary) }
             ForEach(model.petLibraryWarnings) { warning in ErrorNotice(message: warning.path + "：" + warning.error).font(AppFont.secondary).foregroundStyle(Palette.warn).textSelection(.enabled) }
-            DisclosureGroup(L("导入桌宠"), isExpanded: $importing) {
+            Text(L("导入桌宠")).fontWeight(.semibold)
             TextField(L("桌宠资源"), text: $input, prompt: Text(L("粘贴资源链接、npx 命令或 npm 包名")), axis: .vertical).labelsHidden().textFieldStyle(.aieyes).lineLimit(2...4).focused($inputFocused)
             HStack {
                 Button(model.petImportBusy ? L("导入中…") : L("导入并使用")) { let value = input; Task { await model.importPet(input: value); if model.petImportError == nil && input == value { input = "" } } }.disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.petImportBusy || model.petSelectionBusy != nil)
@@ -1728,11 +1735,9 @@ struct PetLibraryView: View {
                 HelpNote(title: L("桌宠资源"), text: L("支持 ZIP、pet.json、桌宠链接、npx 命令和 npm 包名。导入后立即使用，已有桌宠保留。"))
                 if model.petImportBusy || (model.petLibraryBusy && model.petLibrary.isEmpty) { ProgressView().controlSize(.small) }
             }
-            }
         }.focusable().focused($libraryFocused).accessibilityLabel(L("我的桌宠"))
         .task(id: model.petSettingsTarget) {
             guard let target = model.petSettingsTarget, target == "pet-library" || target == "pet-import" else { return }
-            if target == "pet-import" { importing = true }
             await Task.yield()
             guard !Task.isCancelled else { return }
             if target == "pet-import" { inputFocused = true } else { libraryFocused = true }
@@ -1750,16 +1755,25 @@ private struct PetLibraryRow: View {
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
         let _ = interfaceLanguage;
-        HStack(spacing: 10) {
-            Group { if visible && playing { PetSpriteView(state: .idle, asset: pet, scale: 0.5, enabled: true) } else { Color.clear.frame(width: 66, height: 71.5) } }.accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(pet.displayName).lineLimit(2).help(pet.displayName)
-                if let creator = pet.creator, !creator.isEmpty { Text(creator).font(AppFont.secondary).foregroundStyle(.secondary) }
-                if let source = pet.source, !source.isEmpty { Text(source).font(AppFont.secondary).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(source) }
-                if let date = pet.importedAt { Text(date.replacingOccurrences(of: "T", with: " ").prefix(16)).font(AppFont.secondary).foregroundStyle(.secondary) }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-            Button(selected ? L("使用中") : model.petSelectionBusy == pet.libraryKey ? L("切换中…") : L("使用")) { Task { await model.selectPet(pet) } }.disabled(selected || model.petImportBusy || model.petSelectionBusy != nil)
-        }.padding(8).background(selected ? Palette.accent.opacity(0.08) : Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: DesignTokens.radiusControl))
+        Button {
+            if !selected { Task { await model.selectPet(pet) } }
+        } label: {
+            VStack(spacing: 5) {
+                Group {
+                    if visible && playing { PetSpriteView(state: .idle, asset: pet, scale: 0.5, enabled: true) }
+                    else { Color.clear.frame(width: 66, height: 71.5) }
+                }.accessibilityHidden(true)
+                Text(pet.displayName).lineLimit(1).help(pet.displayName)
+            }
+            .padding(8).frame(maxWidth: .infinity, minHeight: 116)
+            .background(selected ? Palette.accent.opacity(0.12) : Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: DesignTokens.radiusControl))
+            .overlay(RoundedRectangle(cornerRadius: DesignTokens.radiusControl)
+                .strokeBorder(selected ? Palette.accent : Palette.cardBorder.opacity(0.45), lineWidth: selected ? 2 : 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .disabled(model.petImportBusy || model.petSelectionBusy != nil)
         .background { GeometryReader { geometry in
             let showing = PetPreviewVisibility.isVisible(geometry.frame(in: .global), viewport: viewport, enclosing: enclosingViewport)
             Color.clear.onChange(of: showing, initial: true) { _, next in visible = next }
