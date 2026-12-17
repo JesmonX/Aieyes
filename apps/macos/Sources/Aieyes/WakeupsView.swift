@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct WakeupsView: View {
-    @ObservedObject var model: AppModel
+    @SurfaceModel var model: AppModel
     @StateObject private var store = WakeupsStore()
     @State private var editing: WakeTask?
     @State private var removal: WakeRecord?
@@ -60,7 +60,7 @@ struct WakeupsView: View {
                 }.font(AppFont.secondary).foregroundStyle(.secondary)
             }
             Text("\(r.task.times.joined(separator: "、")) · \(r.task.model) · \(r.task.effort.isEmpty ? L("默认推理强度") : r.task.effort)").textSelection(.enabled)
-            if let d = r.deployment { Text(d.target + " · " + (store.statuses[r.id]?.timezone ?? d.timezone) + (d.changed ? L(" · 草稿待部署") : "")).font(AppFont.secondary).foregroundStyle(.secondary) }
+            if let d = r.deployment { Text(d.displayTarget + " · " + (store.statuses[r.id]?.timezone ?? d.timezone) + (d.changed ? L(" · 草稿待部署") : "")).font(AppFont.secondary).foregroundStyle(.secondary) }
             SurfaceTimeline(interval: 60) { context in
                 VStack(alignment: .leading, spacing: 8) {
                     WakeTimelineView(layout: WakeTimelineLayout(times: r.task.times, timezone: status?.timezone ?? r.deployment?.timezone, history: status?.history ?? [], now: context.date))
@@ -114,7 +114,7 @@ struct WakeEditor: View {
     @State private var associationSource: AgentSource?
     @State private var busy = false
     @State private var error: String?
-    private let engine = EngineClient()
+    private let engine = EngineClient(configurationOnly: true, idleTimeout: 60)
     private var sources: [AgentSource] { model.settings.sources.filter { !$0.unbound && (!$0.accountId.isEmpty || $0.managedHomeId != nil) && CoreContract.wakeupProviders.contains($0.provider) } }
     private var efforts: [String] { capabilities?.models.first { $0.id == task.model }?.efforts ?? capabilities?.efforts ?? ["low","medium","high","xhigh","max","ultra"] }
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"

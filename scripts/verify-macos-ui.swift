@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 @testable import Aieyes
 
 @main struct VerifyMacUI {
@@ -32,6 +33,17 @@ import Foundation
         for row in fixture.freeQuota {
             var settings = Settings(); settings.hideFreeQuotaCards = row.hide
             precondition(settings.hidesFreeQuota(row.account, quotas: row.quotas) == row.expected, row.name)
+        }
+        let periods = ["5h ≈ $100.00", "7d ≈ $500.00/$600.00"]
+        for alignment in [HorizontalAlignment.leading, .trailing] {
+            func height(_ parts: [String], width: CGFloat) -> Int {
+                let view = EstimatePeriods(parts: parts, alignment: alignment).font(.system(size: 14)).frame(width: width)
+                return ImageRenderer(content: view).cgImage!.height
+            }
+            let single = height([periods[1]], width: 180)
+            precondition(height(periods, width: 400) == single)
+            let wrapped = height(periods, width: 180)
+            precondition(wrapped >= single * 2 - 1 && wrapped <= single * 2 + 3, "Wrap only between 5h and 7d")
         }
         let presentation = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: "scripts/fixtures/estimate-presentation.json"))) as! [String: Any]
         let recordBase = presentation["record"] as! [String: Any]

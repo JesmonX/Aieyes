@@ -44,6 +44,13 @@ function fixture(){
  for(const badge of await tiles.locator('.agy-group-badge').all())assert(await badge.evaluate(e=>e.getBoundingClientRect().right<=e.closest('.quota-tile').getBoundingClientRect().right+1),`${surface} ${width} ${style}: group badge overflow`);
  await tiles.first().click();const detail=page.locator('[data-ring-detail]');await detail.waitFor();assert.match(await detail.innerText(),/a.very.long.account.name.for.layout.verification@example.test/);assert.equal(await detail.locator('[data-estimate]').count(),1);assert.equal(await detail.locator('.supplement-identity').count(),1);assert.equal(await detail.locator('.supplement-period').count(),2);assert.equal(await detail.locator('.detail-ring svg').count(),0);assert.equal(await detail.locator('.quota-fact,.estimate-entry').count(),0);
  const estimateRow=detail.locator('.supplement-facts .estimate-row');assert(!/容量倍率/.test(await estimateRow.innerText()),`${surface} ${width} ${style}: estimate row must not name the capacity ratio`);assert.equal(await estimateRow.evaluate(e=>getComputedStyle(e.querySelector('strong')).textAlign),'right',`${surface} ${width} ${style}: estimate values must align right`);
+ assert(await estimateRow.evaluate(row=>{
+   const periods=[...row.querySelectorAll('.estimate-period')];
+   return periods.length===2 && periods[1].textContent.includes('/') && periods.every(part=>{
+     const range=document.createRange();range.selectNodeContents(part);
+     return range.getClientRects().length===1 && part.getBoundingClientRect().right<=row.getBoundingClientRect().right+1;
+   });
+ }),`${surface} ${width} ${style}: each estimate must stay together`);
  assert(await detail.evaluate(e=>e.scrollWidth<=e.clientWidth+1),`${surface} ${width} ${style}: detail overflow`);
  if(surface==='floating.html' && width===450 && style==='tile'){assert((await detail.boundingBox()).height<320,'Narrow details with the analysis action row should remain compact');await page.screenshot({path:'.local/quota-supplement.png',fullPage:true});}
  await detail.locator('[data-close-ring-detail]').click();assert.equal(await page.locator('[data-ring-detail]').count(),0);

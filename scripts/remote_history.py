@@ -95,7 +95,7 @@ def _history_action(provider, path, key):
             if key == 'data': return 'filter'
             if key == 'type' or key in _NORMALIZED_ROOT: return 'keep'
             return 'skip'
-        if path == ('data',): return 'keep' if key == 'usage' else 'skip'
+        if path == ('data',): return 'keep' if key in ('usage', 'modelMetrics') else 'skip'
         return 'skip'
     if provider == 'grok':
         if path == ():
@@ -1125,6 +1125,18 @@ def _project(value, provider):
             if isinstance(usage.get('accounting'), dict) and 'usageId' in usage['accounting']:
                 fields['accounting'] = {'usageId': usage['accounting']['usageId']}
             event = {'type': 'session.usage_record', 'id': value.get('id'), 'timestamp': value.get('timestamp'), 'data': {'usage': fields}}
+        elif value.get('type') == 'session.shutdown':
+            # Empty shutdowns also delimit the run for per-model deduplication.
+            data = value.get('data')
+            metrics = data.get('modelMetrics') if isinstance(data, dict) else None
+            counters = {}
+            for model, metric in (metrics.items() if isinstance(metrics, dict) else ()):
+                usage = metric.get('usage') if isinstance(metric, dict) else None
+                if isinstance(usage, dict):
+                    fields = {k: usage[k] for k in ('inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens') if type(usage.get(k)) is int}
+                    if 'inputTokens' in fields and 'outputTokens' in fields:
+                        counters[model] = {'usage': fields}
+            event = {'type': 'session.shutdown', 'id': value.get('id'), 'timestamp': value.get('timestamp'), 'data': {'modelMetrics': counters}}
     elif provider == "kimi":
         if value.get('type') in ('metadata','llm.request','turn.prompt','usage.record'):
             event={k:value[k] for k in ('type','agentId','model','modelAlias','provider','time','turnId','usageScope') if k in value}

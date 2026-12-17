@@ -516,10 +516,11 @@ struct AccountTarget: Decodable, Identifiable {
     var bound: Bool? = nil
     var nativeConnectionId: String? = nil
     var id: String { accountKey + ":" + sourceId + ":" + (profileId ?? "") }
+    var displayMachine: String { machineId == "local" ? L("本机") : machineName }
     var wakeupLocationLabel: String {
         let location = path.count > 55 ? "…" + path.suffix(54) : path
         let state = available == false ? L(" · 已暂停") : canWake ? "" : L(" · 执行待确认")
-        return [machineName, location].joined(separator: " · ") + state
+        return [displayMachine, location].joined(separator: " · ") + state
     }
 }
 struct AccountTargetRefresh: Decodable {
@@ -619,9 +620,18 @@ struct PeriodChange: Equatable {
         let days = PeriodChange.days(current.start, current.end)
         return result(days == 1 && comparison.currentOpen ? L("较昨日全天 {0}", change) : L("较前 {0} 天 {1}", days, change), direction)
     }
+    private static let daysLock = NSLock()
+    private static let utcDayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
     static func days(_ start: String, _ end: String) -> Int {
-        let formatter = DateFormatter(); formatter.calendar = Calendar(identifier: .gregorian); formatter.timeZone = TimeZone(identifier: "UTC"); formatter.dateFormat = "yyyy-MM-dd"
-        guard let a = formatter.date(from: start), let b = formatter.date(from: end) else { return 1 }
+        daysLock.lock(); defer { daysLock.unlock() }
+        guard let a = utcDayFormatter.date(from: start), let b = utcDayFormatter.date(from: end) else { return 1 }
         return Int((b.timeIntervalSince(a) / 86400).rounded()) + 1
     }
     /// Values of the selected days only; trendDays may start earlier than the range.
@@ -676,10 +686,17 @@ struct SubscriptionConfig: Codable, Equatable {
 }
 struct AgentSource: Codable, Equatable, Identifiable {
     var isDirectorySource: Bool { subscription == nil && !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    // Recognize only generated local labels. Keep the persisted name and SSH aliases intact.
+    var displayName: String {
+        guard hostId == nil, !unbound else { return name }
+        let brand = Format.provider(provider)
+        guard ["本机", "Local", "local"].contains(where: { name == brand + " · " + $0 }) else { return name }
+        return brand + " · " + L("本机")
+    }
     var displayLocation: String {
-        guard !path.isEmpty else { return name }
+        guard !path.isEmpty else { return displayName }
         let shortened = path.count > 60 ? "…" + path.suffix(59) : path
-        return name + " · " + shortened
+        return displayName + " · " + shortened
     }
     var machineBinding: String?
     var lastMachineName: String?
@@ -1020,16 +1037,57 @@ enum Format {
     private static let dateLock = NSLock()
     private static let displayDateFormatter = DateFormatter()
     private static let clockFormatter = DateFormatter()
+    private static var displayDateConfigKey = ""
+    private static var clockConfigKey = ""
+    private static var cachedTwelveHourLocale = ""
+    private static var cachedTwelveHourValue = false
+    private static let creditsFormatter: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.numberStyle = .decimal
+        formatter.usesGroupingSeparator = false
+        formatter.minimumFractionDigits = 2
+        formatter.maximumFractionDigits = 2
+        return formatter
+    }()
+    private static let creditsPattern = try? NSRegularExpression(pattern: #"^[+-]?[0-9]+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?$"#)
     private static let relativeFormatter: RelativeDateTimeFormatter = { let value = RelativeDateTimeFormatter(); value.unitsStyle = .short; return value }()
+    private static func usesTwelveHourClockLocked() -> Bool {
+        let locale = Locale.current
+        let id = locale.identifier
+        if cachedTwelveHourLocale != id {
+            cachedTwelveHourLocale = id
+            cachedTwelveHourValue = (DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: locale) ?? "HH").contains("a")
+        }
+        return cachedTwelveHourValue
+    }
     /// The interface language controls month/day-period labels; the user's current locale controls the clock.
     static var usesTwelveHourClock: Bool {
-        (DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: .current) ?? "HH").contains("a")
+        dateLock.lock(); defer { dateLock.unlock() }
+        return usesTwelveHourClockLocked()
     }
     private static func displayDate(_ stamp: Double, includeDate: Bool = true) -> String {
         dateLock.lock(); defer { dateLock.unlock() }
+        let locale = AieyesLocale.locale
+        let timeZone = TimeZone.current
+        let twelveHour = usesTwelveHourClockLocked()
+        let key = "\(locale.identifier)|\(timeZone.identifier)|\(twelveHour ? 1 : 0)"
         let formatter = includeDate ? displayDateFormatter : clockFormatter
-        formatter.locale = AieyesLocale.locale; formatter.timeZone = .current
-        formatter.setLocalizedDateFormatFromTemplate((includeDate ? "MMdd" : "") + (usesTwelveHourClock ? "hhmma" : "HHmm"))
+        if includeDate {
+            if displayDateConfigKey != key {
+                displayDateConfigKey = key
+                formatter.locale = locale
+                formatter.timeZone = timeZone
+                formatter.setLocalizedDateFormatFromTemplate("MMdd" + (twelveHour ? "hhmma" : "HHmm"))
+            }
+        } else {
+            if clockConfigKey != key {
+                clockConfigKey = key
+                formatter.locale = locale
+                formatter.timeZone = timeZone
+                formatter.setLocalizedDateFormatFromTemplate(twelveHour ? "hhmma" : "HHmm")
+            }
+        }
         return formatter.string(from: Date(timeIntervalSince1970: stamp))
     }
     static func usedCapacity(_ total: Double?, _ available: Double?) -> Double? {
@@ -1102,16 +1160,13 @@ enum Format {
     static func credits(_ value: String?) -> String {
         guard let value else { return "—" }
         let input=value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard input.range(of: #"^[+-]?[0-9]+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?$"#, options:.regularExpression) != nil,
+        let fullRange = NSRange(input.startIndex..<input.endIndex, in: input)
+        guard let pattern = creditsPattern, pattern.firstMatch(in: input, range: fullRange) != nil,
               var decimal = Decimal(string: input, locale: Locale(identifier: "en_US_POSIX")), !decimal.isNaN else { return "—" }
         var rounded = Decimal()
         NSDecimalRound(&rounded, &decimal, 2, .plain)
-        let formatter = NumberFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.numberStyle = .decimal
-        formatter.usesGroupingSeparator = false
-        formatter.minimumFractionDigits = 2; formatter.maximumFractionDigits = 2
-        return formatter.string(from: NSDecimalNumber(decimal: rounded)) ?? "—"
+        dateLock.lock(); defer { dateLock.unlock() }
+        return creditsFormatter.string(from: NSDecimalNumber(decimal: rounded)) ?? "—"
     }
     static func creditBalance(_ balance: CreditsBalance?, estimate: QuotaEstimate?) -> String {
         if balance?.unlimited == true { return L("余额 无限") }
@@ -1273,7 +1328,7 @@ enum EstimatePresentation {
         let priority = ["waitingCoverage", "waitingIdentity", "waitingManual", "waiting", "collecting", "sampling"]
         let selected = rows.first { !priority.contains($0.1?.state ?? "") } ?? priority.compactMap { state in rows.first { $0.1?.state == state } }.first
         let labels = ["sampling": L("自动采样中"), "collecting": L("积累样本中"), "waiting": L("等待有效样本"), "waitingCoverage": L("等待完整目录用量"), "waitingIdentity": L("等待订阅登录"), "waitingManual": L("等待手动采样结束")]
-        return AutomaticState(label: selected == nil ? (enabled.isEmpty ? L("已暂停") : L("当前账户未采样")) : labels[selected?.1?.state ?? ""] ?? L("等待首个实时快照"), note: selected?.1?.note.map { L($0) } ?? "", sourceNames: rows.map { $0.0.name })
+        return AutomaticState(label: selected == nil ? (enabled.isEmpty ? L("已暂停") : L("当前账户未采样")) : labels[selected?.1?.state ?? ""] ?? L("等待首个实时快照"), note: selected?.1?.note.map { L($0) } ?? "", sourceNames: rows.map { $0.0.displayName })
     }
     struct Visibility {
         var five: Bool, direct: Bool, ratio: Bool
@@ -1346,11 +1401,14 @@ enum EstimatePresentation {
         }
     }
     static func summary(_ records: [QuotaEstimate], quota: Quota? = nil, group: String? = nil) -> String {
+        summaryParts(records, quota: quota, group: group).joined(separator: "  ")
+    }
+    static func summaryParts(_ records: [QuotaEstimate], quota: Quota? = nil, group: String? = nil) -> [String] {
         let values = entries(records, quota: quota, group: group)
         func value(_ id: String) -> String? { values.first { $0.id == id }.map { Format.compactMoney($0.value) } }
         let week = [value("ratio"), value("week")].compactMap { $0 }
         let parts = [value("five").map { "5h ≈ " + $0 } ?? "", week.isEmpty ? "" : "7d ≈ " + week.joined(separator: "/")].filter { !$0.isEmpty }
-        return parts.isEmpty ? L("额度估值") : parts.joined(separator: "  ")
+        return parts.isEmpty ? [L("额度估值")] : parts
     }
     static func creditSummary(_ records: [QuotaEstimate]) -> String {
         guard let entry = entries(records, credits: true).first else { return L("credits 估值") }
@@ -1359,7 +1417,10 @@ enum EstimatePresentation {
     static func credit(_ records: [QuotaEstimate]) -> QuotaEstimate? { entries(records, credits: true).first?.record }
 }
 
-struct AccountCleanupTask: Decodable, Identifiable { var id: String, name: String, machine: String; var root: String?, error: String? }
+struct AccountCleanupTask: Decodable, Identifiable { var id: String, name: String, machine: String; var root: String?, error: String?
+    var machineId: String?
+    var displayMachine: String { machineId == "local" ? L("本机") : machine }
+}
 struct AccountDeletionPreview: Decodable { var tasks: [AccountCleanupTask] }
 struct AccountCleanupResult: Decodable { var deleted: Bool?, settings: Settings?, failedTasks: [AccountCleanupTask]? }
 struct AccountCleanupRecord: Decodable, Identifiable { var accountKey: String, name: String, tasks: [AccountCleanupTask]; var id: String { accountKey } }

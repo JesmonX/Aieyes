@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct ChatChannelSettingsView: View {
-    @ObservedObject var service: ChatChannelService
+    @SurfaceObserved var service: ChatChannelService
     @State private var sessionLimit = 30
     @State private var editing = false
     @State private var unpairing: ChatChannelStatus?

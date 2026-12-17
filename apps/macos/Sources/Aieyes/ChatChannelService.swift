@@ -83,7 +83,7 @@ private struct ChatChannelJobResponse: Decodable { var job: ChatChannelJob? }
                     #else
                     let failureResumeEnabled = false
                     #endif
-                    if (channelTerminalEnabled || quotaResumeEnabled || failureResumeEnabled), SessionChannelAutomation.unlocked() {
+                    if (channelTerminalEnabled || quotaResumeEnabled || failureResumeEnabled), SessionChannelAutomation.cachedUnlocked() {
                         await self.automation()
                     }
                 }
@@ -189,6 +189,56 @@ private struct ChatChannelJobResponse: Decodable { var job: ChatChannelJob? }
                 return AEDeterminePermissionToAutomateTarget(descriptor.aeDesc, typeWildCard, typeWildCard, true)
             }.value
         }
+    }
+    /// Fast pre-filter for the 1 Hz polling loop; actual terminal input in `deliver()`
+    /// always re-verifies live console/lock state via `unlocked()`.
+    @MainActor private final class LockStateCache {
+        static let shared = LockStateCache()
+        private var locked = false
+        private var onConsole = true
+        private var lastVerified: TimeInterval = 0
+        private var observers: [NSObjectProtocol] = []
+        private init() {
+            refreshFromSystem()
+            let dist = DistributedNotificationCenter.default()
+            observers.append(dist.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.locked = true }
+            })
+            observers.append(dist.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.locked = false; self?.refreshFromSystem() }
+            })
+            let ws = NSWorkspace.shared.notificationCenter
+            observers.append(ws.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.onConsole = false }
+            })
+            observers.append(ws.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.onConsole = true; self?.refreshFromSystem() }
+            })
+            observers.append(ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshFromSystem() }
+            })
+        }
+        private func refreshFromSystem() {
+            lastVerified = ProcessInfo.processInfo.systemUptime
+            guard let info = CGSessionCopyCurrentDictionary() as? [String: Any] else {
+                onConsole = false
+                locked = true
+                return
+            }
+            onConsole = info[kCGSessionOnConsoleKey as String] as? Bool == true
+            locked = info["CGSSessionScreenIsLocked"] as? Bool == true
+        }
+        var isUnlocked: Bool {
+            // Re-sync periodically so missed distributed notifications self-heal while
+            // still avoiding per-second WindowServer IPC.
+            if ProcessInfo.processInfo.systemUptime - lastVerified >= 60 {
+                refreshFromSystem()
+            }
+            return onConsole && !locked
+        }
+    }
+    @MainActor static func cachedUnlocked() -> Bool {
+        LockStateCache.shared.isUnlocked
     }
     static func unlocked() -> Bool {
         guard let info = CGSessionCopyCurrentDictionary() as? [String: Any],

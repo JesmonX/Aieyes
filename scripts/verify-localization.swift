@@ -29,6 +29,18 @@ import Foundation
         AieyesLocale.apply(nil)
         precondition(L("剩余 {0}", "42%") == "42% remaining")
         precondition(L("读取失败") == "Read failed")
+        var session = LiveSession(id: "one", source: "Codex", phase: .working, updatedAt: Date())
+        session.machine = "本机"
+        precondition(session.displayMachine == "Local")
+        session.machineId = "ssh"
+        precondition(session.displayMachine == "本机")
+        var source = AgentSource(name: "Codex · 本机")
+        precondition(source.displayName == "Codex · Local" && source.name == "Codex · 本机")
+        source.hostId = "ssh"
+        precondition(source.displayName == "Codex · 本机")
+        source.hostId = nil
+        source.name = "我的本机"
+        precondition(source.displayName == source.name)
         precondition(L("剩余 {0}", "用户 {1}") == "用户 {1} remaining")
         precondition(L("/Users/用户/设置.json") == "/Users/用户/设置.json")
         precondition(L("token") == "token")

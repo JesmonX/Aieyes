@@ -242,7 +242,7 @@ private struct MachineAccountStatus: View {
         let _ = interfaceLanguage; Text(summary).font(AppFont.secondary).foregroundStyle(.secondary).lineLimit(2).help(summary).textSelection(.enabled) }
 }
 private struct MachineSessionStatus: View {
-    @ObservedObject var live: LiveSessionState
+    @SurfaceObserved var live: LiveSessionState
     let provider: String, sources: [AgentSource]
     let collecting: Bool
     var open: () -> Void
@@ -589,7 +589,7 @@ struct AccountsSettingsView: View {
         }
     }
     private func cleanupTask(_ task: AccountCleanupTask) -> some View {
-        let description: String = "\(task.name) · \(task.machine) · \(task.root ?? "")"
+        let description: String = "\(task.name) · \(task.displayMachine) · \(task.root ?? "")"
         return Text(description).textSelection(.enabled)
     }
     private func restore(_ account: AgentAccount) {
@@ -707,7 +707,7 @@ struct AccountDevicesView: View {
                         ForEach(model.settings.sources.filter { $0.provider == account.provider && ($0.hostId ?? "local") == machine }) { source in
                             let status = model.accountStatuses.first { $0.accountKey == account.key && $0.sourceId == source.id }
                             HStack {
-                                VStack(alignment: .leading) { Text(source.name); Text(source.path.isEmpty ? (source.subscription?.mode == "cli" ? L("CLI 额度连接") : L("订阅额度连接")) : source.path).font(AppFont.secondary).foregroundStyle(.secondary) }
+                                VStack(alignment: .leading) { Text(source.displayName); Text(source.path.isEmpty ? (source.subscription?.mode == "cli" ? L("CLI 额度连接") : L("订阅额度连接")) : source.path).font(AppFont.secondary).foregroundStyle(.secondary) }
                                 Spacer()
                                 if account.provider == "antigravity" {
                                     if source.agyHomeId != nil {
@@ -855,7 +855,7 @@ struct DeleteArchivedAccountView: View {
         }
     }
     private func taskDescription(_ task: AccountCleanupTask) -> String {
-        let location = task.name + " · " + task.machine
+        let location = task.name + " · " + task.displayMachine
         guard let error = task.error else { return location }
         return location + " · " + error
     }

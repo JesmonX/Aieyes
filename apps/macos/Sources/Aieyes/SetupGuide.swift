@@ -131,7 +131,7 @@ struct SetupGuideChecks {
             var result: [SetupGuide.Check] = sources.filter { $0.provider != "deepseek" && relevantSource($0) }.map { source in
                 let status = dashboard?.sources.first { $0.id == source.id }?.status
                 let enabled = settings.sourceEnabled(source)
-                var check = SetupGuide.Check(label: Format.provider(source.provider) + " · " + machineName(source.hostId ?? "local") + " · " + source.name, text: L("同步记录以验证日志采集"), destination: .init(provider: source.provider, section: "machines"), level: "pending", status: .pending)
+                var check = SetupGuide.Check(label: Format.provider(source.provider) + " · " + machineName(source.hostId ?? "local") + " · " + source.displayName, text: L("同步记录以验证日志采集"), destination: .init(provider: source.provider, section: "machines"), level: "pending", status: .pending)
                 if !enabled { check.text = L("检查机器、采集开关和目录绑定"); check.level = "warn"; check.status = .missing }
                 else if status?.failureReason != nil { check.text = L("检查日志目录和机器连接"); check.level = "warn"; check.status = .collectionFailed }
                 else if let time = status?.updatedAt, time > 0 { check.text = L("上次日志采集已完成"); check.level = "ok"; check.status = .collected; check.updatedAt = time }
@@ -183,7 +183,7 @@ struct SetupGuideChecks {
             let mode = ["system":L("跟随系统代理"), "direct":L("直连"), "custom":L("指定代理")][settings.proxy.mode] ?? L("跟随系统代理")
             result.append(.init(label: L("本机应用网络"), text: mode + L(" · 可测试出站连接"), destination: general("network")))
             result += sources.filter { $0.hostId == nil && $0.proxy != nil && $0.proxy?.mode != "inherit" }.map { source in
-                .init(label: Format.provider(source.provider) + " · " + source.name, text: L("此目录使用独立代理设置"), destination: .init(provider: source.provider, section: "machines"), status: .custom)
+                .init(label: Format.provider(source.provider) + " · " + source.displayName, text: L("此目录使用独立代理设置"), destination: .init(provider: source.provider, section: "machines"), status: .custom)
             }
         }
         if scene != "local" {

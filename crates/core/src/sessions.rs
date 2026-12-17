@@ -219,6 +219,9 @@ impl Snapshot {
         counts
     }
     pub fn count_labels(&self) -> Vec<String> {
+        self.count_labels_in("zh-CN")
+    }
+    pub(crate) fn count_labels_in(&self, language: &str) -> Vec<String> {
         let counts = self.phase_counts();
         [
             ("needsInput", "等待"),
@@ -233,26 +236,33 @@ impl Snapshot {
         .into_iter()
         .filter_map(|(key, label)| {
             counts.get(key).map(|count| {
-                format!(
-                    "{label}{}",
-                    if *count > 99 {
-                        "99+".into()
-                    } else {
-                        count.to_string()
-                    }
-                )
+                let number = if *count > 99 {
+                    "99+".into()
+                } else {
+                    count.to_string()
+                };
+                let text = crate::localization::label(language, label);
+                if language == "en" {
+                    format!("{text} {number}")
+                } else {
+                    format!("{text}{number}")
+                }
             })
         })
         .collect()
     }
     pub fn summary(&self) -> String {
+        self.summary_in("zh-CN")
+    }
+    pub fn summary_in(&self, language: &str) -> String {
+        let label = |text| crate::localization::label(language, text);
         let text = match self.phase() {
-            Some(_) if self.sessions.len() > 1 => self.count_labels().join(" · "),
-            Some(p) => p.label().into(),
-            None => "无活跃会话".into(),
+            Some(_) if self.sessions.len() > 1 => self.count_labels_in(language).join(" · "),
+            Some(p) => label(p.label()).into(),
+            None => label("无活跃会话").into(),
         };
         if self.unavailable {
-            format!("{text} · 部分状态不可用")
+            label("{0} · 部分状态不可用").replace("{0}", &text)
         } else {
             text
         }

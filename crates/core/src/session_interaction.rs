@@ -249,13 +249,57 @@ pub(crate) fn promote_hook_requests(
     }
 }
 
+fn session_needs_observe_write(db: &Connection, s: &LiveSession, observed_at: i64) -> Result<bool> {
+    if s.expired && observed_at == 0 {
+        return Ok(false);
+    }
+    let key = state_key(s);
+    let process = s.control_process.or_else(|| {
+        s.pid
+            .zip(s.process_start)
+            .filter(|(pid, start)| *pid > 0 && *start > 0)
+            .map(|(pid, start)| crate::sessions::ControlProcess { pid, start })
+    });
+    let existing: Option<(String, i64, String)> = db
+        .query_row(
+            "SELECT state_key,observed_at,payload FROM interaction_sessions WHERE id=?1",
+            [&s.id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let changed = existing
+        .as_ref()
+        .is_none_or(|(old_key, _, _)| *old_key != key);
+    let prior = existing
+        .as_ref()
+        .and_then(|(_, _, raw)| serde_json::from_str::<Session>(raw).ok());
+    let process_changed = prior
+        .as_ref()
+        .is_some_and(|old| old.process != process || old.session.pid != s.pid);
+    if s.expired {
+        if existing.is_none() && process.is_none() {
+            return Ok(false);
+        }
+        if !changed && !process_changed && process.is_none() {
+            return Ok(false);
+        }
+    }
+    if !changed
+        && !process_changed
+        && existing
+            .as_ref()
+            .is_some_and(|(_, old_at, _)| observed_at - *old_at < 5)
+    {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
 /// Called by the session monitor lane. Stores metadata-only control identity; never reads prompts.
 pub fn observe(store: &Store, snapshot: &Snapshot) -> Result<()> {
     let at = now();
     let cfg = config(&store.db)?;
-    if cfg.enabled && at - LAST_HEARTBEAT.load(Ordering::Relaxed) >= 4 {
-        touch_heartbeat(store);
-    }
+    let needs_heartbeat = cfg.enabled && at - LAST_HEARTBEAT.load(Ordering::Relaxed) >= 6;
     if cfg.enabled
         && (cfg.claude_questions || cfg.claude_approvals || cfg.kiro_approvals)
         && at - LAST_HOOK_SYNC.load(Ordering::Relaxed) >= 30
@@ -263,30 +307,57 @@ pub fn observe(store: &Store, snapshot: &Snapshot) -> Result<()> {
         LAST_HOOK_SYNC.store(at, Ordering::Relaxed);
         let _ = claude::sync_hooks(store);
     }
-    // Acquire the write lock before reading so a concurrent writer (e.g. session
-    // usage import or a hook helper) waits on busy_timeout instead of rejecting a
-    // deferred WAL read-to-write upgrade immediately with SQLITE_BUSY.
-    let tx =
-        rusqlite::Transaction::new_unchecked(&store.db, rusqlite::TransactionBehavior::Immediate)?;
-    for s in snapshot
-        .sessions
-        .iter()
-        .filter(|s| !s.background && !s.expired && !s.native_session.is_empty())
-        .chain(
-            snapshot
-                .settled_sessions
-                .iter()
-                .filter(|s| !s.background && !s.native_session.is_empty()),
-        )
-    {
-        let key = state_key(s);
-        let observed_at = snapshot
+    let needs_cleanup = at - LAST_CLEANUP.load(Ordering::Relaxed) >= 120;
+    let observe_at = |s: &LiveSession| {
+        snapshot
             .sources
             .iter()
             .find(|h| h.source_id == s.source_id && h.machine_id == s.machine_id)
             .filter(|h| h.error.is_none() && h.state != "connecting")
             .map(|h| h.checked_at as i64)
-            .unwrap_or(if s.machine_id == "local" { at } else { 0 });
+            .unwrap_or(if s.machine_id == "local" { at } else { 0 })
+    };
+    let candidates = || {
+        snapshot
+            .sessions
+            .iter()
+            .filter(|s| !s.background && !s.expired && !s.native_session.is_empty())
+            .chain(
+                snapshot
+                    .settled_sessions
+                    .iter()
+                    .filter(|s| !s.background && !s.native_session.is_empty()),
+            )
+    };
+    // Skip acquiring SQLite's global write lock (`BEGIN IMMEDIATE`) on idle ticks where
+    // neither heartbeat, cleanup, nor any session row needs an update.
+    if !needs_heartbeat && !needs_cleanup {
+        let mut any_dirty = false;
+        for s in candidates() {
+            if session_needs_observe_write(&store.db, s, observe_at(s))? {
+                any_dirty = true;
+                break;
+            }
+        }
+        if !any_dirty {
+            return Ok(());
+        }
+    }
+    // Acquire the write lock before reading so a concurrent writer (e.g. session
+    // usage import or a hook helper) waits on busy_timeout instead of rejecting a
+    // deferred WAL read-to-write upgrade immediately with SQLITE_BUSY.
+    let tx =
+        rusqlite::Transaction::new_unchecked(&store.db, rusqlite::TransactionBehavior::Immediate)?;
+    if needs_heartbeat {
+        let _ = tx.execute(
+            "INSERT INTO kv(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![HEARTBEAT_KEY, json!({"at": at}).to_string()],
+        );
+        LAST_HEARTBEAT.store(at, Ordering::Relaxed);
+    }
+    for s in candidates() {
+        let key = state_key(s);
+        let observed_at = observe_at(s);
         if s.expired && observed_at == 0 {
             continue;
         }
@@ -360,7 +431,7 @@ pub fn observe(store: &Store, snapshot: &Snapshot) -> Result<()> {
             params![s.id, key, observed_at, serde_json::to_string(&row)?],
         )?;
     }
-    if at - LAST_CLEANUP.load(Ordering::Relaxed) >= 120 {
+    if needs_cleanup {
         LAST_CLEANUP.store(at, Ordering::Relaxed);
         tx.execute(
             "DELETE FROM interaction_sessions WHERE observed_at<?1",

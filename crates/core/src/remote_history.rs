@@ -351,8 +351,8 @@ fn apply_batch(
             }
             continue;
         }
-        if source.provider == "grok" && row.get("method").is_some() {
-            for event in crate::native_agents::grok_events(source, row) {
+        if let Some(events) = crate::native_agents::batch_events(source, &mut state, row) {
+            for event in events {
                 if store.put_event(&event, prices, settings)? {
                     count += 1;
                 }

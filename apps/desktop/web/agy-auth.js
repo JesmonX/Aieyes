@@ -82,7 +82,7 @@
     const review = {
       revision: flow, sourceId, accountId: targetAccountId, profileId, name: profile.name,
       currentName: info.profiles.find((p) => p.current)?.name || AieyesI18n.t("当前登录"),
-      sourceName: selected()?.name || '', path: selected()?.path || '',
+      sourceName: AieyesUI.sourceDisplayName(selected()), path: selected()?.path || '',
     };
     switchReview = review; switchedReview = null; pendingConnection = null; pendingAdoptNotice = null; prepared = null; switchError = ''; resumeSessions = []; paint();
     try {

@@ -206,7 +206,7 @@ private struct QuotaRingDetail: View {
     }
     private func estimateValues(_ history: [QuotaEstimate], credits: Bool) -> some View {
         let entries = EstimatePresentation.entries(history, credits: credits, quota: quota, group: groupID)
-        let summary = entries.isEmpty ? "—" : credits ? entries.map { $0.label + " ≈ " + Format.compactMoney($0.value) }.joined(separator: " · ") : EstimatePresentation.summary(history, quota: quota, group: groupID)
+        let parts = entries.isEmpty ? ["—"] : credits ? entries.map { $0.label + " ≈ " + Format.compactMoney($0.value) } : EstimatePresentation.summaryParts(history, quota: quota, group: groupID)
         return VStack(spacing: 0) {
             if !credits { Divider().opacity(0.5) }
             Button {
@@ -216,8 +216,12 @@ private struct QuotaRingDetail: View {
                     Image(systemName: "chart.line.uptrend.xyaxis").foregroundStyle(.secondary)
                     Text(L(credits ? "Credits 估值" : "额度估值")).foregroundStyle(.secondary)
                     Spacer(minLength: 4)
-                    Text(summary).foregroundStyle(.primary).monospacedDigit()
-                        .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.trailing)
+                    if credits {
+                        Text(parts.joined(separator: " · ")).foregroundStyle(.primary).monospacedDigit()
+                            .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.trailing)
+                    } else {
+                        EstimatePeriods(parts: parts, alignment: .trailing).foregroundStyle(.primary)
+                    }
                     Image(systemName: "chevron.right").foregroundStyle(.secondary)
                 }.font(AppFont.secondary.weight(.medium)).padding(.vertical, 2).contentShape(Rectangle())
             }.buttonStyle(.plain).help(entries.map { $0.label + " ≈ " + Format.money($0.value) + " USD · " + Format.date($0.record.checkpointAt) }.joined(separator: "\n"))
@@ -588,11 +592,16 @@ struct QuotaStylePicker: NSViewRepresentable {
     }
     final class Coordinator: NSObject {
         var selection: Binding<String>
+        var appliedLanguage: String?
+        var appliedShowsLabels: Bool?
+        var appliedSelected: Int?
+        var appliedEnabled: Bool?
         init(_ selection: Binding<String>) { self.selection = selection }
 
         @MainActor @objc func choose(_ sender: NSSegmentedControl) {
             let styles = QuotaCardStyle.allCases
             guard styles.indices.contains(sender.selectedSegment) else { return }
+            appliedSelected = sender.selectedSegment
             withMotion(.standard) { selection.wrappedValue = styles[sender.selectedSegment].rawValue }
         }
     }
@@ -606,17 +615,30 @@ struct QuotaStylePicker: NSViewRepresentable {
         return control
     }
     func updateNSView(_ control: NSSegmentedControl, context: Context) {
-        let _ = interfaceLanguage
-        context.coordinator.selection = $selection
-        control.setAccessibilityLabel(L("额度显示样式"))
+        let coordinator = context.coordinator
+        coordinator.selection = $selection
         let styles = QuotaCardStyle.allCases
-        for (index, style) in styles.enumerated() {
-            control.setLabel(showsLabels ? style.title : "", forSegment: index)
-            control.setImage(NSImage(systemSymbolName: style.symbol, accessibilityDescription: style.help), forSegment: index)
-            control.setToolTip(style.help, forSegment: index)
+        if coordinator.appliedLanguage != interfaceLanguage || coordinator.appliedShowsLabels != showsLabels {
+            coordinator.appliedLanguage = interfaceLanguage
+            coordinator.appliedShowsLabels = showsLabels
+            control.setAccessibilityLabel(L("额度显示样式"))
+            for (index, style) in styles.enumerated() {
+                control.setLabel(showsLabels ? style.title : "", forSegment: index)
+                control.setImage(NSImage(systemSymbolName: style.symbol, accessibilityDescription: style.help), forSegment: index)
+                control.setToolTip(style.help, forSegment: index)
+            }
+            coordinator.appliedSelected = nil
         }
-        control.selectedSegment = styles.firstIndex(of: QuotaCardStyle(rawValue: selection) ?? .card) ?? 0
-        control.isEnabled = context.environment.isEnabled
+        let nextSelected = styles.firstIndex(of: QuotaCardStyle(rawValue: selection) ?? .card) ?? 0
+        if coordinator.appliedSelected != nextSelected || control.selectedSegment != nextSelected {
+            coordinator.appliedSelected = nextSelected
+            control.selectedSegment = nextSelected
+        }
+        let nextEnabled = context.environment.isEnabled
+        if coordinator.appliedEnabled != nextEnabled || control.isEnabled != nextEnabled {
+            coordinator.appliedEnabled = nextEnabled
+            control.isEnabled = nextEnabled
+        }
     }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSSegmentedControl, context: Context) -> CGSize? {
         nsView.intrinsicContentSize

@@ -8,6 +8,7 @@ use std::io::{Read, Write};
 const LIMIT: usize = 16 * 1024 * 1024;
 const QUOTA:&str="CREATE TABLE IF NOT EXISTS quota_history(id INTEGER PRIMARY KEY,account_key TEXT NOT NULL,stamp INTEGER NOT NULL,payload TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS quota_history_account ON quota_history(account_key,stamp);
+CREATE INDEX IF NOT EXISTS quota_history_account_id ON quota_history(account_key,id);
 CREATE INDEX IF NOT EXISTS quota_history_stamp ON quota_history(stamp);";
 const TIMELINE:&str="CREATE TABLE IF NOT EXISTS codex_account_timeline(id INTEGER PRIMARY KEY,source_id TEXT NOT NULL,stamp INTEGER NOT NULL,identity_key TEXT NOT NULL,kind TEXT NOT NULL,uncertain_from INTEGER);
 CREATE INDEX IF NOT EXISTS codex_account_time ON codex_account_timeline(source_id,stamp,id);";
@@ -76,8 +77,40 @@ pub fn setup(db: &Connection) -> Result<()> {
     if !active(db)? {
         db.execute_batch(QUOTA)?;
         db.execute_batch(TIMELINE)?;
+    } else {
+        let has_account_id_index: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='archive_quota_account_id')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !has_account_id_index {
+            db.execute_batch(
+                "CREATE INDEX IF NOT EXISTS archive_quota_account_id ON quota_history_rows(account_key,id);",
+            )?;
+        }
     }
     Ok(())
+}
+
+/// Approximate reclaimable interior B-tree slack (in bytes) produced by packing payloads/identities
+/// into `history_pages` via in-place `UPDATE ... SET value=''`, which does not add pages to SQLite's freelist.
+pub(crate) fn packed_slack_estimate(db: &Connection) -> Result<i64> {
+    if !active(db)? {
+        return Ok(0);
+    }
+    let quota_packed: i64 = db.query_row(
+        "SELECT COUNT(*) FROM quota_history_rows WHERE page IS NOT NULL",
+        [],
+        |r| r.get(0),
+    )?;
+    let timeline_packed: i64 = db.query_row(
+        "SELECT COUNT(*) FROM codex_account_timeline_rows WHERE page IS NOT NULL",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(quota_packed
+        .saturating_mul(1500)
+        .saturating_add(timeline_packed.saturating_mul(64)))
 }
 
 impl History {
@@ -160,12 +193,13 @@ impl History {
 fn install(db: &Connection) -> Result<()> {
     let tx = db.unchecked_transaction()?;
     tx.execute_batch("CREATE TABLE history_pages(id INTEGER PRIMARY KEY,bytes BLOB NOT NULL);
-    DROP INDEX quota_history_account; DROP INDEX quota_history_stamp; DROP INDEX codex_account_time;")?;
+    DROP INDEX IF EXISTS quota_history_account; DROP INDEX IF EXISTS quota_history_account_id; DROP INDEX IF EXISTS quota_history_stamp; DROP INDEX IF EXISTS codex_account_time;")?;
     for t in TABLES {
         t.install(&tx)?
     }
     tx.execute_batch(
         "CREATE INDEX archive_quota_account ON quota_history_rows(account_key,stamp);
+    CREATE INDEX archive_quota_account_id ON quota_history_rows(account_key,id);
     CREATE INDEX archive_quota_stamp ON quota_history_rows(stamp);
     CREATE INDEX archive_codex_time ON codex_account_timeline_rows(source_id,stamp,id);",
     )?;
@@ -186,7 +220,7 @@ pub fn restore(store: &Store) -> Result<()> {
             ALTER TABLE {n}_rows DROP COLUMN page;ALTER TABLE {n}_rows DROP COLUMN slot;
             ALTER TABLE {n}_rows RENAME TO {n};"))?;
         }
-        tx.execute_batch("DROP INDEX archive_quota_account;DROP INDEX archive_quota_stamp;DROP INDEX archive_codex_time;DROP TABLE history_pages;")?;
+        tx.execute_batch("DROP INDEX IF EXISTS archive_quota_account;DROP INDEX IF EXISTS archive_quota_account_id;DROP INDEX IF EXISTS archive_quota_stamp;DROP INDEX IF EXISTS archive_codex_time;DROP TABLE history_pages;")?;
         tx.execute_batch(QUOTA)?;
         tx.execute_batch(TIMELINE)?;
     }
@@ -317,6 +351,56 @@ mod tests {
                 restore(&store)?;
             }
         }
+        Ok(())
+    }
+    #[test]
+    fn quota_history_replay_uses_account_id_index_before_and_after_archive() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let store = Store::open(d.path())?;
+        let db = &store.db;
+        let query = "EXPLAIN QUERY PLAN SELECT id,payload FROM quota_history WHERE account_key=?1 AND stamp>=?2 AND id>?3 AND id<=?4 AND stamp<=?5 ORDER BY id LIMIT 512";
+        let plan_text = |conn: &Connection| -> Result<String> {
+            let mut stmt = conn.prepare(query)?;
+            let lines: Vec<String> = stmt
+                .query_map(params!["a", 0i64, 0i64, 100i64, 1000i64], |r| {
+                    r.get::<_, String>(3)
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(lines.join("\n"))
+        };
+        let before = plan_text(db)?;
+        assert!(
+            before.contains("quota_history_account_id"),
+            "expected quota_history_account_id index before archive, got: {before}"
+        );
+        assert!(
+            !before.contains("USE TEMP B-TREE FOR ORDER BY"),
+            "unexpected temp sort before archive: {before}"
+        );
+        install(db)?;
+        let archived = plan_text(db)?;
+        assert!(
+            archived.contains("archive_quota_account_id"),
+            "expected archive_quota_account_id index when archived, got: {archived}"
+        );
+        assert!(
+            !archived.contains("USE TEMP B-TREE FOR ORDER BY"),
+            "unexpected temp sort when archived: {archived}"
+        );
+        // Simulate an already-archived database upgraded before archive_quota_account_id existed.
+        db.execute("DROP INDEX archive_quota_account_id", [])?;
+        let reopened = Store::open(d.path())?;
+        let upgraded = plan_text(&reopened.db)?;
+        assert!(
+            upgraded.contains("archive_quota_account_id"),
+            "expected setup() to backfill archive_quota_account_id on upgraded archived DB, got: {upgraded}"
+        );
+        restore(&reopened)?;
+        let restored = plan_text(&reopened.db)?;
+        assert!(
+            restored.contains("quota_history_account_id"),
+            "expected quota_history_account_id after restore, got: {restored}"
+        );
         Ok(())
     }
 }

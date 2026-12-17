@@ -31,9 +31,9 @@ private struct AutomaticValuationSourceControls: View {
         let _ = interfaceLanguage;
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(source.name)
+                Text(source.displayName)
                 Spacer()
-                Toggle(L("自动估值 · ") + source.name, isOn: Binding(get: { enabled }, set: { value in
+                Toggle(L("自动估值 · ") + source.displayName, isOn: Binding(get: { enabled }, set: { value in
                     if value { confirming = true }
                     else { Task { await model.configureAutomatic(source, enabled: false, confirmed: false) } }
                 })).labelsHidden().toggleStyle(.switch)
@@ -82,7 +82,7 @@ struct SamplingManagementView: View {
 }
 
 @MainActor private final class EstimateHistoryReader: ObservableObject {
-    let engine = EngineClient(configurationOnly: true)
+    let engine = EngineClient(configurationOnly: true, idleTimeout: 60)
     deinit { engine.stop() }
 }
 
@@ -610,7 +610,7 @@ private struct QuotaEstimateContent: View {
         }
         Text(L("纳入的用量来源")).font(AppFont.section)
         ForEach(sources) { source in
-            Toggle(source.name, isOn: Binding(get: { selected.contains(source.id) }, set: {
+            Toggle(source.displayName, isOn: Binding(get: { selected.contains(source.id) }, set: {
                 if $0 { selected.insert(source.id) } else { selected.remove(source.id) }
             })).disabled(busy)
         }
@@ -721,9 +721,14 @@ private struct QuotaEstimateContent: View {
             Text(L("计价 Token：{0} / {1}" , Format.compact(e.pricedTokens), Format.compact(e.totalTokens)))
             if let live = EstimatePresentation.automaticState(e, settings: model.settings, sources: model.dashboard.sources) {
                 if !live.note.isEmpty { Text(live.note) }
-                Text(L("当前参与来源：{0}", live.sourceNames.isEmpty ? "—" : live.sourceNames.joined(separator: "、")))
+                Text(L("当前参与来源：{0}", live.sourceNames.isEmpty ? "—" : live.sourceNames.joined(separator: AieyesLocale.language == "en" ? ", " : "、")))
             }
-            Text(L("历史样本来源：{0}", e.sourceNames.joined(separator: "、")))
+            let historicalNames = e.sourceNames.enumerated().map { index, name in
+                guard e.sourceIds.indices.contains(index),
+                      let source = model.settings.sources.first(where: { $0.id == e.sourceIds[index] && $0.name == name }) else { return name }
+                return source.displayName
+            }
+            Text(L("历史样本来源：{0}", historicalNames.joined(separator: AieyesLocale.language == "en" ? ", " : "、")))
             if let segments = e.segments, !segments.isEmpty {
                 Text(L("已保存 {0} 个有效片段" , segments.count))
                 ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in

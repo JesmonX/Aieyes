@@ -41,6 +41,7 @@ dependencies = [
  "jiff",
  "keyring",
  "libc",
+ "memchr",
  "notify",
  "objc2-core-foundation",
  "portable-pty",

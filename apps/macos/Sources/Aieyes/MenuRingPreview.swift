@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Uses the unfiltered menu dashboard and custom account order, just like the tray preview.
 struct MenuRingPreview: View {
-    @ObservedObject var model: AppModel
+    @SurfaceModel var model: AppModel
     private func reading() -> (name: String, provider: String, kind: QuotaRingKind)? {
         let dashboard = model.menuDashboard
         let order = dashboard.quotaOrder ?? []

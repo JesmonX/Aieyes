@@ -115,7 +115,7 @@
     const baseText = active.length ? AieyesI18n.t("{0} 个会话", active.length) : info.unavailable ? AieyesI18n.t("会话状态待确认") : processSources.length ? AieyesI18n.t("IDE 运行状态") : AieyesI18n.t("暂无活跃会话");
     if (waiting) {
       const who = project(waiting) || window.AieyesContract.providers[waiting.provider] || waiting.source || 'Agent';
-      const where = [window.AieyesContract.providers[waiting.provider] || waiting.source, waiting.machine || AieyesI18n.t("本机"), waitedText(waiting)].filter(Boolean).join(' · ');
+      const where = [window.AieyesContract.providers[waiting.provider] || waiting.source, AieyesUI.machineLabel(waiting, AieyesI18n.t("本机")), waitedText(waiting)].filter(Boolean).join(' · ');
       const html = `<b>${escape(AieyesI18n.t("{0} 正在等你回复", who))}</b><small>${escape(where)}</small>`;
       if (summary._html !== html) {summary._html = html;summary.innerHTML = html;}
       summary.dataset.waiting = 'true';
@@ -140,7 +140,7 @@
       const symbol = uiIcon(phaseKey(s.phase)),label = phaseLabel(s.phase);
       // Local sessions open the terminal or IDE that runs them; SSH sessions are information only.
       const focus = canFocus(s) ? ` role="button" tabindex="0" data-focus-session="${escape(s.id)}" title="${escape(focusHelp(s))}"` : '';
-      return `<div class="live-row" data-phase="${escape(s.phase)}"${focus}><span class="phase-mark" data-phase="${escape(s.phase)}" aria-hidden="true">${symbol}</span><div><strong>${escape((window.AieyesContract.providers[s.provider] || s.source || 'Agent') + ' · ' + (s.machine || AieyesI18n.t("本机")))}</strong><small class="session-detail" title="${escape([s.workspace, s.nativeSession, updatedText(s)].filter(Boolean).join('\n'))}"${elapsed(s) != null && !(s.turnEndedAt > 0) ? ` data-turn-ticking="${escape(s.id)}"` : ''}>${escape(detailText(s))}</small>${usageHTML(s)}</div><span>${label}${s.phase === 'needsInput' && waited(s) != null ? `<small class="session-waiting">${escape(waitedText(s))}</small>` : ''}</span>${canFocus(s) ? `<span class="session-jump-mark" aria-hidden="true">${uiIcon('expand')}</span>` : ''}</div>`;
+      return `<div class="live-row" data-phase="${escape(s.phase)}"${focus}><span class="phase-mark" data-phase="${escape(s.phase)}" aria-hidden="true">${symbol}</span><div><strong>${escape((window.AieyesContract.providers[s.provider] || s.source || 'Agent') + ' · ' + (AieyesUI.machineLabel(s, AieyesI18n.t("本机"))))}</strong><small class="session-detail" title="${escape([s.workspace, s.nativeSession, updatedText(s)].filter(Boolean).join('\n'))}"${elapsed(s) != null && !(s.turnEndedAt > 0) ? ` data-turn-ticking="${escape(s.id)}"` : ''}>${escape(detailText(s))}</small>${usageHTML(s)}</div><span>${label}${s.phase === 'needsInput' && waited(s) != null ? `<small class="session-waiting">${escape(waitedText(s))}</small>` : ''}</span>${canFocus(s) ? `<span class="session-jump-mark" aria-hidden="true">${uiIcon('expand')}</span>` : ''}</div>`;
     }).join('') + processSources.map((s) => {
       const provider = window.AieyesContract.providers[s.provider] ?? s.provider;
       const machine = s.machineId === 'local' ? AieyesI18n.t("本机") : state.settings?.hosts?.find((h) => h.id === s.machineId)?.name || s.machineId;

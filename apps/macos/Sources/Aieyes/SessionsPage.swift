@@ -15,7 +15,10 @@ struct SessionsPage: View {
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     @MainActor init(model: AppModel) {
         self.model = model
-        _status = StateObject(wrappedValue: SessionStripStore(model: model))
+        _status = StateObject(wrappedValue: SessionStripStore(model: model) { [weak model] in
+            guard let model else { return false }
+            return CommandLine.arguments.contains("--render") || (model.isWindowVisible("detail") && model.detailPage == "sessions")
+        })
     }
 
     private static func rank(_ phase: SessionPhase) -> Int { phase == .needsInput ? 0 : phase == .unknown ? 2 : 1 }
@@ -149,7 +152,7 @@ struct SessionsPage: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(session.project ?? Format.provider(session.provider)).font(AppFont.section).lineLimit(1).truncationMode(.middle)
                     .help(session.workspace ?? "")
-                Text([Format.provider(session.provider), session.machine, session.shortIdentity.map { "#" + $0 }].compactMap { $0 }.joined(separator: " · ")).font(AppFont.secondary).foregroundStyle(.secondary).lineLimit(1).help(session.nativeSession ?? "")
+                Text([Format.provider(session.provider), session.displayMachine, session.shortIdentity.map { "#" + $0 }].compactMap { $0 }.joined(separator: " · ")).font(AppFont.secondary).foregroundStyle(.secondary).lineLimit(1).help(session.nativeSession ?? "")
                 SessionUsageLine(session: session)
             }
             Spacer(minLength: 12)

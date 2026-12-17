@@ -31,11 +31,14 @@ final class EngineClient: @unchecked Sendable {
     private let queries: EngineClient?
     private let quotas: EngineClient?
     private let desktopWorkers: Bool
-    init(configurationOnly: Bool = false, desktopWorkers: Bool = false) {
+    private let idleTimeout: TimeInterval?
+    private var idleWorkItem: DispatchWorkItem?
+    init(configurationOnly: Bool = false, desktopWorkers: Bool = false, idleTimeout: TimeInterval? = nil) {
         self.desktopWorkers = desktopWorkers
-        configuration = configurationOnly ? nil : EngineClient(configurationOnly: true)
-        queries = configurationOnly ? nil : EngineClient(configurationOnly: true)
-        quotas = configurationOnly ? nil : EngineClient(configurationOnly: true)
+        self.idleTimeout = desktopWorkers ? nil : idleTimeout
+        configuration = configurationOnly ? nil : EngineClient(configurationOnly: true, idleTimeout: 60)
+        queries = configurationOnly ? nil : EngineClient(configurationOnly: true, idleTimeout: 180)
+        quotas = configurationOnly ? nil : EngineClient(configurationOnly: true, idleTimeout: 90)
         Self.registryLock.lock(); Self.clients.add(self); Self.registryLock.unlock()
     }
     private func startLocked() throws {
@@ -47,7 +50,11 @@ final class EngineClient: @unchecked Sendable {
         guard FileManager.default.isExecutableFile(atPath: executable) else { throw ClientError.message(L("未找到 Aieyes 核心")) }
         let p = Process(), stdin = Pipe(), stdout = Pipe()
         p.executableURL = URL(fileURLWithPath: executable)
-        if desktopWorkers { p.arguments = ["--sync-prices", "--quota-auto-resume"] }
+        if desktopWorkers {
+            p.arguments = ["--sync-prices", "--quota-auto-resume"]
+        } else {
+            p.arguments = ["--no-background-workers"]
+        }
         p.standardInput = stdin; p.standardOutput = stdout; p.standardError = FileHandle.nullDevice
         var environment = ProcessInfo.processInfo.environment
         if environment["AIEYES_DATA_DIR"] == nil, let developmentPath = Bundle.main.object(forInfoDictionaryKey: "AieyesDevelopmentDataDirectory") as? String { environment["AIEYES_DATA_DIR"] = developmentPath }
@@ -101,15 +108,43 @@ final class EngineClient: @unchecked Sendable {
             return
         }
         let request = (response["id"] as? Int).flatMap { pending.removeValue(forKey: $0) }
+        if pending.isEmpty { scheduleIdleReapLocked() }
         lifecycle.unlock()
         guard let request else { return }
         if let error = response["error"] as? [String: Any] { request.complete(.failure(ClientError.message(error["message"] as? String ?? L("查询失败")))); return }
         do { request.complete(.success(try JSONSerialization.data(withJSONObject: ProviderBoundary.normalize(response["result"] ?? [:]), options: .fragmentsAllowed))) }
         catch { request.complete(.failure(error)) }
     }
+    private func scheduleIdleReapLocked() {
+        guard let timeout = idleTimeout, timeout > 0, !stopped, process?.isRunning == true, pending.isEmpty else { return }
+        idleWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.reapIfIdle()
+        }
+        idleWorkItem = item
+        queue.asyncAfter(deadline: .now() + timeout, execute: item)
+    }
+    private func reapIfIdle() {
+        lifecycle.lock()
+        idleWorkItem = nil
+        guard !stopped, pending.isEmpty, let old = process, old.isRunning else {
+            lifecycle.unlock()
+            return
+        }
+        // Detach without marking `stopped`, so the next call transparently relaunches via `startLocked()`.
+        process = nil
+        let handle = input
+        input = nil
+        lifecycle.unlock()
+        try? handle?.close()
+        queue.asyncAfter(deadline: .now() + 2) {
+            if old.isRunning { old.terminate() }
+        }
+    }
     private func disconnected(_ old: Process) {
         lifecycle.lock()
         guard process === old else { lifecycle.unlock(); return }
+        idleWorkItem?.cancel(); idleWorkItem = nil
         process = nil; input = nil
         let requests = Array(pending.values); pending.removeAll(); lifecycle.unlock()
         for request in requests { request.complete(.failure(ClientError.message(L("核心连接已断开")))) }
@@ -127,6 +162,7 @@ final class EngineClient: @unchecked Sendable {
                 var requestID: Int?
                 do {
                     guard Self.allowedDuringUpdate(method) else { throw ClientError.message(L("正在准备更新，请稍候")) }
+                    self.idleWorkItem?.cancel(); self.idleWorkItem = nil
                     try self.startLocked(); self.nextID += 1; let id = self.nextID; requestID = id
                     let parameters = try JSONSerialization.jsonObject(with: payload)
                     let request = try JSONSerialization.data(withJSONObject: ["jsonrpc":"2.0", "id":id, "method":method, "params":parameters])
@@ -134,6 +170,7 @@ final class EngineClient: @unchecked Sendable {
                     try self.input?.write(contentsOf: request + Data([10])); self.lifecycle.unlock()
                 } catch {
                     if let id = requestID { self.pending.removeValue(forKey: id) }
+                    if self.pending.isEmpty { self.scheduleIdleReapLocked() }
                     self.lifecycle.unlock(); continuation.resume(throwing: error)
                 }
             }
@@ -163,7 +200,7 @@ final class EngineClient: @unchecked Sendable {
     }
     func stop() {
         configuration?.stop(); queries?.stop(); quotas?.stop()
-        lifecycle.lock(); stopped = true; try? input?.close(); let old = process; lifecycle.unlock()
+        lifecycle.lock(); stopped = true; idleWorkItem?.cancel(); idleWorkItem = nil; try? input?.close(); let old = process; lifecycle.unlock()
         if old?.isRunning == true { old?.terminate() }
     }
     deinit { stop() }
@@ -189,7 +226,7 @@ struct RemovalRequest: Identifiable { var kind: String, itemID: String, title: S
     private var revision = 0
 
     init(fetch: (() async throws -> [ModelPrice])? = nil) {
-        let reader = EngineClient(configurationOnly: true)
+        let reader = EngineClient(configurationOnly: true, idleTimeout: 60)
         self.reader = reader
         self.fetch = fetch ?? { try await reader.call("prices.list") }
     }
@@ -353,8 +390,8 @@ struct AccountFlowResult {
     var deploymentSyncTask: Task<Void, Never>?
     var deploymentSyncRequested = false
     var settingsRefreshTask: Task<Void, Never>?
-    let metricsEngine = EngineClient()
-    let networkEngine = EngineClient()
+    let metricsEngine = EngineClient(configurationOnly: true)
+    let networkEngine = EngineClient(configurationOnly: true, idleTimeout: 120)
     let priceCatalog = PriceCatalog()
     @Published var networkTest: NetworkTest?
     @Published var networkBusy = false { didSet { scheduleRefreshes() } }
@@ -586,7 +623,7 @@ struct AccountFlowResult {
     @Published var digimonDevAnimIndex: Int? = nil
     private var digimonDevTimer: Timer?
     private var lastNaturalDigimonStage: Int?
-    private let petEngine = EngineClient(configurationOnly: true)
+    private let petEngine = EngineClient(configurationOnly: true, idleTimeout: 60)
     private var petSelectionRevision = 0
     private var petLibraryRevision = 0
     private var petLibraryTask: Task<Void, Never>?
@@ -1272,7 +1309,7 @@ struct AccountFlowResult {
             if let value = results["analysis"] {
                 if analysisError != nil { analysisError = nil }
                 if appliedAnalysisFilters != analysisFilters { appliedAnalysisFilters = analysisFilters }
-                let scope = [rangeTitle, provider == "all" ? L("全部 Agent") : Format.provider(provider), settings.sources.first { $0.id == selectedSource }?.name ?? L("全部来源"), selectedModel == "all" ? L("全部模型") : selectedModel].joined(separator: " · ")
+                let scope = [rangeTitle, provider == "all" ? L("全部 Agent") : Format.provider(provider), settings.sources.first { $0.id == selectedSource }?.displayName ?? L("全部来源"), selectedModel == "all" ? L("全部模型") : selectedModel].joined(separator: " · ")
                 if appliedScope != scope { appliedScope = scope }
                 let names = value.dayModels.map(\.model)
                 let options = Array(Set(selectedModel == "all" ? names : fallbackModelOptions + names)).sorted()
@@ -1407,7 +1444,7 @@ struct AccountFlowResult {
             let rows: [Acknowledgement] = try await engine.call(full ? "sources.rescan" : "sources.scan", params: sourceID.map { ["sourceId": $0] } ?? [:])
             let failures = rows.compactMap { row -> ActionFailure? in
                 guard let error = syncFailureReason(error: row.error, partial: row.partial, issues: row.issues) else { return nil }
-                return ActionFailure(action: key, itemID: row.id, name: row.name ?? settings.sources.first { $0.id == row.id }?.name ?? L("数据源"), reason: error)
+                return ActionFailure(action: key, itemID: row.id, name: settings.sources.first { $0.id == row.id }?.displayName ?? row.name ?? L("数据源"), reason: error)
             }
             let loaded = await reload()
             let allFailures = failures + (loaded ? [] : [ActionFailure(action: key, name: L("概览"), reason: message ?? L("读取失败"))])
@@ -1594,7 +1631,7 @@ struct AccountFlowResult {
             return RemovalRequest(kind: kind, itemID: id, title: L("移除服务器「") + (host.name.isEmpty ? host.target : host.name) + "」？", explanation: linked.isEmpty ? L("历史用量会保留。确认后立即生效。") : L("以下 {0} 个数据源将暂停，并需要重新选择服务器。确认后立即生效。" , linked.count), affected: linked)
         }
         if kind == "source", let source = settings.sources.first(where: { $0.id == id }) {
-            return RemovalRequest(kind: kind, itemID: id, title: L("移除数据源「") + source.name + "」？", explanation: L("已导入的历史用量会保留。以此来源查询额度的账户需要重新选择来源；确认后立即生效。"), affected: settings.accounts.filter { $0.quotaSourceId == id }.map(\.name))
+            return RemovalRequest(kind: kind, itemID: id, title: L("移除数据源「") + source.displayName + "」？", explanation: L("已导入的历史用量会保留。以此来源查询额度的账户需要重新选择来源；确认后立即生效。"), affected: settings.accounts.filter { $0.quotaSourceId == id }.map(\.name))
         }
         if kind == "account", let account = settings.accounts.first(where: { $0.key == id }) {
             return RemovalRequest(kind: kind, itemID: id, title: L("归档账户「") + account.name + "」？", explanation: L("停止展示此账户的实时额度，保留历史用量；确认后立即生效，可从已归档账户恢复。"), affected: [])

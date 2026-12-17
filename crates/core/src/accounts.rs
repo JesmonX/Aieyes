@@ -365,6 +365,7 @@ pub fn ensure_not_deleting(store: &Store, account: &Account) -> Result<()> {
 }
 fn public_task(record: &crate::wakeups::Record) -> Value {
     json!({"id":record.task.id,"name":record.task.name,"deployed":record.deployment.is_some(),
+        "machineId":record.deployment.as_ref().and_then(|d| d.host.as_ref()).map(|h| h.id.as_str()).unwrap_or("local"),
         "machine":record.deployment.as_ref().and_then(|d| d.host.as_ref()).map(|h| if h.name.is_empty() { &h.target } else { &h.name }).map(String::as_str).unwrap_or("本机"),
         "root":record.deployment.as_ref().map(|d| &d.root)})
 }

@@ -301,7 +301,7 @@ class IncrementalHistory(unittest.TestCase):
                 second=collect(root,provider,cursors(first))
                 self.assertEqual(events(second),[])
 
-    def test_copilot_session_state_projects_only_usage_records(self):
+    def test_copilot_session_state_projects_calls_and_run_boundaries(self):
         fixture=SCRIPT.parents[1]/'crates/core/tests/fixtures/native-agents/copilot-events.jsonl'
         rows=[json.loads(line) for line in fixture.read_text().splitlines()]
         for row in rows:
@@ -315,12 +315,27 @@ class IncrementalHistory(unittest.TestCase):
             first=collect(root,'copilot')
             self.assertEqual(first[-1]['kind'],'done')
             projected=events(first)
-            self.assertEqual([e['type'] for e in projected],['session.usage_record'])
+            self.assertEqual([e['type'] for e in projected],['session.usage_record', 'session.shutdown'])
             usage=projected[0]['data']['usage']
             self.assertEqual((usage['model'],usage['inputTokens'],usage['outputTokens']),('Qwen3.8-27B',13654,32))
             self.assertEqual(usage['accounting'],{'usageId':'chatcmpl-ba19d2686638f3c6'})
             self.assertNotIn('PRIVATE_',json.dumps(first))
             self.assertEqual(events(collect(root,'copilot',cursors(first))),[])
+
+    def test_copilot_shutdown_only_projects_model_counters(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            path = root / 'session-state/test/events.jsonl'
+            path.parent.mkdir(parents=True)
+            usage = dict(inputTokens=100, outputTokens=7, cacheReadTokens=60)
+            metric = dict(usage=dict(usage, extra='PRIVATE_TEXT'), codeChanges='PRIVATE_FILE')
+            data = dict(modelMetrics={'opus': metric, 'invalid': None}, content='PRIVATE_PROMPT' * 200000)
+            row = dict(type='session.shutdown', id='end', timestamp='2026-03-10T12:00:00Z', data=data)
+            path.write_text(json.dumps(row)+'\n'+json.dumps(dict(row, id='empty', data={}))+'\n')
+            frames = collect(root, 'copilot')
+            self.assertNotIn('PRIVATE_', json.dumps(frames))
+            self.assertEqual([r['data']['modelMetrics'] for r in events(frames)], [{'opus': {'usage': usage}}, {}])
+            self.assertEqual(events(collect(root, 'copilot', cursors(frames))), [])
 
     def test_kimi_remote_fork_preserves_reversible_inheritance_evidence(self):
         with tempfile.TemporaryDirectory() as directory:

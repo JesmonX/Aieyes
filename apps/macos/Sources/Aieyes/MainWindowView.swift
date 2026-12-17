@@ -228,7 +228,9 @@ struct RetainedPageHost<Content: View>: NSViewRepresentable {
             let entry: Entry
             if let known = entries[key] {
                 entry = known
-                entry.host.rootView = Page(content: content, environment: environment, active: active)
+                if changed || active || known.host.rootView.active {
+                    entry.host.rootView = Page(content: content, environment: environment, active: active)
+                }
             } else { entry = Entry(content, environment: environment); entries[key] = entry }
             selected = key
             if entry.host.rootView.active != active { entry.host.rootView.active = active }
@@ -281,6 +283,7 @@ struct ScrollMemory: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ view: NSView, context: Context) {
         context.coordinator.setActive(active)
+        if !active && context.coordinator.isAttached(key: key, ready: ready) { return }
         DispatchQueue.main.async { context.coordinator.attach(view.enclosingScrollView, key: key, ready: ready) }
     }
     static func dismantleNSView(_ view: NSView, coordinator: Coordinator) { coordinator.detach() }
@@ -292,6 +295,9 @@ struct ScrollMemory: NSViewRepresentable {
         private var lastPoint: NSPoint?
         private var active = true
         private var ready = false
+        func isAttached(key: String, ready: Bool) -> Bool {
+            scroll != nil && self.key == key && self.ready == ready
+        }
         func setActive(_ value: Bool) {
             if active && !value { ScrollPositionStore.shared.flush(key) }
             if !active && value && !key.isEmpty { restorePoint = ScrollPositionStore.shared.position(for: key) }

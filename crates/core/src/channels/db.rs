@@ -105,34 +105,119 @@ impl Session {
     }
 }
 
+fn channel_state_key(s: &crate::sessions::LiveSession) -> String {
+    if s.phase == Phase::NeedsInput && !s.input_request.is_empty() {
+        format!(
+            "{}:{}:{}",
+            s.phase.key(),
+            s.turn_id,
+            crate::models::hash(&s.input_request)
+        )
+    } else {
+        format!(
+            "{}:{}:{}",
+            s.phase.key(),
+            s.turn_id,
+            if s.phase == Phase::NeedsInput || s.turn_id.is_empty() {
+                s.event_at.max(s.updated_at.saturating_mul(1000))
+            } else {
+                s.turn_started_at
+            }
+        )
+    }
+}
+
+fn channel_session_needs_write(
+    db: &Connection,
+    epoch: &str,
+    s: &crate::sessions::LiveSession,
+    observed_at: i64,
+) -> Result<bool> {
+    if s.expired && observed_at == 0 {
+        return Ok(false);
+    }
+    let process = s.control_process.or_else(|| {
+        s.pid
+            .zip(s.process_start)
+            .filter(|(pid, start)| *pid > 0 && *start > 0)
+            .map(|(pid, start)| crate::sessions::ControlProcess { pid, start })
+    });
+    let existing: Option<(String, String, i64, String)> = db
+        .query_row(
+            "SELECT epoch,state_key,observed_at,payload FROM channel_sessions WHERE id=?1",
+            [&s.id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let state_key = channel_state_key(s);
+    let fresh_epoch = existing.as_ref().is_none_or(|e| e.0 != epoch);
+    let changed = fresh_epoch || existing.as_ref().is_none_or(|e| e.1 != state_key);
+    let prior = existing
+        .as_ref()
+        .filter(|_| !fresh_epoch)
+        .and_then(|e| serde_json::from_str::<Session>(&e.3).ok());
+    let process_changed = prior
+        .as_ref()
+        .is_some_and(|old| old.process != process || old.session.pid != s.pid);
+    if s.expired {
+        if fresh_epoch && process.is_none() {
+            return Ok(false);
+        }
+        if !changed && !process_changed && process.is_none() {
+            return Ok(false);
+        }
+    }
+    if !changed && !process_changed && existing.as_ref().is_some_and(|e| observed_at - e.2 < 5) {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
 pub(super) fn observe(store: &Store, snapshot: &Snapshot) -> Result<()> {
     let c = configuration(&store.db)?;
     if !c.enabled {
         return Ok(());
     }
     let at = now();
-    // Acquire the write lock before reading so a concurrent writer cannot cause an
-    // immediate SQLITE_BUSY on deferred WAL read-to-write upgrade.
-    let tx =
-        rusqlite::Transaction::new_unchecked(&store.db, rusqlite::TransactionBehavior::Immediate)?;
-    for s in snapshot
-        .sessions
-        .iter()
-        .filter(|s| !s.background && !s.expired && !s.native_session.is_empty())
-        .chain(
-            snapshot
-                .settled_sessions
-                .iter()
-                .filter(|s| !s.background && !s.native_session.is_empty()),
-        )
-    {
-        let observed_at = snapshot
+    let observe_at = |s: &crate::sessions::LiveSession| {
+        snapshot
             .sources
             .iter()
             .find(|h| h.source_id == s.source_id && h.machine_id == s.machine_id)
             .filter(|h| h.error.is_none() && h.state != "connecting")
             .map(|h| h.checked_at as i64)
-            .unwrap_or(if s.machine_id == "local" { at } else { 0 });
+            .unwrap_or(if s.machine_id == "local" { at } else { 0 })
+    };
+    let candidates = || {
+        snapshot
+            .sessions
+            .iter()
+            .filter(|s| !s.background && !s.expired && !s.native_session.is_empty())
+            .chain(
+                snapshot
+                    .settled_sessions
+                    .iter()
+                    .filter(|s| !s.background && !s.native_session.is_empty()),
+            )
+    };
+    // Skip acquiring SQLite's global write lock on idle ticks when no channel row changed
+    // or requires an observed_at refresh.
+    let mut any_dirty = false;
+    for s in candidates() {
+        if channel_session_needs_write(&store.db, &c.epoch, s, observe_at(s))? {
+            any_dirty = true;
+            break;
+        }
+    }
+    if !any_dirty {
+        return Ok(());
+    }
+    // Acquire the write lock before reading so a concurrent writer cannot cause an
+    // immediate SQLITE_BUSY on deferred WAL read-to-write upgrade.
+    let tx =
+        rusqlite::Transaction::new_unchecked(&store.db, rusqlite::TransactionBehavior::Immediate)?;
+    for s in candidates() {
+        let observed_at = observe_at(s);
         if s.expired && observed_at == 0 {
             continue;
         }
@@ -149,25 +234,7 @@ pub(super) fn observe(store: &Store, snapshot: &Snapshot) -> Result<()> {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        let state_key = if s.phase == Phase::NeedsInput && !s.input_request.is_empty() {
-            format!(
-                "{}:{}:{}",
-                s.phase.key(),
-                s.turn_id,
-                crate::models::hash(&s.input_request)
-            )
-        } else {
-            format!(
-                "{}:{}:{}",
-                s.phase.key(),
-                s.turn_id,
-                if s.phase == Phase::NeedsInput || s.turn_id.is_empty() {
-                    s.event_at.max(s.updated_at.saturating_mul(1000))
-                } else {
-                    s.turn_started_at
-                }
-            )
-        };
+        let state_key = channel_state_key(s);
         let fresh_epoch = existing.as_ref().is_none_or(|e| e.0 != c.epoch);
         let changed = fresh_epoch || existing.as_ref().is_none_or(|e| e.1 != state_key);
         let prior = existing

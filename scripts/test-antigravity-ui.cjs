@@ -45,6 +45,21 @@ function fixture(){
   assert.equal(await entries.nth(3).innerText(),'7d ≈ $4.66K');
   await entries.nth(3).click();assert.equal(await page.locator('#estimate-window').inputValue(),'Gemini 4 Argon:10080');await page.locator('#quota-close').click();
   assert.equal(await entries.nth(0).innerText(),'5h ≈ $10.00 7d ≈ $50.00/$60.00');assert.equal(await entries.nth(1).innerText(),'5h ≈ $100.00 7d ≈ $500.00/$600.00');
+  const wrapping=await entries.first().locator('.estimate-inline').evaluate(line=>{
+    const parts=[...line.querySelectorAll('.estimate-period')];
+    const measure=width=>{
+      line.style.flex='0 0 '+width+'px';
+      const rects=parts.map(part=>part.getBoundingClientRect());
+      return {sameLine:rects[0].top===rects[1].top, fits:line.scrollWidth<=line.clientWidth+1 && parts.every(part=>{
+        const range=document.createRange();range.selectNodeContents(part);
+        return range.getClientRects().length===1 && part.textContent.includes('≈');
+      })};
+    };
+    const sizes=parts.map(part=>part.getBoundingClientRect().width);
+    const result=[measure(Math.ceil(Math.max(...sizes))+3),measure(Math.ceil(sizes[0]+sizes[1])+20)];
+    line.style.removeProperty('flex');return result;
+  });
+  assert.deepEqual(wrapping,[{sameLine:false,fits:true},{sameLine:true,fits:true}]);
   await page.evaluate(()=>{agyFixture.records.push({...agyFixture.records[0],id:'legacy',groupId:null,valuationMode:'weekly',fiveHourValue:null,weeklyRatioValue:null});state.dashboard.quotaEstimates=agyFixture.records;render();});
   await entries.nth(1).click();assert.equal(await page.locator('#estimate-window').inputValue(),'Claude and GPT Models:300');assert.equal(await page.locator('#quota-dialog .estimate-result').count(),2);
   await page.evaluate(async()=>{agyFixture.records[1].checkpointAt++;await loadDashboard();});assert.equal(await page.locator('#estimate-window').inputValue(),'Claude and GPT Models:300');
@@ -77,7 +92,7 @@ function fixture(){
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     assert(await card.evaluate(e=>e.getBoundingClientRect().right<=innerWidth),`${surface} ${width}: card extends beyond viewport`);
     if(panel)assert(await page.locator('.panel-body').evaluate(e=>e.scrollWidth<=e.clientWidth+1),'Panel content must fit without clipping');
-    for(const entry of await entries.all())assert(await entry.locator('span').evaluate(e=>e.scrollWidth<=e.clientWidth+1),`${surface} ${width}: ${await entry.innerText()}`);
+    for(const entry of await entries.all())assert(await entry.locator('.estimate-inline').evaluate(e=>e.scrollWidth<=e.clientWidth+1),`${surface} ${width}: ${await entry.innerText()}`);
     await page.evaluate(()=>{document.querySelector('.panel-body')?.scrollTo(0,0);(window.pageScroller?.()??document.scrollingElement).scrollTo(0,0);});
     await page.mouse.move(2,2);
     await page.screenshot({path:path.join(out,`${surface}-${width}-${theme}.png`),fullPage:true});

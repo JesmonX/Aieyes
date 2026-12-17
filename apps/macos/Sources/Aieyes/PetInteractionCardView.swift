@@ -263,7 +263,7 @@ struct PetInteractionCardView: View {
                             .help(payload.readonlyReason)
                     }
                 }
-                Text([session.machine, session.shortIdentity.map { "#" + $0 }, waiting ? nil : session.phase.label]
+                Text([session.displayMachine, session.shortIdentity.map { "#" + $0 }, waiting ? nil : session.phase.label]
                     .compactMap { $0 }
                     .joined(separator: " · "))
                     .font(AppFont.caption)
@@ -1038,7 +1038,7 @@ struct PetInteractionCardView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         if session.machineId != "local" {
-            Text(L("远程会话无法从这里跳转，请在 {0} 的原终端处理", session.machine))
+            Text(L("远程会话无法从这里跳转，请在 {0} 的原终端处理", session.displayMachine))
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

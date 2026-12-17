@@ -195,7 +195,8 @@
 
   function formatSessionMeta(session) {
     const parts = [];
-    if (session.machine) parts.push(session.machine);
+    if (session.machineId === "local") parts.push(tr("本机"));
+    else if (session.machine) parts.push(session.machine);
     if (session.nativeSession) parts.push('#' + String(session.nativeSession).slice(-8));
     return parts.join(' · ');
   }

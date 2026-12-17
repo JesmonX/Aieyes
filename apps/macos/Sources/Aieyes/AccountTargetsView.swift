@@ -7,7 +7,7 @@ import SwiftUI
     private var generation = 0
     func load(_ model: AppModel, accountKey: String? = nil, includeUnavailable: Bool = false) async {
         generation += 1
-        let revision = generation, reader = EngineClient()
+        let revision = generation, reader = EngineClient(configurationOnly: true)
         var params: [String: Any] = accountKey.map { ["accountKey": $0] } ?? [:]
         if includeUnavailable { params["includeUnavailable"] = true }
         errors = []
@@ -24,7 +24,7 @@ import SwiftUI
             await withTaskGroup(of: (String, String?).self) { group in
                 for (source, provider) in sourceProviders {
                     group.addTask {
-                        let client = EngineClient()
+                        let client = EngineClient(configurationOnly: true)
                         do {
                             let method = provider == "antigravity" ? "agyAuth.reconcile" : "codexAuth.reconcile"
                             let prefix = provider + ":"
@@ -37,7 +37,7 @@ import SwiftUI
                 for await (source, error) in group {
                     guard revision == generation else { continue }
                     checking.remove(source)
-                    if let error { errors.append((rows.first { $0.sourceId == source }?.machineName ?? source) + "：" + error) }
+                    if let error { errors.append((rows.first { $0.sourceId == source }?.displayMachine ?? source) + "：" + error) }
                     do {
                         let saved: Settings = try await reader.call("settings.get")
                         guard revision == generation, !Task.isCancelled else { continue }
@@ -81,7 +81,7 @@ struct AccountTargetsView: View {
                     ForEach(targets.rows) { target in
                         HStack {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(target.machineName).font(AppFont.section)
+                                Text(target.displayMachine).font(AppFont.section)
                                 Text(target.path).font(AppFont.secondary).textSelection(.enabled)
                                 Text(L(target.reason ?? (target.current == true ? L("正在使用") : target.credential == true ? L("已登录，尚未选用") : target.credential == false ? L("未登录") : L("登录状态待确认")))).foregroundStyle(.secondary)
                                 if let reason = target.draftReason { Text(L(reason)).font(AppFont.secondary).foregroundStyle(Palette.warn) }

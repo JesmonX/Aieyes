@@ -44,7 +44,7 @@ struct AntigravityLoginView: View {
         let _ = interfaceLanguage;
         VStack(alignment: .leading, spacing: 18) {
             Text(L("Antigravity 登录")).font(AppFont.title)
-            Text(source.name).font(AppFont.section)
+            Text(source.displayName).font(AppFont.section)
             Text(L("读取机器现有登录，或通过浏览器授权。凭据保存在登录机器。")).font(AppFont.secondary).foregroundStyle(.secondary)
             HStack { if active { ProgressView().controlSize(.small) }; Text(L(status?.message ?? L("准备检查…"))).textSelection(.enabled) }
             if let identity = status?.identity { Text(identity.summary).textSelection(.enabled).foregroundStyle(status?.current == false ? Palette.warn : Color.primary) }

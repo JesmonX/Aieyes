@@ -142,6 +142,7 @@ macOS 在发现默认 Claude 目录后的首次启动请求 `Claude Code-credent
 - `copilot -p` 会写入固定的 `system.message`（“You are running in non-interactive mode…”），据此判为 headless 并排除；交互 TUI 会话没有这条消息，照常计入（两者都已用真实 CLI 端到端核实）。argv 规则见 [Headless 规则](headless-rules.md)。
 - 未登录时运行 `copilot` 只留下没有 `events.jsonl` 的会话目录（只有 `workspace.yaml`），不计为会话；`config.json` 只有 `firstLaunchAt`，没有令牌。
 - 用量：每次模型调用一条 `session.usage_record`，`inputTokens` 视为包含缓存读写；BYOK 调用同样计入本地 Token。
+- 旧版 CLI 的 `session.shutdown.data.modelMetrics` 按模型、按退出时间计入热力图。两次退出之间已有逐次用量的模型跳过汇总。每条汇总算一个用量事件，无法还原每次请求的日期。仅有工具活动时不推算 Token。
 - `session-store.db` 的 `sessions.host_type` 是仓库托管方（有 GitHub 远端时为 `github`，没有远端时为空），不表示宿主或无头运行，因此不参与判定。
 - SSH 观察器与远端历史只传生命周期和计量字段（`scripts/session_remote.py`、`scripts/remote_history.py`），与本机解析共用同一份 fixture 测试。
 - 没有识别到登录时，在 Agent 设置里为 Copilot 选择机器即可读取会话。

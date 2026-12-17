@@ -175,6 +175,12 @@ button.quota-tile:is(:hover,:focus-visible) .ring-swap-time { display:none; }
 
 .estimate-row > strong { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:2px 8px; }
 .estimate-row > strong > span { max-width:100%; overflow-wrap:anywhere; }
+/* Give the amounts a full row when the weekly pair cannot fit beside the title. */
+@container (max-width: 23em) {
+  .estimate-row[data-estimate] { row-gap:2px; }
+  .estimate-row[data-estimate] > strong { grid-row:2; grid-column:1 / -1; font-size:min(var(--font-secondary), 7.5cqi); }
+  .estimate-row[data-estimate] > svg:last-child { grid-column:4; grid-row:1; }
+}
 
 .period-heading { display:flex; align-items:baseline; gap:4px; justify-content:space-between; color:var(--muted); }
 .period-heading > span { flex-shrink:0; }

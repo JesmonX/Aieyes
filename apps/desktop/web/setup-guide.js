@@ -55,7 +55,7 @@
     const rows = sources().filter((s) => s.provider !== 'deepseek' && relevantSource(s)).map((s) => {
       const status = snapshot()?.sources?.find((r) => r.id === s.id)?.status;
       const enabled = AieyesUI.sourceEnabled(settings(), s);
-      const result = row((providers[s.provider] ?? s.provider) + ' · ' + machineName(s.hostId || 'local') + ' · ' + s.name, AieyesI18n.t("同步记录以验证日志采集"), { provider: s.provider, section: 'machines' }, 'pending', 'pending');
+      const result = row((providers[s.provider] ?? s.provider) + ' · ' + machineName(s.hostId || 'local') + ' · ' + AieyesUI.sourceDisplayName(s), AieyesI18n.t("同步记录以验证日志采集"), { provider: s.provider, section: 'machines' }, 'pending', 'pending');
       if (!enabled) Object.assign(result, { text: AieyesI18n.t("检查机器、采集开关和目录绑定"), level: 'warn', status: 'missing' });else
       if (AieyesUI.syncFailure(status)) Object.assign(result, { text: AieyesI18n.t("检查日志目录和机器连接"), level: 'warn', status: 'collectionFailed' });else
       if (status?.updatedAt > 0) Object.assign(result, { text: AieyesI18n.t("上次日志采集已完成"), level: 'ok', status: 'collected', updatedAt: status.updatedAt });
@@ -70,7 +70,7 @@
     if (scene() !== 'ssh') {
       const modes = { system: AieyesI18n.t("跟随系统代理"), direct: AieyesI18n.t("直连"), custom: AieyesI18n.t("指定代理") };
       rows.push(row(AieyesI18n.t("本机应用网络"), AieyesI18n.t("{0} · 可测试出站连接", modes[settings().proxy?.mode] ?? AieyesI18n.t("跟随系统代理")), general('network')));
-      for (const s of sources().filter((s) => !s.hostId && s.proxy && s.proxy.mode !== 'inherit')) rows.push(row((providers[s.provider] ?? s.provider) + ' · ' + s.name, AieyesI18n.t("此目录使用独立代理设置"), { provider: s.provider, section: 'machines' }, 'info', 'custom'));
+      for (const s of sources().filter((s) => !s.hostId && s.proxy && s.proxy.mode !== 'inherit')) rows.push(row((providers[s.provider] ?? s.provider) + ' · ' + AieyesUI.sourceDisplayName(s), AieyesI18n.t("此目录使用独立代理设置"), { provider: s.provider, section: 'machines' }, 'info', 'custom'));
     }
     if (scene() !== 'local') {
       if (!settings().hosts.length) rows.push(row(AieyesI18n.t("SSH 服务器"), AieyesI18n.t("添加服务器后配置账户网络"), { category: 'hosts' }, 'pending', 'missing'));

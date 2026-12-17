@@ -645,8 +645,9 @@ fn scan_file(
                         malformed += 1;
                         retry.get_or_insert((start, before));
                     }
-                    if source.provider == "grok" && v.get("method").is_some() {
-                        for event in crate::native_agents::grok_events(source, &v) {
+                    if let Some(events) = crate::native_agents::batch_events(source, &mut state, &v)
+                    {
+                        for event in events {
                             if store.put_event(&event, prices, settings)? {
                                 inserted += 1;
                             }

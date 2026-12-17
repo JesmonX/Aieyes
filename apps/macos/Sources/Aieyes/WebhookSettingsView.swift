@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Sustained CPU or memory alerts for monitored hosts, shown with the other notification settings.
 struct ServerAlertSettingsSection: View {
-    @ObservedObject var model: AppModel
+    @SurfaceModel var model: AppModel
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     private static let durations = [60, 180, 300, 600, 900, 1800]
     private var preferences: ServerAlertSettings { model.settingsDraft.serverAlerts ?? ServerAlertSettings() }
@@ -36,8 +36,8 @@ struct ServerAlertSettingsSection: View {
 
 /// Webhook receivers and the events sent to them, under Settings → General → Webhook.
 struct WebhookSettingsView: View {
-    @ObservedObject var model: AppModel
-    @ObservedObject var service: OutboundEventService
+    @SurfaceModel var model: AppModel
+    @SurfaceObserved var service: OutboundEventService
     @State private var editor: WebhookTarget?
     @State private var adding = false
     @State private var removing: WebhookTarget?

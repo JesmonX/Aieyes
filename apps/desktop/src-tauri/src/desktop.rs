@@ -2069,7 +2069,7 @@ fn set_quota_ring(app: &AppHandle, ring: Option<&MenuRing>) {
                 changes.0,
                 changes.1,
                 state.snapshot.phase(),
-                state.snapshot.summary(),
+                state.snapshot.summary_in(crate::localization::language()),
             )
         })
     else {
@@ -2228,7 +2228,12 @@ fn project_pet(state: &ShellState) -> aieyes_core::pets::PetState {
         serde_json::from_value(state.pet_asset["pet"].clone()).ok();
     let digimon: Option<aieyes_core::digimon::DigimonStatus> =
         serde_json::from_value(state.digimon_status.clone()).ok();
-    aieyes_core::pets::project_for_pet(&state.snapshot, imported.as_ref(), digimon.as_ref())
+    aieyes_core::pets::project_localized(
+        &state.snapshot,
+        imported.as_ref(),
+        digimon.as_ref(),
+        crate::localization::language(),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2273,13 +2278,13 @@ fn update(
     if unchanged && !new_tray && previous_tray == desktop.tray_available.load(Ordering::Relaxed) {
         return;
     }
-    let summary = snapshot.summary();
+    let summary = snapshot.summary_in(crate::localization::language());
     let (text_changed, phase_changed) = desktop
         .state
         .lock()
         .map(|state| {
             (
-                state.snapshot.summary() != summary,
+                state.snapshot.summary_in(crate::localization::language()) != summary,
                 state.snapshot.phase() != snapshot.phase(),
             )
         })
@@ -2457,7 +2462,7 @@ pub fn desktop_appearance(
             .state::<Desktop>()
             .state
             .lock()
-            .map(|state| state.snapshot.summary())
+            .map(|state| state.snapshot.summary_in(crate::localization::language()))
             .unwrap_or_default();
         tray_set_summary(&app, summary);
     }
@@ -2604,7 +2609,7 @@ pub fn desktop_info(app: AppHandle) -> Result<Value, String> {
         "orbitAgent": state.orbit_agent,
         "orbitAuto": state.orbit_is_auto(),
         "orbitPreferredSession": state.orbit_preferred_session,
-        "summary": crate::localization::text(&state.snapshot.summary()), "phase": state.snapshot.phase(), "activeCount": state.snapshot.active_count(),
+        "summary": state.snapshot.summary_in(crate::localization::language()), "phase": state.snapshot.phase(), "activeCount": state.snapshot.active_count(),
         "sources": state.snapshot.sources, "sessions": state.snapshot.sessions, "unavailable": state.snapshot.unavailable, "page": state.page,
         "hidden": state.hidden, "panelOpen": state.panel, "panelPinned": state.pin,
         "showCount": state.preferences.show_count, "panelPage": state.panel_page, "nativePet": cfg!(any(windows, target_os = "linux")),

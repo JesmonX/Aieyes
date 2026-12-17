@@ -23,6 +23,17 @@ assert.equal(createLocale(['zh-CN'], 'en').language, 'en');
 
 const locale = createLocale(['en-US']);
 locale.apply('en');
+const uiContext = vm.createContext({window: {AieyesContract: {providers: {codex: 'Codex'}}}, AieyesI18n: locale});
+vm.runInContext(fs.readFileSync(path.join(web, 'ui-state.js'), 'utf8'), uiContext);
+const ui = uiContext.window.AieyesUI;
+const localSource = {provider: 'codex', name: 'Codex · 本机'};
+assert.equal(ui.sourceDisplayName(localSource), 'Codex · Local');
+assert.equal(ui.sourceDisplayName({...localSource, hostId: 'ssh'}), 'Codex · 本机');
+assert.equal(ui.sourceDisplayName({...localSource, name: '我的本机'}), '我的本机');
+for (const field of ['machine', 'machineName', 'target']) {
+  assert.equal(ui.machineLabel({machineId: 'local', [field]: '本机'}), 'Local');
+  assert.equal(ui.machineLabel({machineId: 'ssh', [field]: '本机'}), '本机');
+}
 assert.equal(locale.t('剩余 {0}', '用户 {1}'), '用户 {1} remaining');
 assert.equal(locale.message('3 个活跃会话'), '3 active sessions');
 assert.equal(locale.message('/Users/用户/设置.json'), '/Users/用户/设置.json');
@@ -31,6 +42,8 @@ assert.equal(locale.t('{0} 个账户', 1), '1 account');
 assert.equal(locale.t('{0} 个账户', 2), '2 accounts');
 assert.equal(locale.t('{0}', '设置'), '设置');
 locale.apply('zh-CN');
+assert.equal(ui.sourceDisplayName(localSource), 'Codex · 本机');
+assert.equal(ui.machineLabel({machineId: 'local', machine: 'Local'}), '本机');
 assert.equal(locale.message('用户 {1} remaining'), '剩余 用户 {1}');
 assert.equal(locale.message('3 active sessions'), '3 个活跃会话');
 assert.equal(locale.t('剩余 {0}', '42%'), '剩余 42%');
@@ -126,6 +139,15 @@ function populate() {
         assert.deepEqual(errors, []);
       }
       await audit('overview');
+      const sessionCopy = await page.evaluate(() => {
+        const session = {id: 'local-1', provider: 'codex', machineId: 'local', machine: '本机', phase: 'needsInput', updatedAt: Date.now() / 1000};
+        renderLiveSessions({sessions: [session, {...session, id: 'local-2', phase: 'working'}]});
+        const copy = document.querySelector('#live-sessions').textContent;
+        renderLiveSessions({sessions: []});
+        return copy;
+      });
+      assert.match(sessionCopy, /Codex · Local/);
+      assert.doesNotMatch(sessionCopy, /[\u3400-\u9fff]/);
       assert.match(await page.locator('.quota-name').first().innerText(), /中文账户 token/);
       assert.match(await page.locator('.quota-identity-note').first().innerText(), /Read failed/);
       const width = await page.locator('.quota-card').first().evaluate(el => el.getBoundingClientRect().width);

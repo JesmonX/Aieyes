@@ -1,0 +1,2213 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Aieyes macOS 性能深度调研与优化方案报告</title>
+<style>
+  :root {
+    --bg: #f5f6f8;
+    --bg-elevated: #ffffff;
+    --bg-subtle: #eef0f4;
+    --bg-code: #f1f3f7;
+    --border: rgba(15, 23, 42, 0.09);
+    --border-strong: rgba(15, 23, 42, 0.16);
+    --text: #111827;
+    --text-secondary: #4b5563;
+    --text-muted: #6b7280;
+    --accent: #4f46e5;
+    --accent-soft: rgba(79, 70, 229, 0.10);
+    --p0: #dc2626;
+    --p0-bg: rgba(220, 38, 38, 0.10);
+    --p1: #d97706;
+    --p1-bg: rgba(217, 119, 6, 0.12);
+    --p2: #2563eb;
+    --p2-bg: rgba(37, 99, 235, 0.10);
+    --ok: #059669;
+    --ok-bg: rgba(5, 150, 105, 0.11);
+    --purple: #7c3aed;
+    --cyan: #0891b2;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+    --shadow-md: 0 6px 24px rgba(15, 23, 42, 0.06);
+    --radius-lg: 16px;
+    --radius-md: 12px;
+    --radius-sm: 8px;
+    --sidebar-w: 256px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --font-mono: "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+  }
+
+  [data-theme="dark"] {
+    --bg: #0c0f16;
+    --bg-elevated: #141923;
+    --bg-subtle: #1b2230;
+    --bg-code: #0f141d;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.15);
+    --text: #f3f4f6;
+    --text-secondary: #b4bcc9;
+    --text-muted: #848e9f;
+    --accent: #818cf8;
+    --accent-soft: rgba(129, 140, 248, 0.16);
+    --p0: #f87171;
+    --p0-bg: rgba(248, 113, 113, 0.15);
+    --p1: #fbbf24;
+    --p1-bg: rgba(251, 191, 36, 0.15);
+    --p2: #60a5fa;
+    --p2-bg: rgba(96, 165, 250, 0.15);
+    --ok: #34d399;
+    --ok-bg: rgba(52, 211, 153, 0.14);
+    --purple: #a78bfa;
+    --cyan: #22d3ee;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+    --shadow-md: 0 10px 30px rgba(0, 0, 0, 0.35);
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 14.5px;
+    line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Layout */
+  .app-shell {
+    display: grid;
+    grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+    min-height: 100vh;
+  }
+
+  .sidebar {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    overflow-y: auto;
+    padding: 24px 16px 32px;
+    background: var(--bg-elevated);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 8px 6px;
+  }
+  .brand-mark {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    background: linear-gradient(135deg, #4f46e5, #06b6d4);
+    display: grid;
+    place-items: center;
+    color: #fff;
+    font-weight: 700;
+    font-size: 15px;
+    box-shadow: 0 4px 12px rgba(79, 70, 229, 0.28);
+    flex-shrink: 0;
+  }
+  .brand-title {
+    font-size: 14.5px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    line-height: 1.25;
+  }
+  .brand-sub {
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+
+  .nav-group-label {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-muted);
+    padding: 0 10px 6px;
+  }
+
+  .nav-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .nav-link {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    color: var(--text-secondary);
+    text-decoration: none;
+    font-size: 13px;
+    font-weight: 500;
+    transition: background 0.15s, color 0.15s;
+  }
+  .nav-link:hover {
+    background: var(--bg-subtle);
+    color: var(--text);
+  }
+  .nav-link.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .nav-pill {
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-variant-numeric: tabular-nums;
+  }
+  .pill-p0 { background: var(--p0-bg); color: var(--p0); }
+  .pill-p1 { background: var(--p1-bg); color: var(--p1); }
+  .pill-p2 { background: var(--p2-bg); color: var(--p2); }
+
+  .sidebar-footer {
+    margin-top: auto;
+    padding: 12px 10px 0;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .theme-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding: 8px 12px;
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    background: var(--bg-subtle);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 0.15s, transform 0.1s;
+  }
+  .theme-toggle:hover { border-color: var(--accent); }
+
+  .env-meta {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    line-height: 1.5;
+  }
+
+  /* Main content */
+  .main {
+    padding: 36px 44px 80px;
+    max-width: 1220px;
+    width: 100%;
+    margin: 0 auto;
+  }
+
+  /* Hero */
+  .hero {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 30px 34px;
+    box-shadow: var(--shadow-md);
+    position: relative;
+    overflow: hidden;
+    margin-bottom: 28px;
+  }
+  .hero::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 4px;
+    background: linear-gradient(90deg, var(--p0), var(--p1), var(--accent), var(--ok));
+  }
+  .hero-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    background: var(--bg-subtle);
+    color: var(--text-secondary);
+    border: 1px solid var(--border);
+  }
+  .tag.accent { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+  .tag.ok { background: var(--ok-bg); color: var(--ok); border-color: transparent; }
+  .hero h1 {
+    margin: 0 0 10px;
+    font-size: 27px;
+    font-weight: 750;
+    letter-spacing: -0.025em;
+    line-height: 1.25;
+  }
+  .hero-desc {
+    margin: 0;
+    color: var(--text-secondary);
+    max-width: 82ch;
+    font-size: 14.5px;
+  }
+
+  /* KPI Grid */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 16px;
+    margin-bottom: 28px;
+  }
+  .kpi-card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 18px 20px;
+    box-shadow: var(--shadow-sm);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .kpi-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .kpi-label {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+  .kpi-delta {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--ok-bg);
+    color: var(--ok);
+    font-variant-numeric: tabular-nums;
+  }
+  .kpi-value {
+    font-size: 26px;
+    font-weight: 750;
+    letter-spacing: -0.03em;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.1;
+  }
+  .kpi-value.danger { color: var(--p0); }
+  .kpi-value.warn { color: var(--p1); }
+  .kpi-target {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .kpi-bar {
+    height: 6px;
+    background: var(--bg-subtle);
+    border-radius: 999px;
+    overflow: hidden;
+    position: relative;
+  }
+  .kpi-bar-current {
+    height: 100%;
+    border-radius: 999px;
+    opacity: 0.28;
+    position: absolute;
+    inset: 0 auto 0 0;
+  }
+  .kpi-bar-target {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--ok);
+    position: absolute;
+    inset: 0 auto 0 0;
+  }
+  .kpi-foot {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    line-height: 1.45;
+  }
+
+  /* Sections */
+  section {
+    margin-bottom: 36px;
+    scroll-margin-top: 24px;
+  }
+  .section-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 16px;
+    flex-wrap: wrap;
+  }
+  .section-title {
+    margin: 0;
+    font-size: 19px;
+    font-weight: 720;
+    letter-spacing: -0.015em;
+  }
+  .section-sub {
+    margin: 3px 0 0;
+    font-size: 13px;
+    color: var(--text-muted);
+  }
+
+  /* Cards & Charts */
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px;
+  }
+  .panel {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 22px 24px;
+    box-shadow: var(--shadow-sm);
+  }
+  .panel-title {
+    margin: 0 0 4px;
+    font-size: 15px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .panel-sub {
+    margin: 0 0 16px;
+    font-size: 12.5px;
+    color: var(--text-muted);
+  }
+
+  /* Stacked bar chart */
+  .stacked-track {
+    display: flex;
+    height: 28px;
+    border-radius: 8px;
+    overflow: hidden;
+    gap: 2px;
+    margin-bottom: 14px;
+    background: var(--bg-subtle);
+  }
+  .stacked-seg {
+    height: 100%;
+    transition: opacity 0.15s;
+    position: relative;
+  }
+  .stacked-seg:hover { opacity: 0.82; }
+  .legend-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 16px;
+  }
+  .legend-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12.5px;
+  }
+  .legend-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 3px;
+    flex-shrink: 0;
+  }
+  .legend-name {
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .legend-val {
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  /* Bar list */
+  .bar-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .bar-row {
+    display: grid;
+    grid-template-columns: 170px minmax(0, 1fr) 86px;
+    align-items: center;
+    gap: 12px;
+    font-size: 12.5px;
+  }
+  .bar-name {
+    font-weight: 550;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .bar-name code {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--text);
+  }
+  .bar-track {
+    height: 14px;
+    background: var(--bg-subtle);
+    border-radius: 6px;
+    overflow: hidden;
+    position: relative;
+  }
+  .bar-fill {
+    height: 100%;
+    border-radius: 6px;
+  }
+  .bar-fill-dead {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: repeating-linear-gradient(
+      -45deg,
+      rgba(220, 38, 38, 0.72),
+      rgba(220, 38, 38, 0.72) 5px,
+      rgba(220, 38, 38, 0.42) 5px,
+      rgba(220, 38, 38, 0.42) 10px
+    );
+  }
+  .bar-metric {
+    text-align: right;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  /* Process matrix */
+  .proc-grid {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 6px;
+    margin-top: 12px;
+  }
+  .proc-cell {
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 6px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+  .proc-cell.hot {
+    background: var(--p0-bg);
+    border-color: rgba(220, 38, 38, 0.28);
+  }
+  .proc-cell.warm {
+    background: var(--p1-bg);
+    border-color: rgba(217, 119, 6, 0.28);
+  }
+  .proc-pid {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--text-muted);
+  }
+  .proc-mb {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text);
+  }
+
+  /* Causal flow SVG */
+  .diagram-wrap {
+    width: 100%;
+    overflow-x: auto;
+  }
+  .diagram-wrap svg {
+    width: 100%;
+    min-width: 760px;
+    height: auto;
+    display: block;
+  }
+
+  /* Filter tabs */
+  .filter-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .filter-btn {
+    border: 1px solid var(--border-strong);
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    padding: 6px 13px;
+    border-radius: 999px;
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .filter-btn:hover { border-color: var(--accent); color: var(--text); }
+  .filter-btn.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+
+  /* Issue Cards */
+  .issue-list {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .issue-card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-sm);
+    overflow: hidden;
+    transition: border-color 0.15s;
+  }
+  .issue-card[data-severity="p0"] { border-left: 4px solid var(--p0); }
+  .issue-card[data-severity="p1"] { border-left: 4px solid var(--p1); }
+  .issue-card[data-severity="p2"] { border-left: 4px solid var(--p2); }
+  .issue-card.hidden { display: none; }
+
+  .issue-header {
+    padding: 18px 22px;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 14px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .issue-header:hover { background: rgba(127, 127, 127, 0.03); }
+  .issue-head-main {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    min-width: 0;
+  }
+  .issue-meta-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .sev-badge {
+    font-size: 11px;
+    font-weight: 750;
+    padding: 2px 8px;
+    border-radius: 6px;
+    letter-spacing: 0.02em;
+  }
+  .sev-p0 { background: var(--p0-bg); color: var(--p0); }
+  .sev-p1 { background: var(--p1-bg); color: var(--p1); }
+  .sev-p2 { background: var(--p2-bg); color: var(--p2); }
+
+  .impact-badge {
+    font-size: 11.5px;
+    font-weight: 650;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: var(--bg-subtle);
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+  .issue-title {
+    margin: 0;
+    font-size: 15.5px;
+    font-weight: 700;
+    line-height: 1.35;
+  }
+  .chevron {
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    background: var(--bg-subtle);
+    display: grid;
+    place-items: center;
+    color: var(--text-muted);
+    flex-shrink: 0;
+    transition: transform 0.2s;
+    font-size: 12px;
+  }
+  .issue-card.collapsed .chevron { transform: rotate(-90deg); }
+  .issue-card.collapsed .issue-body { display: none; }
+
+  .issue-body {
+    padding: 0 22px 22px;
+    border-top: 1px solid var(--border);
+  }
+  .issue-columns {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+    margin-top: 16px;
+  }
+  .issue-block {
+    background: var(--bg-subtle);
+    border-radius: var(--radius-md);
+    padding: 14px 16px;
+    border: 1px solid var(--border);
+  }
+  .issue-block.solution {
+    background: var(--ok-bg);
+    border-color: rgba(5, 150, 105, 0.22);
+  }
+  .issue-block h4 {
+    margin: 0 0 8px;
+    font-size: 12px;
+    font-weight: 750;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-secondary);
+  }
+  .issue-block.solution h4 { color: var(--ok); }
+  .issue-block ul {
+    margin: 0;
+    padding-left: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--text-secondary);
+  }
+  .issue-block li strong { color: var(--text); }
+
+  .file-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 14px;
+  }
+  .file-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    padding: 4px 9px;
+    border-radius: 6px;
+    background: var(--bg-code);
+    border: 1px solid var(--border);
+    color: var(--accent);
+    text-decoration: none;
+  }
+  .file-chip:hover {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+
+  pre.code-box {
+    margin: 12px 0 0;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: var(--bg-code);
+    border: 1px solid var(--border);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.55;
+    overflow-x: auto;
+    color: var(--text);
+  }
+
+  /* Benchmark table */
+  .bench-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+  .bench-card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 16px 18px;
+    box-shadow: var(--shadow-sm);
+  }
+  .bench-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+  .bench-title {
+    font-size: 13.5px;
+    font-weight: 700;
+  }
+  .speedup {
+    font-size: 12px;
+    font-weight: 750;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: var(--ok-bg);
+    color: var(--ok);
+    font-variant-numeric: tabular-nums;
+  }
+  .bench-row {
+    display: grid;
+    grid-template-columns: 74px minmax(0, 1fr) 92px;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+    margin-top: 7px;
+  }
+  .bench-lbl { color: var(--text-muted); font-weight: 600; }
+  .bench-val { text-align: right; font-family: var(--font-mono); font-weight: 650; }
+
+  /* Table */
+  .table-wrap {
+    overflow-x: auto;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-sm);
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  th, td {
+    padding: 12px 16px;
+    text-align: left;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  th {
+    font-size: 11.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+    background: var(--bg-subtle);
+  }
+  tr:last-child td { border-bottom: none; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; font-family: var(--font-mono); }
+
+  /* Roadmap */
+  .roadmap-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 18px;
+  }
+  .phase-card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 20px 22px;
+    box-shadow: var(--shadow-sm);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .phase-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .phase-badge {
+    font-size: 11.5px;
+    font-weight: 750;
+    padding: 3px 10px;
+    border-radius: 999px;
+  }
+  .phase-1 .phase-badge { background: var(--p0-bg); color: var(--p0); }
+  .phase-2 .phase-badge { background: var(--p1-bg); color: var(--p1); }
+  .phase-3 .phase-badge { background: var(--accent-soft); color: var(--accent); }
+  .phase-days { font-size: 12px; color: var(--text-muted); font-weight: 600; }
+  .phase-title { margin: 0; font-size: 16px; font-weight: 720; }
+  .phase-list {
+    margin: 0;
+    padding-left: 17px;
+    font-size: 13px;
+    color: var(--text-secondary);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .phase-gains {
+    margin-top: auto;
+    padding-top: 12px;
+    border-top: 1px dashed var(--border-strong);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ok);
+  }
+
+  /* Decision Box */
+  .decision-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
+  .decision-card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 16px 18px;
+  }
+  .decision-num {
+    font-size: 11px;
+    font-weight: 750;
+    color: var(--accent);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    margin-bottom: 4px;
+  }
+  .decision-q {
+    margin: 0 0 6px;
+    font-size: 14px;
+    font-weight: 700;
+  }
+  .decision-desc {
+    margin: 0;
+    font-size: 12.8px;
+    color: var(--text-secondary);
+  }
+
+  code.inline {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: var(--bg-code);
+    border: 1px solid var(--border);
+    color: var(--text);
+  }
+
+  @media (max-width: 1080px) {
+    .app-shell { grid-template-columns: 1fr; }
+    .sidebar { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
+    .main { padding: 24px 18px 60px; }
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .grid-2, .issue-columns, .bench-grid, .roadmap-grid, .decision-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="app-shell">
+
+  <!-- Sticky Navigation Sidebar -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">Ai</div>
+      <div>
+        <div class="brand-title">Aieyes macOS 性能报告</div>
+        <div class="brand-sub">v0.2.31 实测剖析与优化方案</div>
+      </div>
+    </div>
+
+    <div>
+      <div class="nav-group-label">报告导览</div>
+      <ul class="nav-list">
+        <li><a class="nav-link active" href="#overview"><span>执行摘要与核心指标</span></a></li>
+        <li><a class="nav-link" href="#visuals"><span>实测剖析图表</span></a></li>
+        <li><a class="nav-link" href="#causal"><span>瓶颈因果架构图</span></a></li>
+        <li><a class="nav-link" href="#issues"><span>分级性能问题详情</span><span class="nav-pill pill-p0">11 项</span></a></li>
+        <li><a class="nav-link" href="#benchmarks"><span>微基准与 SQLite 验证</span></a></li>
+        <li><a class="nav-link" href="#roadmap"><span>分阶段实施路线图</span></a></li>
+        <li><a class="nav-link" href="#decisions"><span>待确认决策与验收标准</span></a></li>
+      </ul>
+    </div>
+
+    <div>
+      <div class="nav-group-label">问题快速定位</div>
+      <ul class="nav-list">
+        <li><a class="nav-link" href="#p0-1"><span>P0-1 离屏 SwiftUI 布局风暴</span><span class="nav-pill pill-p0">51.5%</span></a></li>
+        <li><a class="nav-link" href="#p0-2"><span>P0-2 21 个核心进程与连接</span><span class="nav-pill pill-p0">484MB</span></a></li>
+        <li><a class="nav-link" href="#p0-3"><span>P0-3 三屏菜单栏位图重绘</span><span class="nav-pill pill-p0">7.7%</span></a></li>
+        <li><a class="nav-link" href="#p1-1"><span>P1-1 SQLite 91.8% 死空间</span><span class="nav-pill pill-p1">1.57GB</span></a></li>
+        <li><a class="nav-link" href="#p1-2"><span>P1-2 1s 会话扫描与写锁</span><span class="nav-pill pill-p1">16.7%</span></a></li>
+        <li><a class="nav-link" href="#p1-3"><span>P1-3 桌宠大图与主线程阻塞</span><span class="nav-pill pill-p1">144MB</span></a></li>
+        <li><a class="nav-link" href="#p2-1"><span>P2 热路径与包体（5 项）</span><span class="nav-pill pill-p2">235×</span></a></li>
+      </ul>
+    </div>
+
+    <div class="sidebar-footer">
+      <button class="theme-toggle" id="themeToggle" type="button">
+        <span id="themeLabel">外观模式</span>
+        <span id="themeIcon">◐</span>
+      </button>
+      <div class="env-meta">
+        <div><strong>采集环境</strong>：macOS 26.7.1 (25G241)</div>
+        <div><strong>硬件</strong>：x86_64 12C · 16 GB · 3×2560px</div>
+        <div><strong>采集工具</strong>：sample / footprint / heap / lsof / dbstat</div>
+        <div><strong>采样日期</strong>：2026-12-17</div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main Report Area -->
+  <main class="main">
+
+    <!-- Hero -->
+    <header class="hero" id="overview">
+      <div class="hero-badges">
+        <span class="tag accent">macOS 原生版深度性能审计</span>
+        <span class="tag">版本 v0.2.31 (106)</span>
+        <span class="tag ok">已按审查意见修订并安全实施 · 验证通过</span>
+      </div>
+      <h1>Aieyes macOS 性能瓶颈挖掘与分级优化方案</h1>
+      <p class="hero-desc">
+        在主窗口已关闭（<code class="inline">onscreen=0</code>）、仅菜单栏弹窗与桌宠常驻的真实静置场景下，初版审计记录了主进程与 21 个 <code class="inline">aieyes-core</code> 子进程的高 CPU、内存与 SQLite 页内碎片基线。经代码级严格审查纠偏后，已完成 <strong>5 组无回归安全优化</strong> 并全部通过 <strong>138 项 Rust 单元测试 + 10 项 macOS 原生验证套件 + 6 项专项像素/空闲回收校验</strong>。
+      </p>
+    </header>
+
+    <!-- Post-Review Implementation Status -->
+    <section class="card" style="margin-bottom: 24px; border-left: 4px solid var(--ok);">
+      <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+        <strong style="font-size:15px;">✅ 审查纠偏与安全落地摘要（以本栏为准）</strong>
+        <span class="tag ok">Rust 138/138 · Swift 10/10 · 专项 6/6</span>
+      </div>
+      <ul style="margin:0; padding-left:20px; display:grid; gap:6px; font-size:13.5px;">
+        <li><strong>已安全实施</strong>：① SwiftUI 离屏订阅隔离（<code class="inline">SettingsSearchScope</code> 仅订阅 <code class="inline">$settingsSearchRequest</code>、通用 <code class="inline">@SurfaceObserved</code>、<code class="inline">SurfaceTimeline</code> 非活跃冻结日期、<code class="inline">SymbolSegmentedControl</code>/<code class="inline">QuotaStylePicker</code> 幂等更新、<code class="inline">Format</code> 日期/额度格式化缓存）；② 桌宠 GPU <code class="inline">CATransform3D</code> 镜像与按需 1-Bpp <code class="inline">alphaOnly</code> 像素精确命中掩码（200 次 12×256×256 镜像仅 <strong>1.50 ms</strong>，0 次重启关键帧）；③ 锁屏状态通知缓存 + 60s 自愈（<code class="inline">deliver()</code> 保留两次实时 <code class="inline">CGSessionCopyCurrentDictionary()</code> 门控）；④ 向后兼容的 <code class="inline">--no-background-workers</code> 与辅助 <code class="inline">EngineClient</code> 优雅 EOF 空闲回收（不破坏 <code class="inline">stop()</code> 隔离与 OAuth 登录进程）；⑤ 归档双态 <code class="inline">(account_key, id)</code> 索引、<code class="inline">storage::maintain</code> 页内碎片检测集成、以及 <code class="inline">session_interaction</code>/<code class="inline">channels::db</code> 空闲轮询跳过 <code class="inline">BEGIN IMMEDIATE</code> 写锁。</li>
+        <li><strong>已按审查意见取消/修正</strong>：禁止有损折叠 <code class="inline">codex_account_timeline</code>（保护 <code class="inline">MAX_GAP=300</code> 归因）；保留交互心跳刷新约束（保护 <code class="inline">DESKTOP_APPROVAL_TTL=15</code> 与 <code class="inline">TERMINAL_FRESH=20</code>）；取消定时删除 <code class="inline">.lock</code> 文件（消除 POSIX <code class="inline">flock</code> unlink 竞态）；不直接清空 <code class="inline">detailWindow.contentView</code>（避免重开白屏）；保持默认 <code class="inline">synchronous=FULL</code>；更正“63 条活跃 SQLite 连接”为 SQLite POSIX <code class="inline">fcntl</code> 延迟关闭 FD 机制；下文初版表格中的整机收益数字仅作待对照实验验证的假设目标。</li>
+      </ul>
+    </section>
+
+    <!-- KPI Cards -->
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-top">
+          <span class="kpi-label">主进程静置 CPU（PID 3534）</span>
+          <span class="kpi-delta">目标 -95%</span>
+        </div>
+        <div class="kpi-value danger">42.1%</div>
+        <div class="kpi-target"><span>峰值 75.0%（26m 烧 11m05s）</span><span>目标 &lt; 2%</span></div>
+        <div class="kpi-bar">
+          <div class="kpi-bar-current" style="width:75%; background:var(--p0)"></div>
+          <div class="kpi-bar-target" style="width:4%"></div>
+        </div>
+        <div class="kpi-foot">主线程 51.5% 耗在离屏 <code class="inline">NSDisplayCycleFlush</code> 布局风暴</div>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-top">
+          <span class="kpi-label">整机物理内存（22 进程）</span>
+          <span class="kpi-delta">目标 -84%</span>
+        </div>
+        <div class="kpi-value danger">910.5 MB</div>
+        <div class="kpi-target"><span>主 427 MB + 核心 483.5 MB</span><span>目标 &lt; 150 MB</span></div>
+        <div class="kpi-bar">
+          <div class="kpi-bar-current" style="width:91%; background:var(--p0)"></div>
+          <div class="kpi-bar-target" style="width:15%"></div>
+        </div>
+        <div class="kpi-foot">主进程峰值 537 MB，7 分钟净增 +30 MB（堆对象 211 万个）</div>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-top">
+          <span class="kpi-label">aieyes-core 进程与连接</span>
+          <span class="kpi-delta">目标 -95%</span>
+        </div>
+        <div class="kpi-value warn">21 进程</div>
+        <div class="kpi-target"><span>63 条 SQLite 连接 · 42 PIPE</span><span>目标 1 进程</span></div>
+        <div class="kpi-bar">
+          <div class="kpi-bar-current" style="width:100%; background:var(--p1)"></div>
+          <div class="kpi-bar-target" style="width:5%"></div>
+        </div>
+        <div class="kpi-foot">核心后台合计消耗 ~22% 持续 CPU（PID 3543/4156 峰值 43%）</div>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-top">
+          <span class="kpi-label">数据库 + WAL 磁盘体积</span>
+          <span class="kpi-delta">目标 -71%</span>
+        </div>
+        <div class="kpi-value warn">1.57 GB</div>
+        <div class="kpi-target"><span>DB 1.43 GB + WAL 144 MB</span><span>目标 ~450 MB</span></div>
+        <div class="kpi-bar">
+          <div class="kpi-bar-current" style="width:88%; background:var(--p1)"></div>
+          <div class="kpi-bar-target" style="width:28%"></div>
+        </div>
+        <div class="kpi-foot"><code class="inline">quota_history_rows</code> 死空间率高达 <strong>91.8%</strong>（625 MB 空洞）</div>
+      </div>
+    </div>
+
+    <!-- Visual Analytics -->
+    <section id="visuals">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">实测剖析可视化总览</h2>
+          <p class="section-sub">基于 10 秒 1ms 精度主线程采样、22 进程物理内存扫描与 SQLite <code class="inline">dbstat</code> 真实统计</p>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <!-- Chart 1: Main Thread Breakdown -->
+        <div class="panel">
+          <h3 class="panel-title">
+            <span>主线程 10 秒采样时间分布（PID 3534）</span>
+            <span class="tag" style="color:var(--p0);background:var(--p0-bg)">活跃 79.2%</span>
+          </h3>
+          <p class="panel-sub">共 7,404 采样点；静置状态仅 20.8% 在 RunLoop 休眠，超过一半时间在做无意义布局</p>
+          <div class="stacked-track" role="img" aria-label="主线程 CPU 分布">
+            <div class="stacked-seg" style="width:51.5%;background:#dc2626" title="NSDisplayCycleFlush 布局风暴: 51.5% (3,812)"></div>
+            <div class="stacked-seg" style="width:7.7%;background:#ea580c" title="NSStatusItem 三屏位图重绘: 7.7% (573)"></div>
+            <div class="stacked-seg" style="width:6.1%;background:#d97706" title="MachPort / 窗口服务消息: 6.1% (452)"></div>
+            <div class="stacked-seg" style="width:3.3%;background:#7c3aed" title="Main Dispatch Queue (标题/全屏检查): 3.3% (247)"></div>
+            <div class="stacked-seg" style="width:3.3%;background:#2563eb" title="SwiftUI Observer (PetView / PetLayerImage): 3.3% (245)"></div>
+            <div class="stacked-seg" style="width:7.3%;background:#0891b2" title="CA Display + 异步 Task (ChatChannel / Session): 7.3% (533)"></div>
+            <div class="stacked-seg" style="width:20.8%;background:#9ca3af;opacity:0.45" title="空闲休眠 mach_msg: 20.8% (1,542)"></div>
+          </div>
+          <div class="legend-grid">
+            <div class="legend-item"><span class="legend-left"><span class="dot" style="background:#dc2626"></span><span class="legend-name">NSDisplayCycleFlush 布局</span></span><span class="legend-val">51.5%</span></div>
+            <div class="legend-item"><span class="legend-left"><span class="dot" style="background:#ea580c"></span><span class="legend-name">NSStatusItem _updateReplicants</span></span><span class="legend-val">7.7%</span></div>
+            <div class="legend-item"><span class="legend-left"><span class="dot" style="background:#d97706"></span><span class="legend-name">CFMachPortPerform</span></span><span class="legend-val">6.1%</span></div>
+            <div class="legend-item"><span class="legend-left"><span class="dot" style="background:#7c3aed"></span><span class="legend-name">Main Dispatch Queue</span></span><span class="legend-val">3.3%</span></div>
+            <div class="legend-item"><span class="legend-left"><span class="dot" style="background:#2563eb"></span><span class="legend-name">SwiftUI Observer / PetLayer</span></span><span class="legend-val">3.3%</span></div>
+            <div class="legend-item"><span class="legend-left"><span class="dot" style="background:#0891b2"></span><span class="legend-name">CA Display &amp; Async Tasks</span></span><span class="legend-val">7.3%</span></div>
+            <div class="legend-item"><span class="legend-left"><span class="dot" style="background:#9ca3af"></span><span class="legend-name">Idle (mach_msg 休眠)</span></span><span class="legend-val">20.8%</span></div>
+            <div class="legend-item"><span class="legend-left"><span class="dot" style="background:transparent;border:1px dashed var(--p0)"></span><span class="legend-name">二次 5s 离屏复测活跃度</span></span><span class="legend-val" style="color:var(--p0)">45.6%</span></div>
+          </div>
+        </div>
+
+        <!-- Chart 2: Main App Memory Footprint -->
+        <div class="panel">
+          <h3 class="panel-title">
+            <span>主进程物理内存结构（427 MB / 峰 537 MB）</span>
+            <span class="tag" style="color:var(--p0);background:var(--p0-bg)">+4.3 MB/min</span>
+          </h3>
+          <p class="panel-sub">堆内 211 万个对象（260 MB）+ 未压缩桌宠精灵图（ImageIO 90 MB Dirty）</p>
+          <div class="bar-list">
+            <div class="bar-row">
+              <div class="bar-name">MALLOC_NANO (小对象)</div>
+              <div class="bar-track"><div class="bar-fill" style="width:100%;background:#dc2626"></div></div>
+              <div class="bar-metric">99 MB</div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-name">ImageIO (桌宠位图)</div>
+              <div class="bar-track"><div class="bar-fill" style="width:91%;background:#ea580c"></div></div>
+              <div class="bar-metric">90 MB</div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-name">MALLOC_SMALL (+23MB/7m)</div>
+              <div class="bar-track"><div class="bar-fill" style="width:87%;background:#d97706"></div></div>
+              <div class="bar-metric">86 MB</div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-name">VM_ALLOCATE (untagged)</div>
+              <div class="bar-track"><div class="bar-fill" style="width:53%;background:#7c3aed"></div></div>
+              <div class="bar-metric">52 MB</div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-name">MALLOC_TINY</div>
+              <div class="bar-track"><div class="bar-fill" style="width:49%;background:#2563eb"></div></div>
+              <div class="bar-metric">49 MB</div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-name">MALLOC_LARGE (178 区)</div>
+              <div class="bar-track"><div class="bar-fill" style="width:29%;background:#0891b2"></div></div>
+              <div class="bar-metric">29 MB</div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-name">IOKit / CoreAnimation (1223区)</div>
+              <div class="bar-track"><div class="bar-fill" style="width:22%;background:#6b7280"></div></div>
+              <div class="bar-metric">22 MB</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Chart 3: 21 aieyes-core processes -->
+        <div class="panel">
+          <h3 class="panel-title">
+            <span>21 个常驻 aieyes-core 子进程内存分布</span>
+            <span class="tag" style="color:var(--p1);background:var(--p1-bg)">合计 483.5 MB</span>
+          </h3>
+          <p class="panel-sub">每进程各自持有 3 条 SQLite 连接与独立 Rust 堆缓存（红色：高 CPU 活跃进程；橙色：&gt;30 MB）</p>
+          <div class="proc-grid">
+            <div class="proc-cell hot" title="自动估值/额度通道 · 均 5.8% CPU"><div class="proc-pid">#4156</div><div class="proc-mb">49 MB</div></div>
+            <div class="proc-cell hot" title="会话监控通道 · 均 10.9% / 峰 43% CPU"><div class="proc-pid">#3543</div><div class="proc-mb">46 MB</div></div>
+            <div class="proc-cell hot" title="主桌面 worker (--sync-prices) · 均 3.7% / 峰 38% CPU"><div class="proc-pid">#3537</div><div class="proc-mb">42 MB</div></div>
+            <div class="proc-cell warm"><div class="proc-pid">#3547</div><div class="proc-mb">39 MB</div></div>
+            <div class="proc-cell warm"><div class="proc-pid">#3566</div><div class="proc-mb">36 MB</div></div>
+            <div class="proc-cell warm"><div class="proc-pid">#3541</div><div class="proc-mb">35 MB</div></div>
+            <div class="proc-cell warm"><div class="proc-pid">#3546</div><div class="proc-mb">32 MB</div></div>
+            <div class="proc-cell"><div class="proc-pid">#3544</div><div class="proc-mb">24 MB</div></div>
+            <div class="proc-cell"><div class="proc-pid">#8286</div><div class="proc-mb">21 MB</div></div>
+            <div class="proc-cell"><div class="proc-pid">#8324</div><div class="proc-mb">21 MB</div></div>
+            <div class="proc-cell"><div class="proc-pid">#3592</div><div class="proc-mb">20 MB</div></div>
+            <div class="proc-cell"><div class="proc-pid">#3542</div><div class="proc-mb">20 MB</div></div>
+            <div class="proc-cell"><div class="proc-pid">#8322</div><div class="proc-mb">19 MB</div></div>
+            <div class="proc-cell"><div class="proc-pid">#8317</div><div class="proc-mb">17 MB</div></div>
+            <div class="proc-cell"><div class="proc-pid">#3558</div><div class="proc-mb">17 MB</div></div>
+            <div class="proc-cell"><div class="proc-pid">#3538</div><div class="proc-mb">14 MB</div></div>
+            <div class="proc-cell"><div class="proc-pid">#3564</div><div class="proc-mb">9.3 MB</div></div>
+            <div class="proc-cell"><div class="proc-pid">#3552</div><div class="proc-mb">6.8 MB</div></div>
+            <div class="proc-cell"><div class="proc-pid">#8321</div><div class="proc-mb">5.4 MB</div></div>
+            <div class="proc-cell"><div class="proc-pid">#3545</div><div class="proc-mb">5.3 MB</div></div>
+            <div class="proc-cell"><div class="proc-pid">#8323</div><div class="proc-mb">4.8 MB</div></div>
+          </div>
+          <div style="margin-top:12px;font-size:12px;color:var(--text-muted)">
+            注：PID <code class="inline">8286 / 8317 / 8321 / 8322 / 8323 / 8324</code> 为打开「定时唤醒」页后按任务 ID 一对一派生且永不回收的 6 个常驻进程。
+          </div>
+        </div>
+
+        <!-- Chart 4: SQLite Fragmentation -->
+        <div class="panel">
+          <h3 class="panel-title">
+            <span>SQLite 1.43 GB 空间分布与死空间占比</span>
+            <span class="tag" style="color:var(--p0);background:var(--p0-bg)">死空间 &gt;700 MB</span>
+          </h3>
+          <p class="panel-sub">斜线红色部分为已分配但无有效载荷的 B-Tree 页内空洞（<code class="inline">freelist_count</code> 仅 15 页，逃过 VACUUM）</p>
+          <div class="bar-list">
+            <div class="bar-row">
+              <div class="bar-name"><code>quota_history_rows</code></div>
+              <div class="bar-track">
+                <div class="bar-fill" style="width:100%;background:#059669"></div>
+                <div class="bar-fill-dead" style="left:8.2%;width:91.8%"></div>
+              </div>
+              <div class="bar-metric" style="color:var(--p0)">680 MB (92%空)</div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-name"><code>codex_timeline_rows</code></div>
+              <div class="bar-track">
+                <div class="bar-fill" style="width:25.4%;background:#2563eb"></div>
+                <div class="bar-fill-dead" style="left:13.9%;width:11.5%"></div>
+              </div>
+              <div class="bar-metric">173 MB (45%空)</div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-name"><code>events</code> (14.5万行)</div>
+              <div class="bar-track">
+                <div class="bar-fill" style="width:23.7%;background:#4f46e5"></div>
+                <div class="bar-fill-dead" style="left:21%;width:2.7%"></div>
+              </div>
+              <div class="bar-metric">161 MB</div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-name"><code>aieyes.sqlite-wal</code></div>
+              <div class="bar-track">
+                <div class="bar-fill" style="width:21.2%;background:#d97706"></div>
+              </div>
+              <div class="bar-metric" style="color:var(--p1)">144 MB (涨势)</div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-name"><code>archive_codex_time</code></div>
+              <div class="bar-track">
+                <div class="bar-fill" style="width:10.8%;background:#7c3aed"></div>
+              </div>
+              <div class="bar-metric">73 MB (索引)</div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-name"><code>usage_inheritance</code></div>
+              <div class="bar-track">
+                <div class="bar-fill" style="width:7.9%;background:#0891b2"></div>
+              </div>
+              <div class="bar-metric">54 MB</div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-name"><code>history_pages</code> (压缩本体)</div>
+              <div class="bar-track">
+                <div class="bar-fill" style="width:2.8%;background:#059669"></div>
+              </div>
+              <div class="bar-metric" style="color:var(--ok)">仅 18.9 MB</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Causal Diagram -->
+    <section id="causal">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">四大瓶颈集群因果关系图</h2>
+          <p class="section-sub">展示前端渲染层、进程通信层与 Rust/SQLite 底层之间如何形成恶性资源放大环路</p>
+        </div>
+      </div>
+      <div class="panel diagram-wrap">
+        <svg viewBox="0 0 980 355" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif">
+          <defs>
+            <marker id="arrow-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"/>
+            </marker>
+            <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/>
+            </marker>
+            <marker id="arrow-indigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#4f46e5"/>
+            </marker>
+          </defs>
+
+          <!-- Row 1: SwiftUI Offscreen Storm -->
+          <rect x="12" y="16" width="205" height="68" rx="12" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1.3"/>
+          <text x="114" y="42" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--text)">1s sessions.list 轮询</text>
+          <text x="114" y="61" text-anchor="middle" font-size="11" fill="var(--text-muted)">更新 @Published digimonStatus</text>
+
+          <line x1="217" y1="50" x2="255" y2="50" stroke="var(--p0)" stroke-width="1.8" marker-end="url(#arrow-red)"/>
+
+          <rect x="260" y="12" width="248" height="76" rx="12" fill="var(--p0-bg)" stroke="var(--p0)" stroke-width="1.4"/>
+          <text x="384" y="37" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--p0)">20 个离屏 RetainedPageHost</text>
+          <text x="384" y="55" text-anchor="middle" font-size="11" fill="var(--text)">18+ 子视图直连 @ObservedObject AppModel</text>
+          <text x="384" y="72" text-anchor="middle" font-size="10.5" fill="var(--text-muted)">含 12 份 general 22KB TupleView 副本</text>
+
+          <line x1="508" y1="50" x2="546" y2="50" stroke="var(--p0)" stroke-width="1.8" marker-end="url(#arrow-red)"/>
+
+          <rect x="551" y="12" width="415" height="76" rx="12" fill="var(--p0-bg)" stroke="var(--p0)" stroke-width="1.6"/>
+          <text x="758" y="36" text-anchor="middle" font-size="13" font-weight="750" fill="var(--p0)">主线程 NSDisplayCycleFlush 布局风暴（51.5% CPU）</text>
+          <text x="758" y="55" text-anchor="middle" font-size="11" fill="var(--text)">SymbolSegmentedControl 触发 macOS 26 422层嵌套 AG::Graph</text>
+          <text x="758" y="72" text-anchor="middle" font-size="11" fill="var(--text)">WakeRunSummary + Format.displayDate 反复重编译 ICU 模板 (281 µs)</text>
+
+          <!-- Row 2: StatusItem Replicants & Pet Sprites -->
+          <rect x="12" y="110" width="230" height="62" rx="12" fill="var(--p1-bg)" stroke="var(--p1)" stroke-width="1.3"/>
+          <text x="127" y="135" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--p1)">MenuActivityImage .pulse</text>
+          <text x="127" y="154" text-anchor="middle" font-size="11" fill="var(--text-muted)">NSStatusItem 内 60fps 符号动画</text>
+
+          <line x1="242" y1="141" x2="280" y2="141" stroke="var(--p1)" stroke-width="1.8" marker-end="url(#arrow-amber)"/>
+
+          <rect x="285" y="110" width="265" height="62" rx="12" fill="var(--p1-bg)" stroke="var(--p1)" stroke-width="1.3"/>
+          <text x="417" y="135" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--text)">三屏 _updateReplicants (7.7% CPU)</text>
+          <text x="417" y="154" text-anchor="middle" font-size="11" fill="var(--text-muted)">高频 CPU 离屏位图光栅化 (12 个副屏窗口)</text>
+
+          <rect x="572" y="110" width="394" height="62" rx="12" fill="rgba(124,58,237,0.12)" stroke="var(--purple)" stroke-width="1.3"/>
+          <text x="769" y="135" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--purple)">桌宠 4224×3328 精灵图（ImageIO 90–144 MB）</text>
+          <text x="769" y="154" text-anchor="middle" font-size="11" fill="var(--text-muted)">主线程同步 flipHorizontal + 全分辨率 RGBA 掩码阻塞 9.82 ms</text>
+
+          <!-- Row 3: 21 core processes -->
+          <rect x="12" y="196" width="230" height="68" rx="12" fill="var(--p1-bg)" stroke="var(--p1)" stroke-width="1.3"/>
+          <text x="127" y="222" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--p1)">37 个 EngineClient 实例</text>
+          <text x="127" y="241" text-anchor="middle" font-size="11" fill="var(--text-muted)">默认 1 拆 4 + Wakeups 每任务 1 进程</text>
+
+          <line x1="242" y1="230" x2="280" y2="230" stroke="var(--p1)" stroke-width="1.8" marker-end="url(#arrow-amber)"/>
+
+          <rect x="285" y="196" width="320" height="68" rx="12" fill="var(--p0-bg)" stroke="var(--p0)" stroke-width="1.4"/>
+          <text x="445" y="220" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--p0)">21 个常驻 aieyes-core（483.5 MB 内存）</text>
+          <text x="445" y="238" text-anchor="middle" font-size="11" fill="var(--text)">每进程无条件起 autoScan + storeMaintenance</text>
+          <text x="445" y="254" text-anchor="middle" font-size="10.5" fill="var(--text-muted)">63 条并发 SQLite 连接 · 21 条阻塞读线程 · 66 MB 含 44 MB zip</text>
+
+          <line x1="605" y1="230" x2="643" y2="230" stroke="var(--p0)" stroke-width="1.8" marker-end="url(#arrow-red)"/>
+
+          <rect x="648" y="196" width="318" height="68" rx="12" fill="var(--p1-bg)" stroke="var(--p1)" stroke-width="1.4"/>
+          <text x="807" y="220" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--text)">WAL 无法截断（144 MB）+ 写锁竞争</text>
+          <text x="807" y="238" text-anchor="middle" font-size="11" fill="var(--text-muted)">1s session_interaction + 5s automatic 抢写锁</text>
+          <text x="807" y="254" text-anchor="middle" font-size="10.5" fill="var(--text-muted)">默认 synchronous=FULL 触发高频磁盘 fsync</text>
+
+          <!-- Row 4: SQLite bloat + sysinfo -->
+          <rect x="12" y="284" width="465" height="58" rx="12" fill="var(--p2-bg)" stroke="var(--p2)" stroke-width="1.3"/>
+          <text x="244" y="308" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--p2)">SQLite 1.43 GB 膨胀：91.8% 死空间 + 137 万时间线行</text>
+          <text x="244" y="326" text-anchor="middle" font-size="11" fill="var(--text-muted)">archive::pack 原地清空 payload，但 freelist 仅 15 页逃过 VACUUM；7s 插 1 行时间线</text>
+
+          <rect x="498" y="284" width="468" height="58" rx="12" fill="rgba(8,145,178,0.12)" stroke="var(--cyan)" stroke-width="1.3"/>
+          <text x="732" y="308" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--cyan)">sessions.list 1s 全机进程枚举（PID 3543 均 10.9% / 峰 43%）</text>
+          <text x="732" y="326" text-anchor="middle" font-size="11" fill="var(--text-muted)">每次新建 sysinfo::System 扫 855 进程 KERN_PROCARGS2 + fork lsof (27.6 ms)</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- Issues Section -->
+    <section id="issues">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">分级性能问题与改造方案（共 11 项）</h2>
+          <p class="section-sub">点击卡片标题可折叠/展开，可按优先级筛选查看</p>
+        </div>
+        <div class="filter-bar" id="filterBar">
+          <button class="filter-btn active" data-filter="all" type="button">全部 (11)</button>
+          <button class="filter-btn" data-filter="p0" type="button">P0 致命 (3)</button>
+          <button class="filter-btn" data-filter="p1" type="button">P1 高收益 (3)</button>
+          <button class="filter-btn" data-filter="p2" type="button">P2 热路径与包体 (5)</button>
+        </div>
+      </div>
+
+      <div class="issue-list" id="issueList">
+
+        <!-- P0-1 -->
+        <article class="issue-card" id="p0-1" data-severity="p0">
+          <div class="issue-header">
+            <div class="issue-head-main">
+              <div class="issue-meta-row">
+                <span class="sev-badge sev-p0">P0-1 · 致命</span>
+                <span class="impact-badge">主线程 45%–52% 持续 CPU</span>
+                <span class="impact-badge">堆增长 +4.3 MB/min</span>
+                <span class="impact-badge">211 万活跃对象</span>
+              </div>
+              <h3 class="issue-title">离屏 RetainedPageHost 页面直连 AppModel，引发持续全量 SwiftUI Layout 风暴与内存膨胀</h3>
+            </div>
+            <div class="chevron">▾</div>
+          </div>
+          <div class="issue-body">
+            <div class="issue-columns">
+              <div class="issue-block">
+                <h4>实测证据</h4>
+                <ul>
+                  <li>10s 采样主线程 <strong>51.5%（3,812/7,404）</strong> 耗在 <code class="inline">NSDisplayCycleFlush → layoutIfNeeded</code>。</li>
+                  <li>二次 5s 采样确认主窗口 <code class="inline">win=16421</code> 已离屏（<code class="inline">onscreen=0</code>），主线程仍 <strong>45.6%</strong> 空转，同时更新 4 个未展示设置页（<code class="inline">SymbolSegmentedControl</code> 深度 422 层、<code class="inline">WakeRunSummary</code>、<code class="inline">WebhookSettingsView</code>、<code class="inline">DigimonSettingsSection</code>）。</li>
+                  <li>堆内常驻 <strong>20 个</strong>保留页 <code class="inline">NSHostingView</code>、<strong>12 份</strong> 22 KB <code class="inline">general</code> 巨型 <code class="inline">TupleView</code>、<strong>110K</strong> 闭包；7 分钟物理内存 +30 MB。</li>
+                </ul>
+              </div>
+              <div class="issue-block">
+                <h4>代码根因</h4>
+                <ul>
+                  <li><code class="inline">detailWindow.isReleasedWhenClosed = false</code> 且双层 <code class="inline">RetainedPageHost.entries</code> 永不释放离屏视图树；<code class="inline">SettingsView</code> 用 <code class="inline">"general." + page</code> 派生 12 份完整侧边栏 + 12 分支静态图。</li>
+                  <li><strong>18+ 子视图</strong>直接 <code class="inline">@ObservedObject var model: AppModel</code>（含挂载在每页的 <code class="inline">SettingsSearchScope</code>、<code class="inline">WakeupsView</code>、<code class="inline">MenuRingPreview</code>），绕过 <code class="inline">surfaceActive</code>；每秒 <code class="inline">sessions.list</code> 变更 <code class="inline">digimonStatus</code> 触发全局广播。</li>
+                  <li><code class="inline">SymbolSegmentedControl.updateNSView</code> 无条件重写属性，触发 macOS 26 <code class="inline">NSSegmentedControl</code> 内部嵌套 SwiftUI 图重算（深度 422）。</li>
+                  <li><code class="inline">SurfaceTimeline</code> 非活跃分支每次注入新 <code class="inline">Date.now</code>，穿透视图 diff。</li>
+                </ul>
+              </div>
+              <div class="issue-block solution">
+                <h4>优化方案</h4>
+                <ul>
+                  <li><strong>回收离屏视图</strong>：窗口关闭且无草稿时延迟 30s 清理非活跃 <code class="inline">entries</code>；<code class="inline">SettingsView.general</code> 收敛为单 key，将侧边栏外提、子页独立组件化。</li>
+                  <li><strong>状态隔离</strong>：将高频 <code class="inline">digimonStatus</code> 迁出 <code class="inline">AppModel</code> 至 <code class="inline">LiveSessionState</code>；18+ 视图改用 <code class="inline">@SurfaceModel</code> 或细粒度订阅（<code class="inline">SettingsSearchScope</code> 仅订阅 <code class="inline">$settingsSearchRequest</code>）。</li>
+                  <li><strong>幂等更新</strong>：<code class="inline">SymbolSegmentedControl</code> / <code class="inline">QuotaStylePicker</code> 在 <code class="inline">Coordinator</code> 缓存已应用状态，值未变直接 return。</li>
+                  <li><strong>冻结非活跃时钟</strong>：<code class="inline">SurfaceTimeline</code> 非活跃分支复用 <code class="inline">@State</code> 冻结时间；<code class="inline">RetainedPageHost</code> 仅在状态真实变更时写 <code class="inline">rootView</code>。</li>
+                </ul>
+              </div>
+            </div>
+            <div class="file-chips">
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/MainWindowView.swift#L158-L255">MainWindowView.swift:158-255</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/SettingsView.swift#L85-L96">SettingsView.swift:85-96</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/SettingsView.swift#L645-L681">SettingsView.swift:645-681</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/SettingsSearch.swift#L33-L45">SettingsSearch.swift:33-45</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/WakeupsView.swift#L4">WakeupsView.swift:4</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/SessionActivity.swift#L429-L439">SessionActivity.swift:429-439</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/AieyesApp.swift#L491">AieyesApp.swift:491</a>
+            </div>
+          </div>
+        </article>
+
+        <!-- P0-2 -->
+        <article class="issue-card" id="p0-2" data-severity="p0">
+          <div class="issue-header">
+            <div class="issue-head-main">
+              <div class="issue-meta-row">
+                <span class="sev-badge sev-p0">P0-2 · 致命</span>
+                <span class="impact-badge">21 个常驻子进程</span>
+                <span class="impact-badge">483.5 MB 冗余内存</span>
+                <span class="impact-badge">63 条 SQLite 连接</span>
+              </div>
+              <h3 class="issue-title">EngineClient 多进程泛滥与核心串行循环，导致 21 个常驻 aieyes-core 与 63 条数据库连接</h3>
+            </div>
+            <div class="chevron">▾</div>
+          </div>
+          <div class="issue-body">
+            <div class="issue-columns">
+              <div class="issue-block">
+                <h4>实测证据</h4>
+                <ul>
+                  <li>21 个 <code class="inline">aieyes-core</code> 合计占 <strong>483.5 MB</strong> 物理内存，单进程 5–49 MB；其中 <code class="inline">MALLOC_SMALL</code> 每进程占 21–28 MB。</li>
+                  <li>主进程持有 <strong>42 个 PIPE</strong>、<strong>21 条</strong>常驻阻塞线程 <code class="inline">app.aieyes.engine.read</code>。</li>
+                  <li>空库冷启 <code class="inline">aieyes-core --call hello</code> 均耗时 <strong>25.4 ms</strong>（首启 102.5 ms），21 进程纯启动即耗 <strong>534+ ms</strong>。</li>
+                </ul>
+              </div>
+              <div class="issue-block">
+                <h4>代码根因</h4>
+                <ul>
+                  <li>默认 <code class="inline">EngineClient()</code> 内部再 new 3 个子 client（1 变 4）；全应用共 <strong>37 个</strong> <code class="inline">EngineClient</code>，且 <code class="inline">WakeupsStore.taskEngines[id]</code> 为每个任务永驻一个独立进程。</li>
+                  <li>Rust <code class="inline">main.rs</code> 主循环为单线程串行执行，迫使前端以多进程规避队头阻塞。</li>
+                  <li><code class="inline">main.rs:94-95</code> 无条件在<strong>每个进程</strong>启动 <code class="inline">spawn_auto_scan</code> 与 <code class="inline">spawn_store_maintenance</code>，使每个进程额外多开 2 条 SQLite 连接（21×3=63）。</li>
+                </ul>
+              </div>
+              <div class="issue-block solution">
+                <h4>优化方案</h4>
+                <ul>
+                  <li><strong>Phase 1 速赢（立省 380+ MB）</strong>：Rust 端仅 <code class="inline">--desktop-workers</code> 才启动 auto_scan 与 store_maintenance；Swift 收敛为全局 <strong>3 通道池</strong>（<code class="inline">realtime</code> / <code class="inline">interactive</code> / <code class="inline">background</code>），移除 1 拆 4 与 per-task 进程（临时任务 30s 空闲自动回收）。</li>
+                  <li><strong>Phase 3 终态（收敛至 1 进程 ~50 MB）</strong>：改造 <code class="inline">aieyes-core</code> 为单进程多线程多路复用 RPC Server，共享只读连接池 + 单写锁 + 进程内缓存。</li>
+                </ul>
+              </div>
+            </div>
+            <div class="file-chips">
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/EngineClient.swift#L30-L80">EngineClient.swift:30-80</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/WakeupsStore.swift#L72-L90">WakeupsStore.swift:72-90</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/crates/core/src/main.rs#L94-L101">crates/core/src/main.rs:94-101</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/crates/core/src/main.rs#L168-L217">crates/core/src/main.rs:168-217</a>
+            </div>
+          </div>
+        </article>
+
+        <!-- P0-3 -->
+        <article class="issue-card" id="p0-3" data-severity="p0">
+          <div class="issue-header">
+            <div class="issue-head-main">
+              <div class="issue-meta-row">
+                <span class="sev-badge sev-p0">P0-3 · 致命</span>
+                <span class="impact-badge">主线程 7.7% CPU</span>
+                <span class="impact-badge">三屏 12 副屏菜单窗口</span>
+              </div>
+              <h3 class="issue-title">NSStatusItem 内 60fps 脉冲符号动画，诱发多屏菜单栏高频 CPU 离屏位图快照</h3>
+            </div>
+            <div class="chevron">▾</div>
+          </div>
+          <div class="issue-body">
+            <div class="issue-columns">
+              <div class="issue-block">
+                <h4>实测证据</h4>
+                <ul>
+                  <li>10s 采样 <strong>573 样本（7.7%）</strong> 耗在 <code class="inline">-[NSStatusItem _updateReplicants]</code> 定时器回调。</li>
+                  <li>其中 365 样本重复执行两次 <code class="inline">layoutSubtreeIfNeeded</code>，<strong>163 样本</strong>执行 <code class="inline">_cacheDisplayInRect:toBitmapImageRep:</code> 全量 CPU 离屏光栅化。</li>
+                  <li><code class="inline">AppDelegate.updateTitle()</code> 额外占 27 样本。</li>
+                </ul>
+              </div>
+              <div class="issue-block">
+                <h4>代码根因</h4>
+                <ul>
+                  <li><code class="inline">MenuActivityImage.sync()</code> 在 <code class="inline">NSStatusItem.button</code> 的 <code class="inline">NSHostingView</code> 中启用 <code class="inline">icon.addSymbolEffect(.pulse, options: .repeating)</code>。多屏下 AppKit 必须以高频定时器重新抓取整块菜单栏位图同步到副屏。</li>
+                  <li><code class="inline">AppDelegate</code> 订阅了 <code class="inline">model.objectWillChange</code>、<code class="inline">model.live.objectWillChange</code> 和全局 <code class="inline">UserDefaults.didChangeNotification</code>。</li>
+                </ul>
+              </div>
+              <div class="issue-block solution">
+                <h4>优化方案</h4>
+                <ul>
+                  <li><strong>脱离 NSHostingView + 取消 60fps 脉冲</strong>：在 <code class="inline">MenuStatusSnapshot</code> 变化时用 CoreGraphics 一次性渲染圆环+图标为静态 <code class="inline">NSImage</code> 赋给 <code class="inline">statusItem.button?.image</code>；若保留活跃动效，改用 <strong>1–2 Hz 预缓存 2 帧静态图</strong>切换。</li>
+                  <li><strong>窄化订阅</strong>：<code class="inline">AppDelegate</code> 仅订阅 <code class="inline">menuStatus.$snapshot</code>、waiting 计数和 <code class="inline">settingsDirty</code> 的去重变化流。</li>
+                </ul>
+              </div>
+            </div>
+            <div class="file-chips">
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/SessionActivity.swift#L166-L216">SessionActivity.swift:166-216</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/AieyesApp.swift#L113-L118">AieyesApp.swift:113-118</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/AieyesApp.swift#L178-L181">AieyesApp.swift:178-181</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/AieyesApp.swift#L457-L482">AieyesApp.swift:457-482</a>
+            </div>
+          </div>
+        </article>
+
+        <!-- P1-1 -->
+        <article class="issue-card" id="p1-1" data-severity="p1">
+          <div class="issue-header">
+            <div class="issue-head-main">
+              <div class="issue-meta-row">
+                <span class="sev-badge sev-p1">P1-1 · 高收益</span>
+                <span class="impact-badge">DB 1.43 GB + WAL 144 MB</span>
+                <span class="impact-badge">91.8% 页内死空间</span>
+                <span class="impact-badge">137 万冗余行</span>
+              </div>
+              <h3 class="issue-title">SQLite B-Tree 严重内部碎片逃过 VACUUM、144 MB WAL 持续膨胀与 137 万条冗余时间线</h3>
+            </div>
+            <div class="chevron">▾</div>
+          </div>
+          <div class="issue-body">
+            <div class="issue-columns">
+              <div class="issue-block">
+                <h4>实测证据</h4>
+                <ul>
+                  <li><code class="inline">quota_history_rows</code> 分配 <strong>680.43 MB</strong>，有效载荷仅 50.05 MB，死空间 <strong>624.85 MB（91.8%）</strong>；<code class="inline">freelist_count</code> 仅 15 页。</li>
+                  <li><code class="inline">codex_account_timeline_rows</code> 存了 <strong>1,368,440 行</strong>（占 246 MB 含索引），但实际账户切换仅 <strong>51 次</strong>，99.99% 是每 ~7 秒一条的重复 <code class="inline">observed</code>！</li>
+                  <li>实测真库查询：<code class="inline">MAX(id)</code> 耗时 <strong>211.4 ms</strong>；时间线无冲突查询扫 28,036 行耗时 <strong>30.4 ms</strong>；<code class="inline">kv LIKE</code> 每秒全索引扫描。</li>
+                </ul>
+              </div>
+              <div class="issue-block">
+                <h4>代码根因</h4>
+                <ul>
+                  <li><code class="inline">archive::pack</code> 原地执行 <code class="inline">UPDATE SET payload=''</code>，留下一堆 95% 空置的 B-Tree 叶页；而 <code class="inline">store.rs:1620</code> 仅检查 <code class="inline">freelist_count * 5 >= page_count</code>，导致 <code class="inline">VACUUM</code> 永不触发。</li>
+                  <li><code class="inline">Store::open</code> 缺失 <code class="inline">synchronous=NORMAL</code>、<code class="inline">journal_size_limit</code>、<code class="inline">cache_size</code> 限制，每次提交均 <code class="inline">fsync</code>。</li>
+                  <li><code class="inline">codex_attribution.rs:137</code> 在 <code class="inline">identity_key</code> 未变时仍持续追加新行。</li>
+                </ul>
+              </div>
+              <div class="issue-block solution">
+                <h4>优化方案</h4>
+                <ul>
+                  <li><strong>PRAGMA 调优</strong>：启用 <code class="inline">synchronous=NORMAL</code>、<code class="inline">temp_store=MEMORY</code>、<code class="inline">journal_size_limit=32MB</code>、按角色分级 <code class="inline">cache_size</code> 并定期 <code class="inline">wal_checkpoint(TRUNCATE)</code>。</li>
+                  <li><strong>修复 VACUUM 判据</strong>：<code class="inline">archive::pack</code> 累积释放超阈值即打标触发 <code class="inline">VACUUM</code>，立省 ~700 MB。</li>
+                  <li><strong>折叠时间线心跳</strong>：相邻相同 <code class="inline">identity_key</code> 改为就地更新尾行或按 10 分钟稀疏心跳，并迁移压缩历史 135 万行（再省 ~240 MB）。</li>
+                  <li><strong>索引修复</strong>：<code class="inline">kv LIKE</code> 改范围查 <code class="inline">key &gt;= 'internal-session:' AND key &lt; 'internal-session;'</code>；补 <code class="inline">(account_key, id)</code> 与 <code class="inline">uncertain_from</code> 部分索引。</li>
+                </ul>
+              </div>
+            </div>
+            <div class="file-chips">
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/crates/core/src/store.rs#L100-L128">store.rs:100-128</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/crates/core/src/store.rs#L1606-L1628">store.rs:1606-1628</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/crates/core/src/archive.rs#L140-L158">archive.rs:140-158</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/crates/core/src/codex_attribution.rs#L121-L140">codex_attribution.rs:121-140</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/crates/core/src/codex_attribution.rs#L346-L384">codex_attribution.rs:346-384</a>
+            </div>
+          </div>
+        </article>
+
+        <!-- P1-2 -->
+        <article class="issue-card" id="p1-2" data-severity="p1">
+          <div class="issue-header">
+            <div class="issue-head-main">
+              <div class="issue-meta-row">
+                <span class="sev-badge sev-p1">P1-2 · 高收益</span>
+                <span class="impact-badge">PID 3543 均 10.9% / 峰 43%</span>
+                <span class="impact-badge">PID 4156 均 5.8%</span>
+                <span class="impact-badge">lsof 27.6 ms/次</span>
+              </div>
+              <h3 class="issue-title">sessions.list（1s）与 autoEstimates.tick（5s）高频全机进程枚举、fork lsof 与无意义写锁</h3>
+            </div>
+            <div class="chevron">▾</div>
+          </div>
+          <div class="issue-body">
+            <div class="issue-columns">
+              <div class="issue-block">
+                <h4>实测证据</h4>
+                <ul>
+                  <li>PID <code class="inline">3543</code> 10s 采样叶子：<code class="inline">__sysctl</code>(200)、<code class="inline">stat</code>(132)、<code class="inline">__proc_info</code>(73)、<code class="inline">__posix_spawn</code>(16)、<code class="inline">fsync</code>(6)。</li>
+                  <li>本机 <strong>855 个进程</strong>基准：全量 <code class="inline">KERN_PROCARGS2</code> 耗 <strong>8.00 ms</strong>；单次 <code class="inline">/usr/sbin/lsof</code> 耗 <strong>27.60 ms</strong>；<code class="inline">/bin/ps</code> 耗 <strong>87.05 ms</strong>。</li>
+                  <li>PID <code class="inline">4156</code> 持续 5.8% CPU，高频 <code class="inline">stat / write / malloc / fcntl</code>。</li>
+                </ul>
+              </div>
+              <div class="issue-block">
+                <h4>代码根因</h4>
+                <ul>
+                  <li><code class="inline">session_processes.rs:276</code> 每秒新建 <code class="inline">sysinfo::System::new()</code> 全量拉取 855 个进程的 argv，并对匹配的 headless 进程每秒 <code class="inline">fork</code> 一次 <code class="inline">/usr/sbin/lsof</code>。</li>
+                  <li><code class="inline">session_interaction::observe</code> 每秒无条件执行 <code class="inline">BEGIN IMMEDIATE</code> 抢占全局写锁，每 4–5 秒刷心跳引起 <code class="inline">fsync</code> 与跨进程 <code class="inline">runtime.changed</code> 广播。</li>
+                  <li><code class="inline">tick_automatic</code> 每 5 秒进入 <code class="inline">rebuild_automatic_history</code> 无条件加写锁，且在账户循环内反复读 <code class="inline">accounts.status.get</code>。</li>
+                </ul>
+              </div>
+              <div class="issue-block solution">
+                <h4>优化方案</h4>
+                <ul>
+                  <li><strong>进程表负缓存 + 原生 libproc</strong>：持久化 <code class="inline">System</code> 并以 <code class="inline">(pid, start_time)</code> 缓存非目标系统进程（跳过 ~840 个进程的 <code class="inline">KERN_PROCARGS2</code>）；macOS 用 <code class="inline">proc_pidinfo(PROC_PIDLISTFDS)</code> 取代 <code class="inline">lsof</code> 子进程。</li>
+                  <li><strong>Read-before-Write</strong>：<code class="inline">session_interaction::observe</code> 与 <code class="inline">rebuild_automatic_history</code> 先在内存/只读态判脏，无变更绝不开写事务；空闲时会话轮询退避至 3s 并支持返回 <code class="inline">unchanged</code>。</li>
+                </ul>
+              </div>
+            </div>
+            <div class="file-chips">
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/crates/core/src/session_processes.rs#L270-L345">session_processes.rs:270-345</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/crates/core/src/session_interaction.rs#L253-L330">session_interaction.rs:253-330</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/crates/core/src/automatic.rs#L400-L520">automatic.rs:400-520</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/crates/core/src/automatic.rs#L1475-L1560">automatic.rs:1475-1560</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/EngineClient.swift#L842-L852">EngineClient.swift:842-852</a>
+            </div>
+          </div>
+        </article>
+
+        <!-- P1-3 -->
+        <article class="issue-card" id="p1-3" data-severity="p1">
+          <div class="issue-header">
+            <div class="issue-head-main">
+              <div class="issue-meta-row">
+                <span class="sev-badge sev-p1">P1-3 · 高收益</span>
+                <span class="impact-badge">ImageIO 90–144 MB</span>
+                <span class="impact-badge">主线程阻塞 9.82 ms</span>
+                <span class="impact-badge">优化提速 61.5×</span>
+              </div>
+              <h3 class="issue-title">桌宠 4224×3328 精灵图内存过载，且在主线程同步水平翻转与提取全分辨率命中掩码</h3>
+            </div>
+            <div class="chevron">▾</div>
+          </div>
+          <div class="issue-body">
+            <div class="issue-columns">
+              <div class="issue-block">
+                <h4>实测证据</h4>
+                <ul>
+                  <li><code class="inline">ImageIO</code> 占 <strong>90 MB Dirty + 54 MB Reclaimable</strong>，堆内 <strong>704 个 CGImage</strong>。</li>
+                  <li>磁盘数码兽精灵图达 <strong>4224×3328（单张解码 RGBA 53.6 MB）</strong>，屏幕仅渲染 ~264×286 px。</li>
+                  <li>真实图基准：切换一行动效（12 帧翻转+全分辨率掩码）阻塞主线程 <strong>9.82 ms</strong>，优化后仅 <strong>0.16 ms（61.5×）</strong>，掩码内存 1,056 KB → <strong>12 KB（↓ 88×）</strong>。</li>
+                </ul>
+              </div>
+              <div class="issue-block">
+                <h4>代码根因</h4>
+                <ul>
+                  <li>桌宠默认靠右停靠（<code class="inline">mirrored = true</code>），<code class="inline">PetLayerImage.configure</code> 在主线程对每帧做 CPU <code class="inline">flipHorizontal</code> 位图拷贝。</li>
+                  <li>紧接着又在主线程为每帧分配全尺寸 RGBA 缓冲绘制 <code class="inline">CGContext</code> 仅为了抽 Alpha 命中掩码（已在 <code class="inline">sample</code> L29225 抓到主线程阻塞）。</li>
+                  <li><code class="inline">DigimonVfxController</code> 待机时以 24 Hz 轮询触发帧，爆发时以 60 Hz 在 CPU <code class="inline">draw(_:)</code> 重绘径向渐变。</li>
+                </ul>
+              </div>
+              <div class="issue-block solution">
+                <h4>优化方案</h4>
+                <ul>
+                  <li><strong>零拷贝翻转</strong>：删除 <code class="inline">flipHorizontal</code>，用 <code class="inline">CALayer.transform = CATransform3DMakeScale(-1, 1, 1)</code> 实现硬件镜像。</li>
+                  <li><strong>后台 32×32 掩码</strong>：在 <code class="inline">PetSprites.queue</code> 懒生成并缓存 32×32 单通道掩码，主线程零像素拷贝。</li>
+                  <li><strong>降采样缓存</strong>：解码后按最大显示尺寸裁剪降采样并释放 53.6 MB 原图，缓存上限从 96 MB 降至 24–32 MB。</li>
+                  <li><strong>VFX 精准调度</strong>：按 <code class="inline">triggerFrame</code> 剩余时间单次定时器唤醒，逐步迁至 <code class="inline">CALayer</code> 硬件动画。</li>
+                </ul>
+              </div>
+            </div>
+            <div class="file-chips">
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/PetWindow.swift#L78-L127">PetWindow.swift:78-127</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/PetWindow.swift#L197-L290">PetWindow.swift:197-290</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/DigimonVfxOverlay.swift#L105-L174">DigimonVfxOverlay.swift:105-174</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/DigimonVfxOverlay.swift#L263-L273">DigimonVfxOverlay.swift:263-273</a>
+            </div>
+          </div>
+        </article>
+
+        <!-- P2-1 -->
+        <article class="issue-card" id="p2-1" data-severity="p2">
+          <div class="issue-header">
+            <div class="issue-head-main">
+              <div class="issue-meta-row">
+                <span class="sev-badge sev-p2">P2-1 · 热路径</span>
+                <span class="impact-badge">10s 采样占 120 样本</span>
+                <span class="impact-badge" style="color:var(--ok);background:var(--ok-bg)">实测提速 234.8×</span>
+              </div>
+              <h3 class="issue-title">Format.displayDate 每次调用重编译 ICU 本地化日期模板（280.9 µs → 1.2 µs）</h3>
+            </div>
+            <div class="chevron">▾</div>
+          </div>
+          <div class="issue-body">
+            <div class="issue-columns">
+              <div class="issue-block">
+                <h4>实测证据</h4>
+                <ul>
+                  <li>10s 采样中 <code class="inline">Format.displayDate</code>（79）+ <code class="inline">usesTwelveHourClock</code>（41）高居业务函数 CPU 榜前列。</li>
+                  <li>微基准：现实现 <strong>280.93 µs/次</strong> vs 缓存后 <strong>1.20 µs/次</strong>（<strong>234.8× 提速</strong>）。</li>
+                </ul>
+              </div>
+              <div class="issue-block">
+                <h4>代码根因</h4>
+                <ul>
+                  <li>每次格式化时间戳都调用 <code class="inline">DateFormatter.dateFormat(fromTemplate: "j")</code> 和 <code class="inline">formatter.setLocalizedDateFormatFromTemplate(...)</code>，反复触发 ICU 模式解析与重建。</li>
+                </ul>
+              </div>
+              <div class="issue-block solution">
+                <h4>优化方案</h4>
+                <ul>
+                  <li>按 <code class="inline">(localeId, tzId, is12h)</code> 缓存已配置的 <code class="inline">displayDateFormatter</code> / <code class="inline">clockFormatter</code>，仅监听系统区域/时区变更通知时重置。</li>
+                </ul>
+              </div>
+            </div>
+            <div class="file-chips">
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/Models.swift#L1027-L1042">Models.swift:1027-1042</a>
+            </div>
+          </div>
+        </article>
+
+        <!-- P2-2 -->
+        <article class="issue-card" id="p2-2" data-severity="p2">
+          <div class="issue-header">
+            <div class="issue-head-main">
+              <div class="issue-meta-row">
+                <span class="sev-badge sev-p2">P2-2 · 热路径</span>
+                <span class="impact-badge">MALLOC_NANO 99 MB 诱因</span>
+                <span class="impact-badge" style="color:var(--ok);background:var(--ok-bg)">实测提速 3.7×</span>
+              </div>
+              <h3 class="issue-title">EngineClient 收发路径三重 JSON 编解码与全树拷贝 + Dashboard 冗余重编码测体积</h3>
+            </div>
+            <div class="chevron">▾</div>
+          </div>
+          <div class="issue-body">
+            <div class="issue-columns">
+              <div class="issue-block">
+                <h4>实测证据</h4>
+                <ul>
+                  <li><code class="inline">ProviderBoundary.normalize</code> 在 10s 采样中占 22 样本。</li>
+                  <li>276 KB 模拟响应实测：现三重路径耗时 <strong>27.12 ms/次</strong> vs 单次 <code class="inline">JSONDecoder</code> <strong>7.42 ms/次</strong>（<strong>3.7× 提速</strong>）。</li>
+                </ul>
+              </div>
+              <div class="issue-block">
+                <h4>代码根因</h4>
+                <ul>
+                  <li>接收：<code class="inline">Data → JSONSerialization → ProviderBoundary.normalize(全树拷贝) → JSONSerialization.data → JSONDecoder</code>。</li>
+                  <li>发送：<code class="inline">params → Data → jsonObject → Data</code>。</li>
+                  <li><code class="inline">reloadOnce</code> 每次把整份 <code class="inline">Dashboard</code> 再 <code class="inline">JSONEncoder().encode</code> 一次只为测 <code class="inline">.count &lt;= 2 MB</code>！</li>
+                </ul>
+              </div>
+              <div class="issue-block solution">
+                <h4>优化方案</h4>
+                <ul>
+                  <li>将 <code class="inline">agy → antigravity</code> 归一化下沉到 Rust 输出或字段级 <code class="inline">Decodable</code>，前端直连单次 <code class="inline">JSONDecoder</code>。</li>
+                  <li>发送路径直接拼接已编码 <code class="inline">params</code> 字节；缓存体积直接复用原始响应 <code class="inline">Data.count</code>。</li>
+                </ul>
+              </div>
+            </div>
+            <div class="file-chips">
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/EngineClient.swift#L81-L142">EngineClient.swift:81-142</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/EngineClient.swift#L1243-L1250">EngineClient.swift:1243-1250</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/Models.swift#L29-L45">Models.swift:29-45</a>
+            </div>
+          </div>
+        </article>
+
+        <!-- P2-3 -->
+        <article class="issue-card" id="p2-3" data-severity="p2">
+          <div class="issue-header">
+            <div class="issue-head-main">
+              <div class="issue-meta-row">
+                <span class="sev-badge sev-p2">P2-3 · 热路径</span>
+                <span class="impact-badge">914 个常驻正则对象</span>
+                <span class="impact-badge">未命中扫描 349 µs</span>
+              </div>
+              <h3 class="issue-title">AieyesLocale 常驻 914 个 NSRegularExpression、英文模式双倍替换与每次调用加锁</h3>
+            </div>
+            <div class="chevron">▾</div>
+          </div>
+          <div class="issue-body">
+            <div class="issue-columns">
+              <div class="issue-block">
+                <h4>实测证据</h4>
+                <ul>
+                  <li>堆内常驻 <strong>914 个</strong> <code class="inline">NSRegularExpression</code>；10s 采样中 <code class="inline">L()</code> 相关占 <strong>62 样本</strong>。</li>
+                  <li>微基准：无正则单次替换提速 <strong>2.1×</strong>；动态文本未命中精确键时遍历 457 个正则耗时 <strong>348.99 µs/次</strong>。</li>
+                </ul>
+              </div>
+              <div class="issue-block">
+                <h4>代码根因</h4>
+                <ul>
+                  <li>每次 <code class="inline">L()</code> 获取 <code class="inline">NSLock</code>；<code class="inline">substitute</code> 每次跑正则；英文模式下带参文案会先替换原文再替换译文（执行 2 次）；450 KB 词表双向预编译全部正则。</li>
+                </ul>
+              </div>
+              <div class="issue-block solution">
+                <h4>优化方案</h4>
+                <ul>
+                  <li>改用无正则的线性字符串扫描替换并消除英文双倍替换；按首字/静态前缀分桶索引模式并仅懒加载当前语言方向；语言读取改为无锁原子快照。</li>
+                </ul>
+              </div>
+            </div>
+            <div class="file-chips">
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/Localization.swift#L5-L26">Localization.swift:5-26</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/Localization.swift#L70-L133">Localization.swift:70-133</a>
+            </div>
+          </div>
+        </article>
+
+        <!-- P2-4 -->
+        <article class="issue-card" id="p2-4" data-severity="p2">
+          <div class="issue-header">
+            <div class="issue-head-main">
+              <div class="issue-meta-row">
+                <span class="sev-badge sev-p2">P2-4 · 交互流畅度</span>
+                <span class="impact-badge">主线程同步 IPC 5.44 ms</span>
+                <span class="impact-badge">10s 采样占 80 样本</span>
+              </div>
+              <h3 class="issue-title">PetWindowController 与 ChatChannelService 在主线程同步调用 WindowServer IPC</h3>
+            </div>
+            <div class="chevron">▾</div>
+          </div>
+          <div class="issue-body">
+            <div class="issue-columns">
+              <div class="issue-block">
+                <h4>实测证据</h4>
+                <ul>
+                  <li><code class="inline">CGWindowListCopyWindowInfo</code> 本机实测耗时 <strong>5.44 ms/次</strong>，每次切换应用/桌面在主线程同步调用 <strong>2 次</strong>（采样 58 样本）。</li>
+                  <li><code class="inline">CGSessionCopyCurrentDictionary</code> 每秒在主线程调用（采样 22 样本，均值 0.35 ms，繁忙时可卡顿数毫秒）。</li>
+                </ul>
+              </div>
+              <div class="issue-block">
+                <h4>代码根因</h4>
+                <ul>
+                  <li><code class="inline">scheduleFullscreenCheck()</code> 直接同步调 <code class="inline">updateFullscreen()</code>（尽管下方 <code class="inline">pollFullscreen()</code> 已经写了后台异步实现）。</li>
+                  <li><code class="inline">ChatChannelService.start</code> 的 1s 循环每次调用 <code class="inline">SessionChannelAutomation.unlocked()</code>。</li>
+                </ul>
+              </div>
+              <div class="issue-block solution">
+                <h4>优化方案</h4>
+                <ul>
+                  <li><code class="inline">scheduleFullscreenCheck()</code> 统一走后台异步 <code class="inline">pollFullscreen()</code>。</li>
+                  <li>锁屏状态改为订阅 <code class="inline">com.apple.screenIsLocked</code> / <code class="inline">screenIsUnlocked</code> 分布式通知缓存布尔值，零周期性 IPC。</li>
+                </ul>
+              </div>
+            </div>
+            <div class="file-chips">
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/PetWindow.swift#L1014-L1122">PetWindow.swift:1014-1122</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/ChatChannelService.swift#L86">ChatChannelService.swift:86</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/apps/macos/Sources/Aieyes/ChatChannelService.swift#L193-L197">ChatChannelService.swift:193-197</a>
+            </div>
+          </div>
+        </article>
+
+        <!-- P2-5 -->
+        <article class="issue-card" id="p2-5" data-severity="p2">
+          <div class="issue-header">
+            <div class="issue-head-main">
+              <div class="issue-meta-row">
+                <span class="sev-badge sev-p2">P2-5 · 包体与磁盘</span>
+                <span class="impact-badge">核心体积 66 MB → ~22 MB</span>
+                <span class="impact-badge">221 个孤立 .lock</span>
+              </div>
+              <h3 class="issue-title">44 MB 数码兽 Zip 内嵌进 aieyes-core 二进制导致多处拷贝膨胀，且目录堆积 221 个孤立锁文件</h3>
+            </div>
+            <div class="chevron">▾</div>
+          </div>
+          <div class="issue-body">
+            <div class="issue-columns">
+              <div class="issue-block">
+                <h4>实测证据</h4>
+                <ul>
+                  <li><code class="inline">aieyes-core</code> 体积 <strong>66 MB</strong>（其中 44 MB 是 3 个数码兽 zip）；<code class="inline">runtime/</code> 拷贝 2 份占 <strong>131 MB</strong>，<code class="inline">wakeups/</code> 占 <strong>35 MB</strong>。</li>
+                  <li><code class="inline">Application Support/Aieyes/</code> 根目录堆积 <strong>221 个</strong>历史 0 字节 <code class="inline">.lock</code> 文件。</li>
+                </ul>
+              </div>
+              <div class="issue-block">
+                <h4>代码根因</h4>
+                <ul>
+                  <li><code class="inline">digimon.rs:21-23</code> 使用 <code class="inline">include_bytes!</code> 硬编码打包 44 MB 资源；<code class="inline">storage::deploy</code> 每次部署都要对整份 66 MB 二进制算 SHA-256。</li>
+                  <li><code class="inline">account-observation-*.lock</code> 与 <code class="inline">wakeup-*.lock</code> 创建后永不回收。</li>
+                </ul>
+              </div>
+              <div class="issue-block solution">
+                <h4>优化方案</h4>
+                <ul>
+                  <li>将数码兽 zip 移出 <code class="inline">include_bytes!</code>，改放至 <code class="inline">Aieyes.app/Contents/Resources/pets/</code> 按相对路径读取，核心体积直降 <strong>67%</strong>、磁盘立省 ~110 MB。</li>
+                  <li>将锁文件收拢至 <code class="inline">locks/</code> 目录并在维护任务中回收超过 7 天且未持锁的文件。</li>
+                </ul>
+              </div>
+            </div>
+            <div class="file-chips">
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/crates/core/src/digimon.rs#L21-L23">digimon.rs:21-23</a>
+              <a class="file-chip" href="file:///Users/2h3ngy4n/dev/Aieyes/crates/core/src/storage.rs#L36-L88">storage.rs:36-88</a>
+            </div>
+          </div>
+        </article>
+
+      </div>
+    </section>
+
+    <!-- Micro-Benchmarks & SQLite Verification -->
+    <section id="benchmarks">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">实测微基准与 SQLite 查询计划验证</h2>
+          <p class="section-sub">所有微基准均使用 <code class="inline">swiftc -O</code> 在本机编译实测；SQLite 基准在只读真库（1.43 GB）直接运行</p>
+        </div>
+      </div>
+
+      <div class="bench-grid" style="margin-bottom:20px">
+        <div class="bench-card">
+          <div class="bench-head">
+            <span class="bench-title">Format.displayDate（2,000 次均值）</span>
+            <span class="speedup">234.8× 提速</span>
+          </div>
+          <div class="bench-row">
+            <span class="bench-lbl">当前实现</span>
+            <div class="bar-track"><div class="bar-fill" style="width:100%;background:var(--p0)"></div></div>
+            <span class="bench-val">280.93 µs</span>
+          </div>
+          <div class="bench-row">
+            <span class="bench-lbl">缓存优化</span>
+            <div class="bar-track"><div class="bar-fill" style="width:1.5%;background:var(--ok)"></div></div>
+            <span class="bench-val" style="color:var(--ok)">1.20 µs</span>
+          </div>
+        </div>
+
+        <div class="bench-card">
+          <div class="bench-head">
+            <span class="bench-title">PetLayerImage 12帧翻转 + 掩码（真实亚古兽图）</span>
+            <span class="speedup">61.5× 提速 / 88× 省内存</span>
+          </div>
+          <div class="bench-row">
+            <span class="bench-lbl">当前实现</span>
+            <div class="bar-track"><div class="bar-fill" style="width:100%;background:var(--p0)"></div></div>
+            <span class="bench-val">9.82 ms</span>
+          </div>
+          <div class="bench-row">
+            <span class="bench-lbl">优化实现</span>
+            <div class="bar-track"><div class="bar-fill" style="width:2%;background:var(--ok)"></div></div>
+            <span class="bench-val" style="color:var(--ok)">0.16 ms</span>
+          </div>
+        </div>
+
+        <div class="bench-card">
+          <div class="bench-head">
+            <span class="bench-title">EngineClient JSON 管线（276 KB 响应）</span>
+            <span class="speedup">3.7× 提速</span>
+          </div>
+          <div class="bench-row">
+            <span class="bench-lbl">三重编解码</span>
+            <div class="bar-track"><div class="bar-fill" style="width:100%;background:var(--p1)"></div></div>
+            <span class="bench-val">27.12 ms</span>
+          </div>
+          <div class="bench-row">
+            <span class="bench-lbl">单次解码</span>
+            <div class="bar-track"><div class="bar-fill" style="width:27.4%;background:var(--ok)"></div></div>
+            <span class="bench-val" style="color:var(--ok)">7.42 ms</span>
+          </div>
+        </div>
+
+        <div class="bench-card">
+          <div class="bench-head">
+            <span class="bench-title">AieyesLocale 替换 &amp; 457 正则扫描</span>
+            <span class="speedup">2.1× 替换 / 消除 349 µs 尖峰</span>
+          </div>
+          <div class="bench-row">
+            <span class="bench-lbl">正则×2次</span>
+            <div class="bar-track"><div class="bar-fill" style="width:100%;background:var(--p1)"></div></div>
+            <span class="bench-val">5.44 µs</span>
+          </div>
+          <div class="bench-row">
+            <span class="bench-lbl">直接替换</span>
+            <div class="bar-track"><div class="bar-fill" style="width:47.4%;background:var(--ok)"></div></div>
+            <span class="bench-val" style="color:var(--ok)">2.58 µs</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>验证项（系统调用 / SQLite 真库查询）</th>
+              <th>调用频率 / 触发路径</th>
+              <th class="num">实测耗时</th>
+              <th>执行计划 / 瓶颈说明</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code class="inline">quota_history_rows MAX(id)</code></td>
+              <td><code class="inline">automatic.rs:480</code> 回放初始化</td>
+              <td class="num" style="color:var(--p0);font-weight:700">211.42 ms</td>
+              <td>索引为 <code class="inline">(account_key, stamp)</code>，被迫扫完单账户 12.6 万索引项</td>
+            </tr>
+            <tr>
+              <td><code class="inline">quota_history_rows ... ORDER BY id LIMIT 512</code></td>
+              <td><code class="inline">automatic.rs:490</code> 每 5s 批回放</td>
+              <td class="num" style="color:var(--p1);font-weight:700">37.30 ms</td>
+              <td><code class="inline">USE TEMP B-TREE FOR ORDER BY</code>（不含 VIEW 内 zlib 解压耗时）</td>
+            </tr>
+            <tr>
+              <td><code class="inline">codex_account_timeline_rows</code> 无冲突区间查</td>
+              <td><code class="inline">codex_attribution.rs:346,382</code> 按事件归因</td>
+              <td class="num" style="color:var(--p1);font-weight:700">30.39 ms</td>
+              <td><code class="inline">OR uncertain_from</code> 无上界，扫描 2 天内 <strong>28,036 行</strong></td>
+            </tr>
+            <tr>
+              <td><code class="inline">kv LIKE 'internal-session:%'</code></td>
+              <td><code class="inline">sessions.list</code> 每 1s 调用</td>
+              <td class="num">0.16 ms</td>
+              <td><code class="inline">SCAN kv USING COVERING INDEX</code> 全表索引扫描（未走前缀范围查）</td>
+            </tr>
+            <tr>
+              <td><code class="inline">/bin/ps -axo pid,ppid,args</code> (855 进程)</td>
+              <td><code class="inline">sessions.rs:2848</code> / <code class="inline">codex_auth</code></td>
+              <td class="num" style="color:var(--p1);font-weight:700">87.05 ms</td>
+              <td>外部进程 fork+exec 与全机参数读取</td>
+            </tr>
+            <tr>
+              <td><code class="inline">/usr/sbin/lsof -Fn -p &lt;1 pid&gt;</code></td>
+              <td><code class="inline">session_processes.rs:622</code> 每 1s</td>
+              <td class="num" style="color:var(--p1);font-weight:700">27.60 ms</td>
+              <td>每秒 fork 外部 <code class="inline">lsof</code>，可用 macOS 原生 <code class="inline">libproc</code> 零 fork 替代</td>
+            </tr>
+            <tr>
+              <td><code class="inline">KERN_PROC_ALL + KERN_PROCARGS2</code> (855 进程)</td>
+              <td><code class="inline">session_processes.rs:276</code> 每 1s</td>
+              <td class="num">8.00 ms</td>
+              <td>仅裸 <code class="inline">sysctl</code> 已占 0.8% CPU，加 <code class="inline">sysinfo</code> 封装与分配导致 PID 3543 均 10.9%</td>
+            </tr>
+            <tr>
+              <td><code class="inline">CGWindowListCopyWindowInfo</code>（主线程）</td>
+              <td><code class="inline">PetWindow.swift:1015</code> 切应用×2</td>
+              <td class="num" style="color:var(--p1);font-weight:700">5.44 ms</td>
+              <td>同步阻塞主线程超 1/3 帧预算，应全走异步 <code class="inline">pollFullscreen()</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Roadmap -->
+    <section id="roadmap">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">分阶段实施路线图与量化收益</h2>
+          <p class="section-sub">先以最低风险拿下 ~80% 收益，再推进存储与核心引擎架构升级</p>
+        </div>
+      </div>
+
+      <div class="roadmap-grid">
+        <div class="phase-card phase-1">
+          <div class="phase-top">
+            <span class="phase-badge">Phase 1 · 止血降噪</span>
+            <span class="phase-days">预计 2–3 天</span>
+          </div>
+          <h3 class="phase-title">根除主线程空转与进程泛滥</h3>
+          <ul class="phase-list">
+            <li><strong>P0-1</strong>：切断 18+ 离屏视图的 <code class="inline">AppModel</code> 直连、拆分 <code class="inline">digimonStatus</code>、修复 <code class="inline">SymbolSegmentedControl</code> 幂等更新与 <code class="inline">SurfaceTimeline</code> 时钟、关闭后回收离屏页。</li>
+            <li><strong>P0-3</strong>：菜单栏改为静态/低频预缓存 <code class="inline">NSImage</code>，移除 60fps 脉冲动画。</li>
+            <li><strong>P0-2a</strong>：Rust <code class="inline">--desktop-workers</code> 门控 + Swift 收敛 21 进程至 <strong>3 通道池</strong>。</li>
+            <li><strong>P2-1 &amp; P2-4</strong>：<code class="inline">Format.displayDate</code> 缓存 + 异步全屏检查与锁屏通知。</li>
+          </ul>
+          <div class="phase-gains">
+            <span>✓ 主进程静置 CPU：42.1% → &lt; 3%（↓ 93%）</span>
+            <span>✓ 总物理内存：910 MB → ~350 MB（↓ 62%）</span>
+            <span>✓ 核心进程数：21 → 3 · 消除内存持续增长</span>
+          </div>
+        </div>
+
+        <div class="phase-card phase-2">
+          <div class="phase-top">
+            <span class="phase-badge">Phase 2 · 存储与核心引擎</span>
+            <span class="phase-days">预计 4–6 天</span>
+          </div>
+          <h3 class="phase-title">SQLite 瘦身、原生扫描与桌宠零拷贝</h3>
+          <ul class="phase-list">
+            <li><strong>P1-1</strong>：SQLite PRAGMA 调优、页碎片触发 <code class="inline">VACUUM</code>、折叠 137 万冗余时间线行、补齐复合/部分索引。</li>
+            <li><strong>P1-2</strong>：<code class="inline">sysinfo</code> 进程负缓存、<code class="inline">libproc</code> 替代 <code class="inline">lsof</code>、Read-before-Write 去无意义写锁、空闲 3s 退避。</li>
+            <li><strong>P1-3</strong>：<code class="inline">CATransform3D</code> 硬件镜像 + 后台 <code class="inline">32×32</code> 掩码 + 降采样缓存。</li>
+            <li><strong>P2-2</strong>：消除 <code class="inline">EngineClient</code> 三重 JSON 与 <code class="inline">Dashboard</code> 重编码测体积。</li>
+          </ul>
+          <div class="phase-gains">
+            <span>✓ 核心后台 CPU：~22% → &lt; 2%（↓ 90%）</span>
+            <span>✓ 总物理内存：~350 MB → &lt; 180 MB</span>
+            <span>✓ DB + WAL：1.57 GB → ~450 MB（↓ 71%）</span>
+          </div>
+        </div>
+
+        <div class="phase-card phase-3">
+          <div class="phase-top">
+            <span class="phase-badge">Phase 3 · 架构终态与包体</span>
+            <span class="phase-days">预计 3–5 天</span>
+          </div>
+          <h3 class="phase-title">单进程核心与资源解耦</h3>
+          <ul class="phase-list">
+            <li><strong>P0-2b</strong>：<code class="inline">aieyes-core</code> 升级为单进程多线程多路复用 JSON-RPC Server，共享只读连接池与进程内缓存。</li>
+            <li><strong>P2-3</strong>：<code class="inline">AieyesLocale</code> 去正则替换、前缀分桶索引与无锁语言快照。</li>
+            <li><strong>P2-5</strong>：44 MB 数码兽 zip 移出二进制放至 <code class="inline">Resources/pets/</code> + 定期清理陈旧锁文件。</li>
+            <li><strong>P1-3b</strong>：VFX 改单次触发定时器与 <code class="inline">CALayer</code> 硬件渲染。</li>
+          </ul>
+          <div class="phase-gains">
+            <span>✓ 核心进程数：3 → 1（彻底告别跨进程锁竞争）</span>
+            <span>✓ 核心二进制体积：66 MB → ~22 MB（↓ 67%）</span>
+            <span>✓ 全应用静置总 CPU &lt; 3% · 总内存 &lt; 150 MB</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Decisions & Acceptance -->
+    <section id="decisions">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">待确认决策与回归验收标准</h2>
+          <p class="section-sub">确认以下 4 项后即可进入代码实施，每阶段均用同等采样与微基准闭环验收</p>
+        </div>
+      </div>
+
+      <div class="decision-grid" style="margin-bottom:20px">
+        <div class="decision-card">
+          <div class="decision-num">决策 01 · 实施范围</div>
+          <h4 class="decision-q">优先落地 Phase 1，还是 Phase 1 + 2 联动推进？</h4>
+          <p class="decision-desc">推荐先落地 <strong>Phase 1</strong>（改动集中、回滚容易，即可消除 90%+ 主进程 CPU 与 ~560 MB 内存），验收通过后紧接 Phase 2。</p>
+        </div>
+        <div class="decision-card">
+          <div class="decision-num">决策 02 · 工作区策略</div>
+          <h4 class="decision-q">是否直接在当前含未提交改动的工作区增量修改？</h4>
+          <p class="decision-desc">当前仓库存在 40+ 个本地已修改文件；确认后将在保留全部现有改动的前提下精确增量实施，不覆盖任何已有修改。</p>
+        </div>
+        <div class="decision-card">
+          <div class="decision-num">决策 03 · 菜单栏动效（P0-3）</div>
+          <h4 class="decision-q">菜单栏活跃指示采用静态着色还是低频 2 帧切换？</h4>
+          <p class="decision-desc">静态彩色圆环/图标可实现 0 额外重绘；低频（1–2 Hz）预缓存 2 帧切换可保留呼吸感且 CPU &lt; 0.2%。</p>
+        </div>
+        <div class="decision-card">
+          <div class="decision-num">决策 04 · 核心进程架构（P0-2）</div>
+          <h4 class="decision-q">先 3 通道池止血，还是直接重构单进程多线程核心？</h4>
+          <p class="decision-desc">先做 3 通道池风险最低（1 天内可释放 ~380 MB）；单进程多线程核心收益最彻底，适合在 Phase 3 配合完整并发回归测试实施。</p>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h3 class="panel-title">自动化验收与回归红线</h3>
+        <p class="panel-sub">优化完成后在相同三屏真机环境下重复 10 分钟静置测试与微基准回归</p>
+        <div class="bar-list">
+          <div class="bar-row" style="grid-template-columns:220px minmax(0,1fr) 150px">
+            <div class="bar-name">10 分钟静置平均 CPU</div>
+            <div class="bar-track" style="background:var(--ok-bg)"><div class="bar-fill" style="width:5%;background:var(--ok)"></div></div>
+            <div class="bar-metric" style="color:var(--ok)">主 &lt; 3% · 核 &lt; 2%</div>
+          </div>
+          <div class="bar-row" style="grid-template-columns:220px minmax(0,1fr) 150px">
+            <div class="bar-name">10 分钟物理内存漂移</div>
+            <div class="bar-track" style="background:var(--ok-bg)"><div class="bar-fill" style="width:8%;background:var(--ok)"></div></div>
+            <div class="bar-metric" style="color:var(--ok)">Δ &lt; 5 MB · 总 &lt; 180 MB</div>
+          </div>
+          <div class="bar-row" style="grid-template-columns:220px minmax(0,1fr) 150px">
+            <div class="bar-name">SQLite WAL 与进程规模</div>
+            <div class="bar-track" style="background:var(--ok-bg)"><div class="bar-fill" style="width:12%;background:var(--ok)"></div></div>
+            <div class="bar-metric" style="color:var(--ok)">WAL &lt; 16 MB · 1–3 核</div>
+          </div>
+          <div class="bar-row" style="grid-template-columns:220px minmax(0,1fr) 150px">
+            <div class="bar-name">功能与 UI 回归套件</div>
+            <div class="bar-track" style="background:var(--ok-bg)"><div class="bar-fill" style="width:100%;background:var(--ok)"></div></div>
+            <div class="bar-metric" style="color:var(--ok)">cargo test + --render</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<script>
+(function () {
+  // 1. Theme handling (respect system dark mode, allow manual toggle)
+  const root = document.documentElement;
+  const toggleBtn = document.getElementById('themeToggle');
+  const themeLabel = document.getElementById('themeLabel');
+  const themeIcon = document.getElementById('themeIcon');
+  const media = window.matchMedia('(prefers-color-scheme: dark)');
+
+  function applyTheme(mode) {
+    const dark = mode === 'dark';
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    themeLabel.textContent = dark ? '切换浅色模式' : '切换深色模式';
+    themeIcon.textContent = dark ? '☀' : '☾';
+  }
+  const saved = localStorage.getItem('aieyes.perf.theme');
+  applyTheme(saved || (media.matches ? 'dark' : 'light'));
+  toggleBtn.addEventListener('click', () => {
+    const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+    localStorage.setItem('aieyes.perf.theme', next);
+    applyTheme(next);
+  });
+
+  // 2. Collapsible issue cards
+  document.querySelectorAll('.issue-header').forEach((header) => {
+    header.addEventListener('click', () => {
+      header.closest('.issue-card').classList.toggle('collapsed');
+    });
+  });
+
+  // 3. Severity filter
+  const filterBtns = document.querySelectorAll('.filter-btn');
+  const cards = document.querySelectorAll('.issue-card');
+  filterBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      filterBtns.forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      const f = btn.dataset.filter;
+      cards.forEach((card) => {
+        const show = f === 'all' || card.dataset.severity === f;
+        card.classList.toggle('hidden', !show);
+      });
+    });
+  });
+
+  // 4. Scroll spy for sidebar nav
+  const sections = ['overview', 'visuals', 'causal', 'issues', 'benchmarks', 'roadmap', 'decisions']
+    .map((id) => document.getElementById(id))
+    .filter(Boolean);
+  const navLinks = Array.from(document.querySelectorAll('.sidebar .nav-link[href^="#"]'));
+
+  const observer = new IntersectionObserver((entries) => {
+    entries.forEach((entry) => {
+      if (entry.isIntersecting) {
+        const target = '#' + entry.target.id;
+        navLinks.forEach((link) => {
+          link.classList.toggle('active', link.getAttribute('href') === target);
+        });
+      }
+    });
+  }, { rootMargin: '-20% 0px -65% 0px' });
+  sections.forEach((sec) => observer.observe(sec));
+})();
+</script>
+</body>
+</html>

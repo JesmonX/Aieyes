@@ -43,7 +43,10 @@ struct WakeTaskIdentity: Equatable {
         [agentName, accountName].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
-struct WakeDeployment: Decodable { var task: WakeTask, deployedAt: Double, enabled: Bool, state: String, timezone: String, target: String, changed: Bool }
+struct WakeDeployment: Decodable { var task: WakeTask, deployedAt: Double, enabled: Bool, state: String, timezone: String, target: String, changed: Bool
+    var machineId: String?
+    var displayTarget: String { machineId == "local" ? L("本机") : target }
+}
 struct WakeRecord: Decodable, Identifiable { var task: WakeTask, deployment: WakeDeployment?; var id: String { task.id } }
 struct WakeModel: Decodable, Identifiable { var id: String, efforts: [String] }
 struct WakeCapabilities: Decodable { var models: [WakeModel], efforts: [String], timezone: String, message: String, recommendedModel: String? }
@@ -66,7 +69,7 @@ struct WakeStatus: Decodable { var installed: Bool, enabled: Bool, timezone: Str
     @Published var statusErrors: [String: String] = [:]
     @Published var operationErrors: [String: [String: String]] = [:]
     @Published var notices: [String: String] = [:]
-    private let listEngine = EngineClient(configurationOnly: true)
+    private let listEngine = EngineClient(configurationOnly: true, idleTimeout: 60)
     private var taskEngines: [String: EngineClient] = [:]
     private var listTask: Task<Void, Never>?
     private var listRevision = 0
@@ -76,7 +79,7 @@ struct WakeStatus: Decodable { var installed: Bool, enabled: Bool, timezone: Str
     private var followTasks: [String: Task<Void, Never>] = [:]
     private func reader(_ id: String) -> EngineClient {
         if let reader = taskEngines[id] { return reader }
-        let reader = EngineClient(configurationOnly: true); taskEngines[id] = reader; return reader
+        let reader = EngineClient(configurationOnly: true, idleTimeout: 60); taskEngines[id] = reader; return reader
     }
     private func pruneReaders() {
         let ids = Set(records.map(\.id))

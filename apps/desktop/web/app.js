@@ -1438,12 +1438,14 @@ function estimateNotice(latest, credits = false) {
   const issue = latest.status === 'pending' ? AieyesI18n.t("待确认") : values.some(Number.isFinite) ? '' : AieyesUI.estimateIssue(latest, '');
   return issue ? `<div class="estimate-notice muted">${escapeHTML(issue)}</div>` : '';
 }
+function estimatePeriodsHTML(records, quota, group) {
+  return AieyesUI.estimateParts(records, quota, group).map(part => `<span class="estimate-period">${escapeHTML(part)}</span>`).join(' ');
+}
 function estimateEntry(q, records, group = '') {
   const entries = AieyesUI.estimateEntries(records, false, q, group),latest = AieyesUI.canonicalEstimates(records)[0];
   const title = entries.map((e) => `${e.label} ≈ ${money(e.value)} USD · ${date(e.record.checkpointAt)}`).join('；') || AieyesI18n.t("开始采样以估算额度价值");
-  const label = AieyesUI.estimateLine(records, q, group);
   const help = AieyesUI.estimateHelp(q, records, group);
-  return `<button class="estimate-entry quota-estimate-entry${latest ? ' sampling-entry' : ''}" data-estimate="${escapeHTML(q.provider + ':' + q.accountId)}" data-estimate-group="${escapeHTML(group)}" title="${escapeHTML(title + '；' + help)}">${uiIcon('trend')}<span class="estimate-inline">${escapeHTML(label)}</span>${uiIcon('right')}</button>${estimateNotice(latest)}`;
+  return `<button class="estimate-entry quota-estimate-entry${latest ? ' sampling-entry' : ''}" data-estimate="${escapeHTML(q.provider + ':' + q.accountId)}" data-estimate-group="${escapeHTML(group)}" title="${escapeHTML(title + '；' + help)}">${uiIcon('trend')}<span class="estimate-inline">${estimatePeriodsHTML(records, q, group)}</span>${uiIcon('right')}</button>${estimateNotice(latest)}`;
 }
 function extraUsageHTML(wallet) {
   if (!wallet) return '';
@@ -1521,9 +1523,9 @@ function quotaSupplement(q, item = AieyesQuotaRings.models(q)[0]) {
   const estimates = (rows, credit = false) => {
     const entries = AieyesUI.estimateEntries(rows, credit, q, groupId);
     const attr = credit ? `data-credit-estimate="${escapeHTML(key)}"` : `data-estimate="${escapeHTML(key)}" data-estimate-group="${escapeHTML(groupId)}"`;
-    const summary = !entries.length ? '—' : credit ? entries.map(e => `${e.label} ≈ ${AieyesUI.compactMoney(e.value)}`).join(' · ') : AieyesUI.estimateLine(rows, q, groupId);
+    const summary = !entries.length ? '—' : credit ? escapeHTML(entries.map(e => `${e.label} ≈ ${AieyesUI.compactMoney(e.value)}`).join(' · ')) : estimatePeriodsHTML(rows, q, groupId);
     const hint = entries.map(e => `${e.label} ≈ ${money(e.value)} USD · ${date(e.record.checkpointAt)}`).join('; ');
-    return `<button class="supplement-row estimate-row" ${attr} title="${escapeHTML(hint)}">${uiIcon('trend')}<span>${AieyesI18n.t(credit ? "Credits 估值" : "额度估值")}</span><strong><span>${escapeHTML(summary)}</span></strong>${uiIcon('right')}</button>`;
+    return `<button class="supplement-row estimate-row" ${attr} title="${escapeHTML(hint)}">${uiIcon('trend')}<span>${AieyesI18n.t(credit ? "Credits 估值" : "额度估值")}</span><strong><span>${summary}</span></strong>${uiIcon('right')}</button>`;
   };
   const metric = (title, reset, resetHelp, remaining, summary = '', extraClass = '', typeId = '') => `<div class="supplement-period ${extraClass}"${typeId ? ` data-quota-type="${escapeHTML(typeId)}"` : ''}><div class="period-heading"><span>${escapeHTML(title)}</span>${reset ? `<time title="${escapeHTML(resetHelp)}">${escapeHTML(reset)}</time>` : ''}</div><strong aria-label="${escapeHTML(summary || AieyesI18n.t("剩余 {0}",pct(remaining)))}"${summary ? ' class="meter-summary"' : ''}>${escapeHTML(summary || pct(remaining))}</strong>${remaining == null ? '' : resourceBar(remaining,AieyesI18n.t("剩余 {0}",pct(remaining)),true)}</div>`;
   return `<section class="quota-supplement" data-ring-detail data-quota="${escapeHTML(key)}" data-quota-type="${escapeHTML(item?.typeId)}" data-provider="${escapeHTML(q.provider)}">
@@ -2125,7 +2127,7 @@ function generalSettingsHTML(s, tab = state.generalTab) {
   if (tab === 'network') fields = `${proxyFields('app', s.proxy)}<details class="settings-details" data-persist-disclosure="settings:network:test" ${disclosureOpen('settings:network:test', false) ? 'open' : ''}><summary>${AieyesI18n.t("测试选项")}</summary>${field('proxyTestUrls', AieyesI18n.t("测试地址（逗号分隔）"), (s.proxyTestUrls ?? ['https://api.github.com/rate_limit', 'https://openrouter.ai']).join(', '))}</details>`;
   if (tab === 'refresh') {
     fields = `<h2>${AieyesI18n.t("刷新")}</h2>${secondsField('refreshSeconds', AieyesI18n.t("额度查询"), s.refreshSeconds)}${s.agents?.some((a) => ['qoder', 'qoder-cn'].includes(a.provider) && a.enabled) ? `<p class="muted tiny" data-quota-floor>${AieyesI18n.t("Qoder 系列额度查询会启动对应 CLI，最少每 10 分钟一次")}</p>` : ''}${secondsField('historyRefreshSeconds', AieyesI18n.t("日志同步"), s.historyRefreshSeconds ?? Math.max(10, s.refreshSeconds))}<h3>${AieyesI18n.t("服务器")}</h3>${secondsField('serverForegroundRefreshSeconds', AieyesI18n.t("前台"), s.serverForegroundRefreshSeconds ?? 2)}${secondsField('serverRefreshSeconds', AieyesI18n.t("后台"), s.serverRefreshSeconds)}<h3>${AieyesI18n.t("历史用量")}</h3><div class="setting-row"><label><input id="field-preciseCounting" type="checkbox" role="switch" name="preciseCounting" ${s.preciseCounting ? 'checked' : ''}>${AieyesI18n.t("精确计数")}</label>${helpHTML(AieyesI18n.t("精确计数"), AieyesI18n.t("为所有 Agent 去除可识别的 fork 和继承历史重复用量。关闭时按各会话计入；修改后在下次同步自动重算。"))}</div><p class="muted tiny">${AieyesI18n.t("去除可识别的继承重复用量")}</p>`;
-    const diagnostics = state.settings.preciseCounting ? (state.dashboard?.sources ?? []).filter((source) => source.enabled && (source.status?.forkHistoryIssues ?? []).length).map((source) => '<details><summary>' + escapeHTML(source.name) + ` ${AieyesI18n.t("· 继承历史待确认")}</summary>` + source.status.forkHistoryIssues.map((issue) => '<p class="muted tiny">' + escapeHTML(AieyesI18n.message((issue.path ? issue.path + ' · ' : '') + issue.message)) + '</p>').join('') + `<p class="muted tiny">${AieyesI18n.t("首段不确定累计暂不计入，后续有效增量继续统计；继承历史恢复后自动补全。")}</p></details>`).join('') : '';
+    const diagnostics = state.settings.preciseCounting ? (state.dashboard?.sources ?? []).filter((source) => source.enabled && (source.status?.forkHistoryIssues ?? []).length).map((source) => '<details><summary>' + escapeHTML(AieyesUI.sourceDisplayName(state.settings.sources.find(s => s.id === source.id) ?? source)) + ` ${AieyesI18n.t("· 继承历史待确认")}</summary>` + source.status.forkHistoryIssues.map((issue) => '<p class="muted tiny">' + escapeHTML(AieyesI18n.message((issue.path ? issue.path + ' · ' : '') + issue.message)) + '</p>').join('') + `<p class="muted tiny">${AieyesI18n.t("首段不确定累计暂不计入，后续有效增量继续统计；继承历史恢复后自动补全。")}</p></details>`).join('') : '';
     body = `${diagnostics ? `<div class="card"><h2>${AieyesI18n.t("精确计数详情")}</h2>` + diagnostics + '</div>' : ''}<div class="card"><div class="between"><h2>${AieyesI18n.t("历史记录 {0}", refreshIndicator('rescan'))}</h2>${helpHTML(AieyesI18n.t("历史用量"), AieyesI18n.t("用量按 Agent 统计，已删除账户的历史用量仍计入总量。"))}</div><button type="button" id="history-rescan">${AieyesI18n.t("全量重扫")}</button><p id="history-rescan-status" role="status" aria-live="polite" hidden></p></div>`;
   }
   if (tab === 'notifications') {
@@ -3041,11 +3043,11 @@ async function openQuotaEstimate(key, kind = "weekly", group = "", snapshot = st
       <details class="estimate-details" data-estimate-record="${escapeHTML(e.id)}">
       <summary>${AieyesI18n.t("计算依据")}</summary>
       ${diagnostics}
-      <p class="tiny muted">${date(e.startedAt)} → ${date(e.checkpointAt)}<br>${AieyesI18n.t("{0} · 消耗 {1} · 样本成本 {2} USD", escapeHTML(AieyesI18n.message(e.windowName)), credits ? creditAmount(e.consumedCredits) + ' credit' : pct(e.consumedPercent), money(e.cost))}<br>${AieyesI18n.t("计价 Token：{0} / {1}", compact(e.pricedTokens), compact(e.totalTokens))}<br>${live ? escapeHTML(AieyesI18n.t("当前参与来源：{0}", live.sourceNames.join('、') || '—')) + '<br>' : ''}${escapeHTML(AieyesI18n.t("历史样本来源：{0}", e.sourceNames.join('、')))}</p>
+      <p class="tiny muted">${date(e.startedAt)} → ${date(e.checkpointAt)}<br>${AieyesI18n.t("{0} · 消耗 {1} · 样本成本 {2} USD", escapeHTML(AieyesI18n.message(e.windowName)), credits ? creditAmount(e.consumedCredits) + ' credit' : pct(e.consumedPercent), money(e.cost))}<br>${AieyesI18n.t("计价 Token：{0} / {1}", compact(e.pricedTokens), compact(e.totalTokens))}<br>${live ? escapeHTML(AieyesI18n.t("当前参与来源：{0}", live.sourceNames.join(AieyesI18n.language === 'en' ? ', ' : '、') || '—')) + '<br>' : ''}${escapeHTML(AieyesI18n.t("历史样本来源：{0}", e.sourceNames.map((name, i) => AieyesUI.sourceDisplayName(state.settings.sources.find(s => s.id === e.sourceIds?.[i] && s.name === name)) || name).join(AieyesI18n.language === 'en' ? ', ' : '、')))}</p>
       <p class="tiny muted">${AieyesI18n.t("{0}；结束后价格与倍率固定。", estimateCalculation(credits ? { ...e, kind: 'credits' } : e, q))}</p>${(e.segments ?? []).length ? `<p class="tiny muted">${AieyesI18n.t("已保存 {0} 个有效片段", e.segments.length)}</p>` : ''}${e.reason ? `<div class="error">${escapeHTML(AieyesI18n.message(e.reason))}</div>` : ''}${(e.prices ?? []).length ? `<p class="tiny muted">${AieyesI18n.t("价格快照：{0}", e.prices.map((p) => escapeHTML(p.id) + ' · ' + date(p.fetchedAt)).join('；'))}</p>` : ''}
     </details></div>`;
   };
-  const setup = eligible && sources.length ? `<section class="valuation-setup-box"><div class="between"><span class="tiny muted">${AieyesI18n.t("手动采样")}</span>${helpHTML(AieyesI18n.t("手动采样"), AieyesI18n.t("开始后请新建会话。有可确认的额度消耗且价格完整时显示估值；跨采样边界的累计用量不计入。"))}</div>${credits ? '' : `<label>${AieyesI18n.t("主要额度池")}<select id="estimate-window">${windows.map((w) => option(w.id || w.name, AieyesI18n.message(w.name), windows.find((x) => (x.groupId || x.groupName) === group)?.id ?? '')).join('')}</select></label>`}<div class="valuation-setup-sources"><span class="tiny muted">${AieyesI18n.t("纳入的用量来源")}</span>${sources.map((s) => `<label class="quota-confirm"><input type="checkbox" name="estimate-source" value="${escapeHTML(s.id)}" checked><span data-user-text>${escapeHTML(s.name)}</span></label>`).join('')}</div>${confirmation}<div class="actions dialog-actions"><button class="primary" id="estimate-start" disabled>${AieyesI18n.t("开始采样")}</button></div></section>` : `<p class="muted tiny">${AieyesI18n.t("需要可采集 Token 的关联数据源及可靠的额度池映射。请检查数据目录、账户关联和模型映射。")}</p>`;
+  const setup = eligible && sources.length ? `<section class="valuation-setup-box"><div class="between"><span class="tiny muted">${AieyesI18n.t("手动采样")}</span>${helpHTML(AieyesI18n.t("手动采样"), AieyesI18n.t("开始后请新建会话。有可确认的额度消耗且价格完整时显示估值；跨采样边界的累计用量不计入。"))}</div>${credits ? '' : `<label>${AieyesI18n.t("主要额度池")}<select id="estimate-window">${windows.map((w) => option(w.id || w.name, AieyesI18n.message(w.name), windows.find((x) => (x.groupId || x.groupName) === group)?.id ?? '')).join('')}</select></label>`}<div class="valuation-setup-sources"><span class="tiny muted">${AieyesI18n.t("纳入的用量来源")}</span>${sources.map((s) => `<label class="quota-confirm"><input type="checkbox" name="estimate-source" value="${escapeHTML(s.id)}" checked><span data-user-text>${escapeHTML(AieyesUI.sourceDisplayName(s))}</span></label>`).join('')}</div>${confirmation}<div class="actions dialog-actions"><button class="primary" id="estimate-start" disabled>${AieyesI18n.t("开始采样")}</button></div></section>` : `<p class="muted tiny">${AieyesI18n.t("需要可采集 Token 的关联数据源及可靠的额度池映射。请检查数据目录、账户关联和模型映射。")}</p>`;
   quotaDialog(q.name + ' · ' + (credits ? AieyesI18n.t("credit 价值") : AieyesI18n.t("{0} 额度价值", AieyesUI.estimatePeriods(q, records, group)).trim()), `${returnProvider ? `<button type="button" class="back-link" id="valuation-back">${AieyesI18n.t("返回估值与采样")}</button>` : ''}<p class="muted tiny">${AieyesI18n.t("按样本成本与额度消耗比例估算 API 等价价值，金额不可兑换。")}</p>${unavailable ? `<p class="muted tiny">${AieyesI18n.t("当前没有可用的额度快照；已有采样和历史仍可管理。")}</p>` : ''}${window.AieyesAutomatic?.html(sources) ?? ''}${current ? (current.groupId && group && current.groupId !== group ? `<p class="muted tiny">${AieyesI18n.t("此账户正在采样其他模型组，请先结束当前采样。")}</p>` : '') + result(current) + (current.status === 'pending' ? confirmation : '') + `<div class="actions dialog-actions">${current.status === 'pending' ? `<button id="estimate-restart" disabled>${AieyesI18n.t("确认并开始新一段")}</button>` : ''}<button class="primary" id="estimate-stop">${current.status === 'pending' ? AieyesI18n.t("结束并保留有效段") : AieyesI18n.t("结束并保存本段结果")}</button></div>` : setup}${rolling.map(result).join('')}${history.length ? `<h3>${AieyesI18n.t("采样历史")}</h3>` + history.map(result).join('') : ''}`);
   if (returnProvider) {$('#quota-dialog').dataset.valuationProvider = returnProvider;$('#valuation-back').onclick = () => openProviderEstimates(returnProvider);}
   const estimateDialog = $('#quota-dialog');
@@ -3170,6 +3172,25 @@ async function refreshStorage(method = 'storage.preview', params = {}) {
       panel.append(details);
     }
     row(AieyesI18n.t("候选文件（清理时复核）"), report.candidates + ' · ' + size(report.bytes));
+    const reasons = {
+      current: AieyesI18n.t("当前共享程序"),
+      rollback: AieyesI18n.t("保留用于回滚"),
+      configured: AieyesI18n.t("当前配置仍在引用"),
+      backup: AieyesI18n.t("备份命令无法安全迁移"),
+      config: AieyesI18n.t("无法验证客户端配置"),
+      running: AieyesI18n.t("正在运行或无法确认进程状态"),
+      unknown: AieyesI18n.t("无法确认程序身份"),
+      recent: AieyesI18n.t("候选中未满七天（仅手动清理）"),
+      adapted: AieyesI18n.t("候选中需生成恢复副本"),
+    };
+    for (const [key, label] of Object.entries(reasons)) {
+      const values = report.reasons?.[key];
+      if (values) row(label, values[0] + ' · ' + size(values[1]));
+    }
+    const hint = document.createElement('p');
+    hint.textContent = AieyesI18n.t("清理时保留原始备份。恢复配置时，请优先使用客户端 .aieyes/restore-ready 下的同名副本。");
+    panel.append(hint);
+    if (result.reasons?.failed) panel.append(AieyesI18n.t("部分文件未通过清理复核，请检查文件身份、配置、恢复副本和写入权限。"));
     if (result.removed != null && method === 'storage.cleanup') {
       row(AieyesI18n.t("已清理"),size(result.removed));row(AieyesI18n.t("跳过项目"),String(result.skipped));
     }

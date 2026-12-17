@@ -10,6 +10,9 @@ pub fn parser_version(provider: &str) -> u32 {
     if provider == "codebuddy" {
         return 12;
     }
+    if provider == "copilot" {
+        return 8; // Replay local and SSH cursors for legacy shutdown counters.
+    }
     if provider == "kimi" {
         return 10;
     }

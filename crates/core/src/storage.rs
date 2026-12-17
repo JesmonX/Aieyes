@@ -1,6 +1,7 @@
 //! Per-user hook runtime. Never overwrite a running executable in place.
 use crate::file_lock::FileLock;
 use anyhow::{Context, Result, ensure};
+use rusqlite::OptionalExtension;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -135,36 +136,8 @@ fn legacy(name: &str, len: u64) -> Option<&'static str> {
         None
     }
 }
-fn references(home: &Path) -> Result<String> {
-    let mut files = vec![
-        home.join("settings.json"),
-        home.join("config.json"),
-        home.join("hooks.json"),
-        home.join("hooks/aieyes-desktop-approval.json"),
-    ];
-    for e in fs::read_dir(home.join(".aieyes"))? {
-        let e = e?;
-        if e.file_name()
-            .to_string_lossy()
-            .starts_with("channel-settings-before-")
-        {
-            files.push(e.path())
-        }
-    }
-    let mut out = String::new();
-    for p in files {
-        if !p.try_exists()? {
-            continue;
-        }
-        ensure!(regular(&p)?.len() < 8 * 1024 * 1024, "Large configuration");
-        let raw = fs::read_to_string(p)?;
-        let parsed: Value = serde_json::from_str(&raw)?;
-        ensure!(parsed.is_object(), "Invalid configuration");
-        out.push_str(&parsed.to_string());
-    }
-    ensure!(out.contains("--aieyes-"), "Unrecognized site");
-    Ok(out)
-}
+mod hooks;
+use hooks::{References, references};
 fn owned(path: &Path, name: &str, marker: &str) -> Result<bool> {
     let m = regular(path)?;
     #[cfg(not(unix))]
@@ -198,7 +171,7 @@ fn owned(path: &Path, name: &str, marker: &str) -> Result<bool> {
         }
         let chunk = &buf[..carry + n];
 
-        if String::from_utf8_lossy(chunk).contains(marker) {
+        if memchr::memmem::find(chunk, marker.as_bytes()).is_some() {
             break;
         }
         carry = chunk.len().min(marker.len());
@@ -223,6 +196,19 @@ fn automatic(store: &Store) -> Result<bool> {
         |r| r.get(0),
     )?)
 }
+fn running_helpers() -> BTreeSet<PathBuf> {
+    let mut system = sysinfo::System::new();
+    system.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::All,
+        true,
+        sysinfo::ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::Always),
+    );
+    system
+        .processes()
+        .values()
+        .filter_map(|v| v.exe().map(Path::to_owned))
+        .collect()
+}
 fn scan(store: &Store, apply: Option<&str>) -> Result<Value> {
     let _guard = lock(&store.root.join("storage-maintenance.lock"))?;
     let cancel = store.root.join("storage.cancel");
@@ -237,7 +223,18 @@ fn scan(store: &Store, apply: Option<&str>) -> Result<Value> {
     let mut skipped = 0;
     let mut entries = 0usize;
     let mut seen = BTreeSet::new();
-    for home in roots(store)?.into_iter().map(Some).chain([None]) {
+    let mut homes = roots(store)?;
+    if store.root == crate::store::default_root() {
+        hooks::discover(&mut homes, &crate::store::home());
+    }
+    let mut reasons = BTreeMap::<&str, (usize, u64)>::new();
+    let mut record = |reason: &'static str, bytes: u64| {
+        let row = reasons.entry(reason).or_default();
+        row.0 += 1;
+        row.1 += bytes;
+    };
+    let running = running_helpers();
+    for home in homes.into_iter().map(Some).chain([None]) {
         let dir = home
             .as_ref()
             .map_or_else(|| store.root.clone(), |h| h.join(".aieyes"));
@@ -245,7 +242,9 @@ fn scan(store: &Store, apply: Option<&str>) -> Result<Value> {
             continue;
         }
         let mut site_bytes = 0u64;
-        let refs = home.as_deref().and_then(|h| references(h).ok());
+        let refs = home
+            .as_deref()
+            .and_then(|h| references(h, &store.root).ok());
         for e in walkdir::WalkDir::new(&dir)
             .follow_links(false)
             .follow_root_links(false)
@@ -308,14 +307,48 @@ fn scan(store: &Store, apply: Option<&str>) -> Result<Value> {
                 _ => "other",
             };
             *groups.entry(category.into()).or_default() += m.len();
-            if e.depth() != 1 || !refs.as_ref().is_some_and(|r| !r.contains(name.as_ref())) {
+            if category != "runtime" || m.len() == 0 {
                 continue;
             }
-            if let Some(marker) = legacy(&name, m.len())
-                && m.modified()?.elapsed().is_ok_and(|d| d.as_secs() >= 604800)
-            {
-                candidates.push((p.to_owned(), stamp(p)?, marker, m.len()));
+            if home.is_none() || e.depth() != 1 {
+                record(
+                    if top == "runtime" && name.starts_with("previous") {
+                        "rollback"
+                    } else if top == "runtime" && name.starts_with("aieyes-core") {
+                        "current"
+                    } else {
+                        "unknown"
+                    },
+                    m.len(),
+                );
+                continue;
             }
+            let Some(marker) = legacy(&name, m.len()) else {
+                record("unknown", m.len());
+                continue;
+            };
+            let Some(refs) = &refs else {
+                record("config", m.len());
+                continue;
+            };
+            if let Some(reason) = refs.protect(&name) {
+                record(reason, m.len());
+                continue;
+            }
+            if running.is_empty() || running.contains(p) {
+                record("running", m.len());
+                continue;
+            }
+            if !m.modified()?.elapsed().is_ok_and(|d| d.as_secs() >= 604800) {
+                record("recent", m.len());
+                if apply == Some("automatic") {
+                    continue;
+                }
+            }
+            if refs.adapted.contains(name.as_ref()) {
+                record("adapted", m.len());
+            }
+            candidates.push((p.to_owned(), stamp(p)?, marker, m.len()));
         }
         if let Some(home) = home
             && site_bytes > 0
@@ -334,12 +367,7 @@ fn scan(store: &Store, apply: Option<&str>) -> Result<Value> {
             expected == digest || expected == "automatic",
             "存储内容已变化，请重新分析"
         );
-        let mut system = sysinfo::System::new();
-        system.refresh_processes_specifics(
-            sysinfo::ProcessesToUpdate::All,
-            true,
-            sysinfo::ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::Always),
-        );
+        let mut running = running_helpers();
         let mut held = None;
         for (index, (p, id, marker, size)) in candidates.iter().enumerate() {
             if cancel.try_exists()? {
@@ -347,6 +375,7 @@ fn scan(store: &Store, apply: Option<&str>) -> Result<Value> {
             }
             if index % 100 == 0 {
                 held = None;
+                running = running_helpers();
                 if expected == "automatic" && !automatic(store)? {
                     break;
                 }
@@ -358,24 +387,25 @@ fn scan(store: &Store, apply: Option<&str>) -> Result<Value> {
                 let home = dir.parent().context("home")?;
                 if held
                     .as_ref()
-                    .is_none_or(|(d, _, _): &(PathBuf, FileLock, String)| d != dir)
+                    .is_none_or(|(d, _, _, _): &(PathBuf, FileLock, References, bool)| d != dir)
                 {
                     held = Some((
                         dir.to_owned(),
                         lock(&dir.join("session-hooks.lock"))?,
-                        references(home)?,
+                        references(home, &store.root)?,
+                        false,
                     ));
                 }
                 let name = p.file_name().context("file")?.to_string_lossy();
+                let (_, _, refs, ready) = held.as_mut().unwrap();
                 ensure!(
-                    !held.as_ref().unwrap().2.contains(name.as_ref())
-                        && !system.processes().is_empty()
-                        && !system
-                            .processes()
-                            .values()
-                            .any(|v| v.exe() == Some(p.as_path())),
+                    refs.protect(&name).is_none() && !running.is_empty() && !running.contains(p),
                     "Active"
                 );
+                if !*ready && refs.adapted.contains(name.as_ref()) {
+                    refs.prepare(&store.root)?;
+                    *ready = true;
+                }
                 ensure!(
                     fs::symlink_metadata(dir)?.is_dir()
                         && &stamp(p)? == id
@@ -388,17 +418,71 @@ fn scan(store: &Store, apply: Option<&str>) -> Result<Value> {
                 Ok(())
             })();
             if result.is_err() {
+                record("failed", *size);
                 skipped += 1;
             }
         }
     }
-    let report = json!({"sites":sites,"allocated":allocated,"archived":crate::archive::active(&store.db)?,"authorized":remotes(store,false)?,"groups":groups,"automatic":automatic(store)?,"token":digest,"candidates":candidates.len(),"bytes":candidates.iter().map(|r|r.3).sum::<u64>(),"removed":removed,"skipped":skipped});
+    let report = json!({"reasons":reasons,"sites":sites,"allocated":allocated,"archived":crate::archive::active(&store.db)?,"authorized":remotes(store,false)?,"groups":groups,"automatic":automatic(store)?,"token":digest,"candidates":candidates.len(),"bytes":candidates.iter().map(|r|r.3).sum::<u64>(),"removed":removed,"skipped":skipped});
     store.db.execute(
         "INSERT OR REPLACE INTO kv VALUES('storage.summary',?1)",
         [report.to_string()],
     )?;
     Ok(report)
 }
+const VACUUM_MIN_BYTES: i64 = 64 * 1024 * 1024;
+const VACUUM_FRAGMENTATION_COOLDOWN: i64 = 7 * 86400;
+
+/// Returns `(should_vacuum, packed_estimate)` combining freelist space with interior B-tree page
+/// slack (e.g. left behind when `archive::pack` shrinks historical payloads in-place).
+pub(crate) fn should_vacuum_database(
+    db: &rusqlite::Connection,
+    pages: i64,
+    free: i64,
+    size: i64,
+    now: i64,
+) -> Result<(bool, i64)> {
+    let total_bytes = pages.saturating_mul(size);
+    let free_bytes = free.saturating_mul(size);
+    let packed_estimate = crate::archive::packed_slack_estimate(db)?;
+    if free * 100 >= pages * 15 && free_bytes >= VACUUM_MIN_BYTES {
+        return Ok((true, packed_estimate));
+    }
+    let last_vacuum: i64 = db
+        .query_row(
+            "SELECT CAST(value AS INTEGER) FROM kv WHERE key='storage.vacuum.last'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    if now - last_vacuum < VACUUM_FRAGMENTATION_COOLDOWN {
+        return Ok((false, packed_estimate));
+    }
+    // Prefer exact interior slack from SQLite's dbstat virtual table when compiled in;
+    // otherwise fall back to the delta of newly archived history bytes since the last VACUUM.
+    let slack_bytes = match db.query_row("SELECT COALESCE(SUM(unused), 0) FROM dbstat", [], |r| {
+        r.get::<_, i64>(0)
+    }) {
+        Ok(unused) => free_bytes.saturating_add(unused),
+        Err(_) => {
+            let last_packed: i64 = db
+                .query_row(
+                    "SELECT CAST(value AS INTEGER) FROM kv WHERE key='storage.archive_vacuumed_bytes'",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(0);
+            free_bytes.saturating_add(packed_estimate.saturating_sub(last_packed))
+        }
+    };
+    let fragmented = slack_bytes >= VACUUM_MIN_BYTES
+        && total_bytes > 0
+        && slack_bytes.saturating_mul(100) >= total_bytes.saturating_mul(15);
+    Ok((fragmented, packed_estimate))
+}
+
 pub(crate) fn maintain(store: &Store) -> Result<()> {
     let _daily = lock(&store.root.join("storage-daily.lock"))?;
     let now = crate::models::now();
@@ -416,8 +500,18 @@ pub(crate) fn maintain(store: &Store) -> Result<()> {
             compress_backups(store)?;
             crate::archive::pack(store)?;
             let (pages,free,size):(i64,i64,i64)=store.db.query_row("SELECT page_count,freelist_count,page_size FROM pragma_page_count,pragma_freelist_count,pragma_page_size",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-            if free * 100 >= pages * 15 && free * size >= 64 * 1024 * 1024 && has_space(store, 2)? {
+            let (should_vacuum, packed_estimate) =
+                should_vacuum_database(&store.db, pages, free, size, now)?;
+            if should_vacuum && has_space(store, 2)? {
                 store.db.execute_batch("VACUUM")?;
+                store.db.execute(
+                    "INSERT OR REPLACE INTO kv VALUES('storage.vacuum.last',?1)",
+                    [now.to_string()],
+                )?;
+                store.db.execute(
+                    "INSERT OR REPLACE INTO kv VALUES('storage.archive_vacuumed_bytes',?1)",
+                    [packed_estimate.to_string()],
+                )?;
             }
         }
         store.db.execute(
@@ -868,6 +962,96 @@ fn deduplicate_sprites(root: &Path) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn historical_discovery_ignores_symlinks_and_unrelated_folders() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let cursor = tmp.path().join(".cursor");
+        fs::create_dir_all(cursor.join(".aieyes"))?;
+        fs::create_dir_all(tmp.path().join(".unrelated/.aieyes"))?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&cursor, tmp.path().join(".codebuddy"))?;
+        let mut sites = BTreeSet::new();
+        hooks::discover(&mut sites, tmp.path());
+        assert_eq!(sites, BTreeSet::from([dunce::canonicalize(cursor)?]));
+        Ok(())
+    }
+    #[test]
+    fn manual_cleanup_migrates_only_verified_backup_commands() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let d = dunce::canonicalize(tmp.path())?;
+        let store = Store::open(&d.join("store with spaces"))?;
+        let home = d.join("client's home");
+        let dir = home.join(".aieyes");
+        fs::create_dir_all(&dir)?;
+        let mut settings = store.settings()?;
+        settings.sources = vec![crate::models::Source {
+            id: "hooks-test".into(),
+            provider: "claude".into(),
+            path: home.to_string_lossy().into_owned(),
+            ..Default::default()
+        }];
+        store.save_settings(&settings)?;
+        let data = b"\x7fELF--aieyes-session-hook";
+        let name = format!(
+            "aieyes-session-hook-0.2.20-123-{}{}",
+            data.len(),
+            std::env::consts::EXE_SUFFIX
+        );
+        let old = dir.join(&name);
+        fs::write(&old, data)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&old, fs::Permissions::from_mode(0o700))?;
+        }
+        let command = format!(
+            "{} '--aieyes-session-hook' 'claude' 'Stop'",
+            crate::process::quote(&old.to_string_lossy())
+        );
+        let raw = json!({"hooks":[{"command":command},{"command":"echo untouched"}]}).to_string();
+        let backup = format!(
+            "channel-settings-before-{}.json",
+            &crate::models::hash(&raw)[..16]
+        );
+        fs::write(dir.join(&backup), &raw)?;
+        fs::write(home.join("settings.json"), &raw)?;
+        assert_eq!(scan(&store, None)?["reasons"]["configured"][0], 1);
+        fs::write(home.join("settings.json"), "{}")?;
+        assert_eq!(scan(&store, Some("automatic"))?["candidates"], 0);
+        let preview = scan(&store, None)?;
+        assert_eq!(preview["candidates"], 1);
+        assert_eq!(preview["reasons"]["adapted"][0], 1);
+        assert_eq!(preview["reasons"]["recent"][0], 1);
+        assert!(!dir.join("restore-ready").exists());
+        fs::create_dir(dir.join("restore-ready"))?;
+        let copy = dir.join("restore-ready").join(&backup);
+        fs::write(&copy, "conflict")?;
+        assert_eq!(call(&store, "storage.cleanup", &preview)?["removed"], 0);
+        assert!(old.exists());
+        assert_eq!(fs::read_to_string(&copy)?, "conflict");
+        fs::remove_file(&copy)?;
+        assert_eq!(
+            call(&store, "storage.cleanup", &preview)?["removed"],
+            data.len()
+        );
+        assert!(!old.exists());
+        assert_eq!(fs::read_to_string(dir.join(backup))?, raw);
+        let restored: Value = serde_json::from_slice(&fs::read(copy)?)?;
+        let current = store
+            .root
+            .join("runtime")
+            .join(format!("aieyes-core{}", std::env::consts::EXE_SUFFIX));
+        assert!(current.exists());
+        assert_eq!(
+            restored["hooks"][0]["command"],
+            format!(
+                "{} '--aieyes-session-hook' 'claude' 'Stop'",
+                crate::process::quote(&current.to_string_lossy())
+            )
+        );
+        assert_eq!(restored["hooks"][1]["command"], "echo untouched");
+        Ok(())
+    }
+    #[test]
     fn deploy_bounded_and_preserves_previous() {
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("source");
@@ -975,5 +1159,29 @@ mod tests {
                 ok
             );
         }
+    }
+    #[test]
+    fn vacuum_detects_interior_fragmentation_and_respects_cooldown() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let store = Store::open(&d.path().join("store"))?;
+        let now = 1_700_000_000i64;
+        // 1. Classic freelist >= 15% and >= 64 MB still triggers VACUUM.
+        let (should_free, _) = should_vacuum_database(&store.db, 100_000, 20_000, 4096, now)?;
+        assert!(should_free);
+        // 2. Small DB with zero freelist does not trigger VACUUM.
+        let (should_small, _) = should_vacuum_database(&store.db, 1_000, 0, 4096, now)?;
+        assert!(!should_small);
+        // 3. After recording a recent vacuum timestamp, interior fragmentation cooldown prevents thrashing
+        //    while freelist threshold still triggers immediately if needed.
+        store.db.execute(
+            "INSERT OR REPLACE INTO kv VALUES('storage.vacuum.last',?1)",
+            [now.to_string()],
+        )?;
+        let (during_cooldown, _) = should_vacuum_database(&store.db, 100_000, 0, 4096, now + 3600)?;
+        assert!(!during_cooldown);
+        let (freelist_during_cooldown, _) =
+            should_vacuum_database(&store.db, 100_000, 20_000, 4096, now + 3600)?;
+        assert!(freelist_during_cooldown);
+        Ok(())
     }
 }

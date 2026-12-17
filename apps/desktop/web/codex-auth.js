@@ -60,7 +60,7 @@
   async function prepareSwitch(profileId) {
     const profile = info?.profiles.find((p) => p.id === profileId);
     if (!profile) return;
-    const review = { revision: flow, sourceId, accountId: targetAccountId, profileId, name: profile.name, currentName: info.selected?.kind === 'api' ? info.selected.name || AieyesI18n.t("当前 API") : info.profiles.find((p) => p.current)?.name || AieyesI18n.t("当前登录"), sourceName: selected()?.name || '', path: selected()?.path || '' };
+    const review = { revision: flow, sourceId, accountId: targetAccountId, profileId, name: profile.name, currentName: info.selected?.kind === 'api' ? info.selected.name || AieyesI18n.t("当前 API") : info.profiles.find((p) => p.current)?.name || AieyesI18n.t("当前登录"), sourceName: AieyesUI.sourceDisplayName(selected()), path: selected()?.path || '' };
     switchReview = review;switchedReview = null;pendingConnection = null;pendingAdoptNotice = null;prepared = null;switchError = '';paint();
     try {
       const result = await call('switch.prepare', { profileId });

@@ -772,7 +772,7 @@ enum InteractionKeyboard {
     /// Only this client can type a `terminalJob` into the user's terminal, so it says so on every call.
     static let capabilities: [String: Any] = ["localTerminal": true]
 
-    private let client = EngineClient(configurationOnly: true)
+    private let client = EngineClient(configurationOnly: true, idleTimeout: 90)
     private var subscriptions = Set<AnyCancellable>()
     private var dismissedKeys = Set<String>()
     private var knownWaitingKeys = Set<String>()

@@ -89,6 +89,15 @@ window.AieyesUI = {
   usageProvider(provider) {return provider === 'chatgpt-work' ? provider : this.agentProvider(provider);},
   usageProviders() {return window.AieyesContract.agentProviders.flatMap((provider) => provider === 'codex' ? [provider, 'chatgpt-work'] : [provider]);},
   quotaProviderName(provider) {return this.agentProvider(provider) === 'codex' ? 'Codex · ChatGPT Work' : window.AieyesContract.providers[provider] ?? provider;},
+  machineLabel(row, fallback = '') {
+    return row?.machineId === 'local' ? AieyesI18n.t("本机") : row?.machine || row?.machineName || row?.target || fallback;
+  },
+  sourceDisplayName(source) {
+    const name = source?.name ?? '';
+    if (!source || source.hostId || source.machineBinding === 'unbound') return name;
+    const brand = window.AieyesContract?.providers?.[source.provider] ?? source.provider;
+    return ['本机', 'Local', 'local'].some(value => name === brand + ' · ' + value) ? AieyesI18n.t("{0} · 本机", brand) : name;
+  },
   // Recognize generated names only. A display label must never rename a saved source.
   sourceLabel(source, hosts = []) {
     if (!source) return '';
@@ -308,7 +317,7 @@ window.AieyesUI = {
     const priority = ['waitingCoverage', 'waitingIdentity', 'waitingManual', 'waiting', 'collecting', 'sampling'];
     const selected = rows.find(({status}) => !priority.includes(status?.state)) ?? priority.flatMap((state) => rows.filter(({status}) => status?.state === state))[0];
     const labels = {sampling: AieyesI18n.t("自动采样中"), collecting: AieyesI18n.t("积累样本中"), waiting: AieyesI18n.t("等待有效样本"), waitingCoverage: AieyesI18n.t("等待完整目录用量"), waitingIdentity: AieyesI18n.t("等待订阅登录"), waitingManual: AieyesI18n.t("等待手动采样结束")};
-    return {label: selected ? labels[selected.status?.state] ?? AieyesI18n.t("等待首个实时快照") : enabled.length ? AieyesI18n.t("当前账户未采样") : AieyesI18n.t("已暂停"), note: selected?.status?.note ? AieyesI18n.message(selected.status.note) : '', sourceNames: rows.map(({source}) => source.name)};
+    return {label: selected ? labels[selected.status?.state] ?? AieyesI18n.t("等待首个实时快照") : enabled.length ? AieyesI18n.t("当前账户未采样") : AieyesI18n.t("已暂停"), note: selected?.status?.note ? AieyesI18n.message(selected.status.note) : '', sourceNames: rows.map(({source}) => this.sourceDisplayName(source))};
   },
   freshness(settings, dashboard, now = Date.now() / 1000) {
     const sources = this.usageSources(settings);
@@ -389,9 +398,13 @@ window.AieyesUI = {
     return five.length === 1 ? five : q.provider === 'claude' && five.some((w) => w.id === 'five_hour') ? five.filter((w) => w.id === 'five_hour') : week.length === 1 ? week : week.filter((w) => q.provider === 'claude' && w.id === 'seven_day');
   },
   estimateLine(records = [], quota = null, group = '') {
+    return this.estimateParts(records, quota, group).join('  ');
+  },
+  estimateParts(records = [], quota = null, group = '') {
     const entries = this.estimateEntries(records, false, quota, group),value = (field) => {const entry = entries.find((e) => e.field === field);return entry ? this.compactMoney(entry.value) : null;};
     const five = value('fiveHourValue'),week = [value('weeklyRatioValue'), value('weeklyValue')].filter((v) => v !== null);
-    return [five !== null ? '5h ≈ ' + five : '', week.length ? '7d ≈ ' + week.join('/') : ''].filter(Boolean).join('  ') || AieyesI18n.t("额度估值");
+    const parts = [five !== null ? '5h ≈ ' + five : '', week.length ? '7d ≈ ' + week.join('/') : ''].filter(Boolean);
+    return parts.length ? parts : [AieyesI18n.t("额度估值")];
   },
   creditEstimateLine(records = []) {
     const entry = this.estimateEntries(records, true)[0];

@@ -42,6 +42,7 @@ dependencies = [
  "keyring",
  "keyring-core",
  "libc",
+ "memchr",
  "notify",
  "objc2-core-foundation",
  "portable-pty",

@@ -789,6 +789,8 @@ html[data-theme=dark] .provider-mark .provider-dark { display:block; }
 .server-filesystem-list > div { min-width:0; }
 .quota-content .estimate-entry { display:flex; width:100%; gap:5px; min-height:30px; margin:0; font-size:var(--font-entry); line-height:max(var(--line-secondary),1.285em); border:0; background:none; box-shadow:none; padding:0; }
 .quota-content .estimate-entry > span { flex:1; display:block; min-width:0; white-space:nowrap; font-variant-numeric:tabular-nums; }
+.quota-content .quota-estimate-entry > .estimate-inline { white-space:normal; }
+.estimate-period { display:inline-block; white-space:nowrap; overflow-wrap:normal; }
 .estimate-notice { font-size:var(--font-caption); margin-top:3px; overflow-wrap:anywhere; }
 .quota-disclosure:not([open]) + .quota-content .estimate-entry,
 .quota-disclosure:not([open]) + .quota-content .estimate-notice { display:none; }

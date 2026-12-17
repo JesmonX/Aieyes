@@ -5278,5 +5278,16 @@
   "Token 构成": "Token composition",
   "模型占比": "Model breakdown",
   "共 {0} 个模型": "{0} models",
-  "已复制当日明细": "Daily details copied"
+  "已复制当日明细": "Daily details copied",
+  "当前共享程序": "Current shared helper",
+  "保留用于回滚": "Kept for rollback",
+  "当前配置仍在引用": "Referenced by current settings",
+  "备份命令无法安全迁移": "Backup command cannot be migrated safely",
+  "无法验证客户端配置": "Client settings could not be verified",
+  "正在运行或无法确认进程状态": "Running or process state unavailable",
+  "无法确认程序身份": "Unverified helper",
+  "候选中未满七天（仅手动清理）": "Candidates under seven days old (manual cleanup only)",
+  "候选中需生成恢复副本": "Candidates requiring restore copies",
+  "清理时保留原始备份。恢复配置时，请优先使用客户端 .aieyes/restore-ready 下的同名副本。": "Original backups are retained. When restoring settings, prefer the matching copy in the client’s .aieyes/restore-ready folder.",
+  "部分文件未通过清理复核，请检查文件身份、配置、恢复副本和写入权限。": "Some files failed cleanup checks. Check file identity, settings, restore copies and write permissions."
 }

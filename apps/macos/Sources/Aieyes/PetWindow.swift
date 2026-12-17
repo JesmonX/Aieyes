@@ -158,15 +158,13 @@ private enum PetSprites {
 // Discrete contents keyframes retain the original sprite pixels and exact variable durations.
 final class PetLayerImage: NSView {
     private var images: [CGImage] = []
-    private var renderedImages: [CGImage] = []
-    private var renderedMirrored = false
     private var identity = "", imageIDs: [ObjectIdentifier] = []
     private var mirrored = false
     private var visualHidden = false
     private var evolveGlow = false
     private var needsHitMasks = true
     private var hitCropRect: CGRect? = nil
-    private var masks: [[UInt8]] = []
+    private var masks: [[UInt8]?] = []
     private var maskSizes: [(width: Int, height: Int)] = []
     private var state = PetState.idle
     private var requested = false, reduced = false
@@ -189,31 +187,72 @@ final class PetLayerImage: NSView {
     }
     convenience init() { self.init(frame: .zero) }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func layout() {
+        super.layout()
+        syncTransform()
+    }
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        syncTransform()
+    }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow(); visibility = nil
         if let window { visibility = NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification, object: window).sink { [weak self] _ in self?.sync() } }
+        syncTransform()
         sync()
     }
-    private static func flipHorizontal(_ image: CGImage) -> CGImage {
-        let w = image.width, h = image.height
-        guard w > 0, h > 0,
-              let ctx = CGContext(
-                  data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                  space: CGColorSpaceCreateDeviceRGB(),
-                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-              ) else { return image }
-        ctx.translateBy(x: CGFloat(w), y: 0)
-        ctx.scaleBy(x: -1, y: 1)
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-        return ctx.makeImage() ?? image
+    private func syncTransform() {
+        guard let layer else { return }
+        let target: CATransform3D = mirrored
+            ? CATransform3DConcat(
+                CATransform3DMakeScale(-1, 1, 1),
+                CATransform3DMakeTranslation(bounds.width, 0, 0)
+            )
+            : CATransform3DIdentity
+        if !CATransform3DEqualToTransform(layer.transform, target) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.transform = target
+            CATransaction.commit()
+        }
     }
-    private static func maskSampleImage(_ image: CGImage, crop: CGRect?, imageAlreadyMirrored: Bool) -> CGImage {
+    private static func maskSampleImage(_ image: CGImage, crop: CGRect?) -> CGImage {
         guard let crop else { return image }
         let w = CGFloat(image.width), h = CGFloat(image.height)
         let cw = min(w, max(1, crop.width)), ch = min(h, max(1, crop.height))
-        let rx = imageAlreadyMirrored ? max(0, min(w - cw, w - crop.origin.x - cw)) : max(0, min(w - cw, crop.origin.x))
+        let rx = max(0, min(w - cw, crop.origin.x))
         let ry = max(0, min(h - ch, crop.origin.y))
         return image.cropping(to: CGRect(x: rx, y: ry, width: cw, height: ch)) ?? image
+    }
+    private func mask(forFrame frame: Int) -> ([UInt8], (width: Int, height: Int))? {
+        guard needsHitMasks, images.indices.contains(frame) else { return nil }
+        if masks.count != images.count {
+            masks = Array(repeating: nil, count: images.count)
+            maskSizes = Array(repeating: (0, 0), count: images.count)
+        }
+        if let cached = masks[frame] {
+            return (cached, maskSizes[frame])
+        }
+        let sample = Self.maskSampleImage(images[frame], crop: hitCropRect)
+        let w = sample.width, h = sample.height
+        guard w > 0, h > 0 else { return nil }
+        var alpha = [UInt8](repeating: 0, count: w * h)
+        alpha.withUnsafeMutableBytes { bytes in
+            if let context = CGContext(
+                data: bytes.baseAddress,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: w,
+                space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue
+            ) {
+                context.draw(sample, in: CGRect(x: 0, y: 0, width: w, height: h))
+            }
+        }
+        masks[frame] = alpha
+        maskSizes[frame] = (w, h)
+        return (alpha, (w, h))
     }
     func configure(
         images: [CGImage],
@@ -230,66 +269,39 @@ final class PetLayerImage: NSView {
     ) {
         let ids = images.map(ObjectIdentifier.init)
         let contentChanged = self.identity != identity || imageIDs != ids
-        let needsDisplayFlip = !visualHidden && (contentChanged || renderedMirrored != mirrored || renderedImages.count != images.count)
-        let maskInputsChanged = contentChanged || self.mirrored != mirrored || self.hitCropRect != hitCropRect || self.needsHitMasks != needsHitMasks
+        let maskInputsChanged = contentChanged || self.hitCropRect != hitCropRect || self.needsHitMasks != needsHitMasks
         if contentChanged, state.behavior == "dragging", self.state.behavior == "running" {
             workBeforeDrag = (self.identity, epoch)
         }
-        if contentChanged || maskInputsChanged || needsDisplayFlip {
-            self.identity = identity; imageIDs = ids; self.images = images; self.mirrored = mirrored; self.hitCropRect = hitCropRect; self.needsHitMasks = needsHitMasks
-            let display: [CGImage]
-            if visualHidden {
-                // Skip flipping full wide frames when this layer only services hit-testing.
-                display = images
-                renderedMirrored = false
+        self.mirrored = mirrored
+        if maskInputsChanged {
+            self.hitCropRect = hitCropRect
+            self.needsHitMasks = needsHitMasks
+            if needsHitMasks {
+                masks = Array(repeating: nil, count: images.count)
+                maskSizes = Array(repeating: (0, 0), count: images.count)
             } else {
-                display = mirrored ? images.map(Self.flipHorizontal) : images
-                renderedMirrored = mirrored
-            }
-            renderedImages = display
-            if needsHitMasks && maskInputsChanged {
-                var nextMasks: [[UInt8]] = []
-                var nextSizes: [(width: Int, height: Int)] = []
-                nextMasks.reserveCapacity(images.count)
-                nextSizes.reserveCapacity(images.count)
-                let flipInMaskContext = mirrored && !renderedMirrored
-                for image in (renderedMirrored ? display : images) {
-                    let sample = Self.maskSampleImage(image, crop: hitCropRect, imageAlreadyMirrored: renderedMirrored)
-                    var pixels = [UInt8](repeating: 0, count: sample.width * sample.height * 4)
-                    pixels.withUnsafeMutableBytes { bytes in
-                        if let context = CGContext(data: bytes.baseAddress, width: sample.width, height: sample.height, bitsPerComponent: 8, bytesPerRow: sample.width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
-                            if flipInMaskContext {
-                                context.translateBy(x: CGFloat(sample.width), y: 0)
-                                context.scaleBy(x: -1, y: 1)
-                            }
-                            context.draw(sample, in: CGRect(x: 0, y: 0, width: sample.width, height: sample.height))
-                        }
-                    }
-                    nextMasks.append(stride(from: 3, to: pixels.count, by: 4).map { pixels[$0] })
-                    nextSizes.append((sample.width, sample.height))
-                }
-                masks = nextMasks
-                maskSizes = nextSizes
-            } else if !needsHitMasks {
                 masks = []
                 maskSizes = []
             }
-            if contentChanged {
-                let resumed = state.behavior == "running" && workBeforeDrag?.identity == identity ? workBeforeDrag?.epoch : nil
-                epoch = externalEpoch ?? resumed ?? CACurrentMediaTime()
-                if state.behavior != "dragging" { workBeforeDrag = nil }
-            }
-            layer?.removeAnimation(forKey: "pet.frames")
-            CATransaction.begin(); CATransaction.setDisableActions(true); layer?.contents = visualHidden ? nil : display.first; layer?.opacity = visualHidden ? 0 : 1; CATransaction.commit()
-        } else if self.visualHidden != visualHidden {
-            CATransaction.begin(); CATransaction.setDisableActions(true); layer?.contents = visualHidden ? nil : renderedImages.first; layer?.opacity = visualHidden ? 0 : 1; CATransaction.commit()
         }
+        if contentChanged {
+            self.identity = identity; imageIDs = ids; self.images = images
+            let resumed = state.behavior == "running" && workBeforeDrag?.identity == identity ? workBeforeDrag?.epoch : nil
+            epoch = externalEpoch ?? resumed ?? CACurrentMediaTime()
+            if state.behavior != "dragging" { workBeforeDrag = nil }
+            layer?.removeAnimation(forKey: "pet.frames")
+            CATransaction.begin(); CATransaction.setDisableActions(true); layer?.contents = visualHidden ? nil : images.first; layer?.opacity = visualHidden ? 0 : 1; CATransaction.commit()
+        } else if self.visualHidden != visualHidden {
+            CATransaction.begin(); CATransaction.setDisableActions(true); layer?.contents = visualHidden ? nil : images.first; layer?.opacity = visualHidden ? 0 : 1; CATransaction.commit()
+        }
+        syncTransform()
         self.visualHidden = visualHidden
         self.evolveGlow = evolveGlow
         self.state = state; requested = playing; self.reduced = reduced; sync()
     }
     func opaque(at point:NSPoint) -> Bool {
-        guard bounds.contains(point),!renderedImages.isEmpty,!masks.isEmpty,masks.count == maskSizes.count,bounds.width > 0,bounds.height > 0 else { return false }
+        guard bounds.contains(point), !images.isEmpty, needsHitMasks, bounds.width > 0, bounds.height > 0 else { return false }
         let durations = state.durations
         var frame = 0
         if requested && !reduced && !durations.isEmpty {
@@ -300,12 +312,12 @@ final class PetLayerImage: NSView {
                 for (index,duration) in durations.enumerated() { if remaining < duration { frame = index;break };remaining -= duration }
             }
         }
-        frame = min(frame,masks.count-1)
-        let size = maskSizes[frame]
-        guard size.width > 0, size.height > 0 else { return false }
-        let x = min(size.width-1,max(0,Int(point.x / bounds.width * CGFloat(size.width))))
-        let y = min(size.height-1,max(0,Int((bounds.height-point.y) / bounds.height * CGFloat(size.height))))
-        return masks[frame][y * size.width + x] > 20
+        frame = min(frame, images.count - 1)
+        guard let (alpha, size) = mask(forFrame: frame), size.width > 0, size.height > 0 else { return false }
+        let rawX = min(size.width - 1, max(0, Int(point.x / bounds.width * CGFloat(size.width))))
+        let x = mirrored ? (size.width - 1 - rawX) : rawX
+        let y = min(size.height - 1, max(0, Int((bounds.height - point.y) / bounds.height * CGFloat(size.height))))
+        return alpha[y * size.width + x] > 20
     }
     static func keyframes(images: [CGImage], durations: [Int]) -> CAKeyframeAnimation? {
         guard !durations.isEmpty, images.count >= durations.count else { return nil }
@@ -370,7 +382,7 @@ final class PetLayerImage: NSView {
             layer?.removeAnimation(forKey: "pet.frames")
             return
         }
-        guard !visualHidden, requested, !reduced, visible, let layer, let animation = Self.keyframes(images: renderedImages, durations: state.durations) else { stop(); return }
+        guard !visualHidden, requested, !reduced, visible, let layer, let animation = Self.keyframes(images: images, durations: state.durations) else { stop(); return }
         guard layer.animation(forKey: "pet.frames") == nil else { return }
         let now = CACurrentMediaTime()
         let elapsed = max(0, now - epoch)

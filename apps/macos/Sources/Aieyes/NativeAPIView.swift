@@ -27,7 +27,7 @@ struct NativeAPISettingsSection: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 VStack(alignment: .leading, spacing: 10) {
-                    ForEach(sources) { source in Button(source.name + L(" · 配置 API")) { editing = source } }
+                    ForEach(sources) { source in Button(source.displayName + L(" · 配置 API")) { editing = source } }
                     if sources.isEmpty { Text(L("先在机器与目录中添加本机数据目录。")).font(AppFont.secondary).foregroundStyle(.secondary) }
                 }
                 Spacer()

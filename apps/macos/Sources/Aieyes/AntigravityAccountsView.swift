@@ -450,7 +450,7 @@ struct AntigravityAccountsView: View {
         return VStack(alignment: .leading, spacing: 16) {
             Text(L("确认切换账户")).font(AppFont.title)
             Text((info?.profiles.first(where: { $0.current == true })?.name ?? L("当前登录")) + " → " + (switchTarget?.name ?? L("目标账户"))).font(AppFont.section)
-            if let source { Text(source.name + " · " + source.path).font(AppFont.secondary).textSelection(.enabled) }
+            if let source { Text(source.displayName + " · " + source.path).font(AppFont.secondary).textSelection(.enabled) }
             if !fast {
                 Text(L("请先保存工作。切换将更新系统登录凭据并关闭运行中的 Antigravity OAuth 进程，防止旧会话刷新覆盖新账号；使用 API Key 或 ADC 的进程会保留。")).foregroundStyle(Palette.warn)
             }

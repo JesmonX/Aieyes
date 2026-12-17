@@ -27,7 +27,7 @@
     // SSH sessions are information only: no local window owns them.
     const focusable = AieyesSessions.canFocus(s),focus = AieyesSessions.focusHelp(s),identity = AieyesSessions.identity(s);
     const ticking = (AieyesSessions.elapsed(s, now) != null && !(s.turnEndedAt > 0) && active(s.phase)) || s.phase === 'needsInput';
-    return `<div class="live-row session-row" data-phase="${escape(s.phase)}"${focusable ? ' data-focusable' : ''}><span class="phase-mark" data-phase="${escape(s.phase)}" aria-hidden="true">${uiIcon(AieyesSessions.phaseKey(s.phase))}</span><div class="session-info"><strong title="${escape(s.workspace ?? '')}" data-user-text>${escape(project(s) ?? providerName(s.provider))}</strong><small>${escape(providerName(s.provider))} · <span data-user-text>${escape(s.machine || machineName(s.machineId))}</span>${identity ? ` · <span title="${escape(s.nativeSession)}" data-user-text>#${escape(identity)}</span>` : ''}</small>${AieyesSessions.usageHTML(s)}</div><div class="session-state"><span class="session-phase-label" data-phase="${escape(s.phase)}">${escape(AieyesSessions.phaseLabel(s.phase))}</span><small class="session-timing${s.phase === 'needsInput' ? ' session-waiting' : ''}" data-session-timing="${escape(s.id)}"${ticking ? ' data-ticking' : ''}></small></div>${focusable ? `<button type="button" class="session-focus" data-focus-session="${escape(s.id)}" title="${escape(focus)}" aria-label="${escape(focus)}"><span class="session-focus-label">${escape(AieyesSessions.focusLabel(s))}</span>${uiIcon('expand')}</button>` : ''}</div>`;
+    return `<div class="live-row session-row" data-phase="${escape(s.phase)}"${focusable ? ' data-focusable' : ''}><span class="phase-mark" data-phase="${escape(s.phase)}" aria-hidden="true">${uiIcon(AieyesSessions.phaseKey(s.phase))}</span><div class="session-info"><strong title="${escape(s.workspace ?? '')}" data-user-text>${escape(project(s) ?? providerName(s.provider))}</strong><small>${escape(providerName(s.provider))} · <span data-user-text>${escape(AieyesUI.machineLabel(s, machineName(s.machineId)))}</span>${identity ? ` · <span title="${escape(s.nativeSession)}" data-user-text>#${escape(identity)}</span>` : ''}</small>${AieyesSessions.usageHTML(s)}</div><div class="session-state"><span class="session-phase-label" data-phase="${escape(s.phase)}">${escape(AieyesSessions.phaseLabel(s.phase))}</span><small class="session-timing${s.phase === 'needsInput' ? ' session-waiting' : ''}" data-session-timing="${escape(s.id)}"${ticking ? ' data-ticking' : ''}></small></div>${focusable ? `<button type="button" class="session-focus" data-focus-session="${escape(s.id)}" title="${escape(focus)}" aria-label="${escape(focus)}"><span class="session-focus-label">${escape(AieyesSessions.focusLabel(s))}</span>${uiIcon('expand')}</button>` : ''}</div>`;
   }
   // The shell only changes when headings, counts or source messages change.
   // Keep row nodes and their keyboard focus across unrelated status updates.
@@ -40,7 +40,7 @@
       if (!list || !rows.length) continue;
       let cursor = list.firstElementChild.nextElementSibling;
       for (const session of rows) {
-        const signature = JSON.stringify([session, locale, clock, session.machine || machineName(session.machineId)]);
+        const signature = JSON.stringify([session, locale, clock, AieyesUI.machineLabel(session, machineName(session.machineId))]);
         let cached = rowCache.get(session.id);
         if (cached?.signature !== signature) {
           const template = document.createElement('template');

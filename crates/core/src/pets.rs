@@ -69,6 +69,14 @@ pub fn project_for_pet(
     pet: Option<&crate::pet_import::ImportedPet>,
     digimon: Option<&crate::digimon::DigimonStatus>,
 ) -> PetState {
+    project_localized(snapshot, pet, digimon, "zh-CN")
+}
+pub fn project_localized(
+    snapshot: &Snapshot,
+    pet: Option<&crate::pet_import::ImportedPet>,
+    digimon: Option<&crate::digimon::DigimonStatus>,
+    language: &str,
+) -> PetState {
     let selected = snapshot.selected();
     let phase = selected.map(|s| s.phase);
     let (behavior, label, row, default_frames) = if snapshot.unavailable && selected.is_none() {
@@ -170,16 +178,17 @@ pub fn project_for_pet(
     );
     let mut label = if snapshot.sessions.len() > 1 {
         snapshot
-            .count_labels()
-            .chunks(2)
+            .count_labels_in(language)
+            // The native badge has a fixed 144-point column.
+            .chunks(if language == "en" { 1 } else { 2 })
             .map(|line| line.join(" · "))
             .collect::<Vec<_>>()
             .join("\n")
     } else {
-        label.into()
+        crate::localization::label(language, label).into()
     };
     if snapshot.unavailable && selected.is_some() {
-        label.push_str("\n部分状态不可用");
+        label.push_str(crate::localization::label(language, "\n部分状态不可用"));
     }
     PetState {
         behavior: behavior.into(),
@@ -1450,9 +1459,26 @@ mod tests {
             "等待1 · 失败1\n工作2 · 思考1\n工具1 · 完成1\n中断1 · 待定1"
         );
         assert_eq!(height(&many), 222.0);
+        let en = project_localized(&snapshot, None, None, "en");
+        assert_eq!(en.key, many.key);
+        assert_eq!(
+            en.label,
+            "Waiting 1\nFailed 1\nWorking 2\nThinking 1\nTool 1\nDone 1\nInterrupted 1\nPending 1"
+        );
+        assert_eq!(snapshot.summary_in("en"), en.label.replace('\n', " · "));
         snapshot.unavailable = true;
         assert_eq!(project(&snapshot).key, first.key);
         assert!(project(&snapshot).label.ends_with("部分状态不可用"));
+        assert!(
+            snapshot
+                .summary_in("en")
+                .ends_with(" · Some status unavailable")
+        );
+        assert!(
+            project_localized(&snapshot, None, None, "en")
+                .label
+                .ends_with("\nSome status unavailable")
+        );
         snapshot.sessions.retain(|s| s.phase == Phase::Interrupted);
         assert_eq!(project(&snapshot).row, 0);
         assert_eq!(

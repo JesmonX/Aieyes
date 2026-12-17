@@ -1,4 +1,4 @@
-use aieyes_core::{Engine, store::home};
+use aieyes_core::{Engine, store::default_root};
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, Write},
@@ -91,8 +91,10 @@ fn run() -> anyhow::Result<()> {
         );
         return Ok(());
     }
-    Engine::spawn_auto_scan(&root);
-    Engine::spawn_store_maintenance(&root);
+    if !args.iter().any(|arg| arg == "--no-background-workers") {
+        Engine::spawn_auto_scan(&root);
+        Engine::spawn_store_maintenance(&root);
+    }
     if args.iter().any(|arg| arg == "--sync-prices") {
         aieyes_core::pricing::spawn_openrouter_sync(&root);
     }
@@ -216,19 +218,4 @@ fn run() -> anyhow::Result<()> {
         out.flush()?;
     }
     Ok(())
-}
-fn default_root() -> PathBuf {
-    if cfg!(target_os = "macos") {
-        home().join("Library/Application Support/Aieyes")
-    } else if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(home)
-            .join("Aieyes")
-    } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home().join(".local/share"))
-            .join("aieyes")
-    }
 }

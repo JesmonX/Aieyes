@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 /// A fresh identity makes repeated searches for the same control scroll and highlight again.
 struct SettingsSearchRequest: Equatable {
@@ -30,14 +31,39 @@ extension EnvironmentValues {
     }
 }
 
+/// Observe only search requests targeting this page, so unrelated model updates
+/// never invalidate retained settings subtrees (onscreen or detached).
+@MainActor private final class SettingsSearchRequestObserver: ObservableObject {
+    @Published private(set) var request: SettingsSearchRequest?
+    private var subscription: AnyCancellable?
+    init(model: AppModel, page: String) {
+        request = model.settingsSearchRequest?.page == page ? model.settingsSearchRequest : nil
+        subscription = model.$settingsSearchRequest
+            .map { $0?.page == page ? $0 : nil }
+            .removeDuplicates()
+            .sink { [weak self] next in
+                guard let self, self.request != next else { return }
+                self.request = next
+            }
+    }
+}
+
 private struct SettingsSearchScope: ViewModifier {
-    @ObservedObject var model: AppModel
+    let model: AppModel
     let page: String
     let reader: ScrollViewProxy
     let focus: (String) -> Void
+    @StateObject private var observer: SettingsSearchRequestObserver
     @Environment(\.surfaceActive) private var active
+    @MainActor init(model: AppModel, page: String, reader: ScrollViewProxy, focus: @escaping (String) -> Void) {
+        self.model = model
+        self.page = page
+        self.reader = reader
+        self.focus = focus
+        _observer = StateObject(wrappedValue: SettingsSearchRequestObserver(model: model, page: page))
+    }
     private var request: SettingsSearchRequest? {
-        active && model.settingsSearchRequest?.page == page ? model.settingsSearchRequest : nil
+        active ? observer.request : nil
     }
     func body(content: Content) -> some View {
         content.environment(\.settingsSearchRequest, request)

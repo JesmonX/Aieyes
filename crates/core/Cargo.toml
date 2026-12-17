@@ -4,6 +4,7 @@ version = "0.2.31"
 edition = "2024"
 
 [dependencies]
+memchr = "2"
 anyhow = "1.0.104"
 base64 = "0.22.1"
 toml = "1.1.4"

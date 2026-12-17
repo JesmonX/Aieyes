@@ -4,7 +4,7 @@ import Carbon
 /// Resolve a native conversation, terminal surface, workspace window, then the owning app.
 /// Automation is requested only after an explicit click; polling never asks for permissions.
 @MainActor enum SessionFocus {
-    static let engine = EngineClient(configurationOnly: true)
+    static let engine = EngineClient(configurationOnly: true, idleTimeout: 60)
     struct Target: Decodable { var status: String; var ancestors: [Ancestor]?; var tty: String?; var foreground: Bool? }
     struct Ancestor: Decodable { var pid: Int32; var start: Double? }
     enum Outcome: Equatable {

@@ -35,7 +35,7 @@ private struct QuotaResetEvent: Decodable {
     @Published private(set) var testMessage: String?
     /// Counts reset events the core confirmed since launch; the desktop pet celebrates each new one.
     @Published private(set) var confirmedResets = 0
-    private let engine = EngineClient(configurationOnly: true)
+    private let engine = EngineClient(configurationOnly: true, idleTimeout: 90)
     private let since = Int(Date().timeIntervalSince1970)
     private var task: Task<Void, Never>?
     private var draining = false

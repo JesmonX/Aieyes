@@ -102,7 +102,7 @@ impl Store {
         let db = Connection::open(root.join("aieyes.sqlite"))?;
         db.busy_timeout(std::time::Duration::from_millis(5000))?;
         crate::archive::setup(&db)?;
-        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA journal_size_limit=33554432; PRAGMA temp_store=MEMORY;
         CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY,value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY,provider TEXT NOT NULL,account_id TEXT NOT NULL,model TEXT NOT NULL,stamp INTEGER NOT NULL,payload TEXT NOT NULL,cost REAL NOT NULL,priced_tokens INTEGER NOT NULL,price TEXT);
         CREATE TABLE IF NOT EXISTS native_pending(source_id TEXT NOT NULL,path TEXT NOT NULL,row_id INTEGER NOT NULL,invalid INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(source_id,path,row_id));
@@ -2196,6 +2196,22 @@ fn add_aggregate(a: &mut Aggregate, e: &UsageEvent, cost: f64, n: u64) {
         a.events += 1;
     }
 }
+pub fn default_root() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        home().join("Library/Application Support/Aieyes")
+    } else if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(home)
+            .join("Aieyes")
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home().join(".local/share"))
+            .join("aieyes")
+    }
+}
+
 pub fn home() -> PathBuf {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)

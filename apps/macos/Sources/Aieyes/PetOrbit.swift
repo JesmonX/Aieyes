@@ -911,7 +911,7 @@ struct PetAgentSessionPopoverView: View {
                 HStack(spacing: 6) {
                     Text([
                         currentAgent.isOverflow ? Format.provider(session.provider) : nil,
-                        session.machine,
+                        session.displayMachine,
                         session.shortIdentity.map { "#" + $0 },
                     ].compactMap { $0 }.joined(separator: " · "))
                         .font(AppFont.caption)

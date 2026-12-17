@@ -878,6 +878,9 @@ pub struct ParseState {
     pub qoder_model_context: Option<crate::qoder_models::Context>,
     pub turn_id: String,
     pub parser_version: u32,
+    /// Models with individual Copilot calls since the previous shutdown, across scan batches.
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub copilot_call_models: std::collections::BTreeSet<String>,
     // Absent in legacy cursors, which must be replayed once with the saved mode.
     #[serde(alias = "codexPreciseCounting")]
     pub precise_counting: Option<bool>,

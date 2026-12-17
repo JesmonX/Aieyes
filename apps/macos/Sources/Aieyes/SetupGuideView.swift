@@ -6,8 +6,8 @@ import SwiftUI
     @Published var wakeups: [WakeRecord]?
     @Published var errors: Set<String> = []
     @Published var loading = false
-    private let dashboardEngine = EngineClient(configurationOnly: true)
-    private let taskEngine = EngineClient(configurationOnly: true)
+    private let dashboardEngine = EngineClient(configurationOnly: true, idleTimeout: 60)
+    private let taskEngine = EngineClient(configurationOnly: true, idleTimeout: 60)
     func load() async {
         guard !loading, !CommandLine.arguments.contains("--render") else { return }
         loading = true; errors = []

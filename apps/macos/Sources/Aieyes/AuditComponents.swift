@@ -135,6 +135,25 @@ struct FlowLayout: Layout {
     }
 }
 
+/// Keep each period and its amounts together, including both weekly values.
+struct EstimatePeriods: View {
+    let parts: [String]
+    var alignment: HorizontalAlignment = .leading
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            Text(parts.joined(separator: "  ")).fixedSize()
+            VStack(alignment: alignment, spacing: 2) {
+                ForEach(parts, id: \.self) { part in
+                    Text(part).lineLimit(1).minimumScaleFactor(0.5)
+                }
+            }
+        }
+        .monospacedDigit()
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 struct EstimateEntry: View {
     var records: [QuotaEstimate]
     var credits = false
@@ -143,9 +162,9 @@ struct EstimateEntry: View {
     var action: () -> Void
     private var entries: [EstimatePresentation.Entry] { EstimatePresentation.entries(records, credits: credits, quota: quota, group: group) }
     private var latest: QuotaEstimate? { EstimatePresentation.canonical(records).first }
-    private var label: String {
-        if credits { return EstimatePresentation.creditSummary(records) }
-        return EstimatePresentation.summary(records, quota: quota, group: group)
+    private var parts: [String] {
+        if credits { return [EstimatePresentation.creditSummary(records)] }
+        return EstimatePresentation.summaryParts(records, quota: quota, group: group)
     }
     private var help: String {
         let lines: [String] = entries.map { entry in
@@ -164,12 +183,18 @@ struct EstimateEntry: View {
     }
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
-        let _ = interfaceLanguage;
+        let _ = interfaceLanguage
+        let values = parts
+        let label = values.joined(separator: "  ")
         VStack(alignment: .leading, spacing: 3) {
             Button(action: action) {
                 HStack(spacing: 5) {
                     Image(systemName: "chart.line.uptrend.xyaxis")
-                    Text(label).monospacedDigit().lineLimit(1).minimumScaleFactor(0.85).layoutPriority(1)
+                    if credits {
+                        Text(label).monospacedDigit().lineLimit(1).minimumScaleFactor(0.85).layoutPriority(1)
+                    } else {
+                        EstimatePeriods(parts: values)
+                    }
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right")
                 }.font(.system(size: DesignTokens.fontEntry)).frame(minHeight: 30).contentShape(Rectangle())

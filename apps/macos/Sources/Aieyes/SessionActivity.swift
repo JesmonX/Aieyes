@@ -56,6 +56,7 @@ struct LiveSession: Identifiable, Decodable, Equatable {
         quotaAccountKey = try row.decodeIfPresent(String.self, forKey: .quotaAccountKey)
         inputKind = (try? row.decodeIfPresent(String.self, forKey: .inputKind)).flatMap { $0.isEmpty ? nil : $0 }
     }
+    var displayMachine: String { machineId == "local" ? L("本机") : machine }
     var focusable: Bool { machineId == "local" && ((pid ?? 0) > 0 || threadURL != nil) }
     var threadURL: URL? {
         guard machineId == "local", let nativeSession, UUID(uuidString: nativeSession) != nil,
@@ -174,6 +175,7 @@ struct MenuActivityIndicator: NSViewRepresentable {
 final class MenuActivityImage: NSView {
     private let icon = NSImageView()
     private var phase: SessionPhase?
+    private var accessibilityText: String?
     private var initialized = false, requested = false, playing = false
     private var visibility: AnyCancellable?
     private(set) var animationStarts = 0
@@ -199,7 +201,11 @@ final class MenuActivityImage: NSView {
             colors()
         }
         requested = playing && phase?.active == true; sync()
-        setAccessibilityElement(true); setAccessibilityRole(.image); setAccessibilityLabel(phase?.label ?? L("无活跃会话"))
+        let label = phase?.label ?? L("无活跃会话")
+        if accessibilityText != label {
+            accessibilityText = label
+            setAccessibilityElement(true); setAccessibilityRole(.image); setAccessibilityLabel(label)
+        }
     }
     private func colors() {
         let color = NSColor(phase?.color ?? .secondary)
@@ -227,19 +233,28 @@ struct SessionStripSnapshot: Equatable {
 }
 @MainActor final class SessionStripStore: ObservableObject {
     @Published private(set) var snapshot: SessionStripSnapshot
-    private var subscription: AnyCancellable?
+    private var subscriptions = Set<AnyCancellable>()
     private var pending = false
-    init(model: AppModel) {
+    private let isActive: (@MainActor () -> Bool)?
+    init(model: AppModel, isActive: (@MainActor () -> Bool)? = nil) {
+        self.isActive = isActive
         snapshot = SessionStripSnapshot(sessions: model.sessions, sources: model.sessionSources,
                                         unavailable: model.sessionsUnavailable, requestFailed: model.live.requestFailed)
-        subscription = model.live.objectWillChange.sink { [weak self, weak model] _ in
-            guard let self, !self.pending else { return }; self.pending = true
+        let schedule: @MainActor () -> Void = { [weak self, weak model] in
+            guard let self, let model, !self.pending else { return }
+            self.pending = true
             DispatchQueue.main.async { [weak self, weak model] in
-                guard let self, let model else { return }; self.pending = false
+                guard let self, let model else { return }
+                self.pending = false
+                if let isActive = self.isActive, !isActive() { return }
                 let next = SessionStripSnapshot(sessions: model.sessions, sources: model.sessionSources,
                                                 unavailable: model.sessionsUnavailable, requestFailed: model.live.requestFailed)
                 if self.snapshot != next { self.snapshot = next }
             }
+        }
+        model.live.objectWillChange.sink { _ in schedule() }.store(in: &subscriptions)
+        if isActive != nil {
+            model.objectWillChange.sink { _ in schedule() }.store(in: &subscriptions)
         }
     }
 }
@@ -267,21 +282,49 @@ struct SessionStripSnapshot: Equatable {
     }
 }
 // Retained controls keep their local state, while hidden surfaces defer model publications.
-@MainActor private final class ActiveModelObservation: ObservableObject {
+@MainActor private final class ActiveObjectObservation<Target: ObservableObject>: ObservableObject {
     var active = true
+    private weak var target: Target?
     private var subscription: AnyCancellable?
-    init(_ model: AppModel) {
-        subscription = model.objectWillChange.sink { [weak self] _ in
-            guard let self, self.active else { return }; self.objectWillChange.send()
+    init(_ target: Target) {
+        attach(target)
+    }
+    func attach(_ next: Target) {
+        guard target !== next else { return }
+        target = next
+        subscription = next.objectWillChange.sink { [weak self] _ in
+            guard let self, self.active else { return }
+            self.objectWillChange.send()
         }
     }
 }
+@MainActor @propertyWrapper struct SurfaceObserved<Target: ObservableObject>: DynamicProperty {
+    let wrappedValue: Target
+    @StateObject private var observation: ActiveObjectObservation<Target>
+    @Environment(\.surfaceActive) private var active
+    init(wrappedValue: Target) {
+        self.wrappedValue = wrappedValue
+        _observation = StateObject(wrappedValue: ActiveObjectObservation(wrappedValue))
+    }
+    nonisolated mutating func update() {
+        MainActor.assumeIsolated {
+            observation.attach(wrappedValue)
+            observation.active = active
+        }
+    }
+    var projectedValue: ObservedObject<Target>.Wrapper { ObservedObject(wrappedValue: wrappedValue).projectedValue }
+}
 @MainActor @propertyWrapper struct SurfaceModel: DynamicProperty {
     let wrappedValue: AppModel
-    @StateObject private var observation: ActiveModelObservation
+    @StateObject private var observation: ActiveObjectObservation<AppModel>
     @Environment(\.surfaceActive) private var active
-    init(wrappedValue: AppModel) { self.wrappedValue = wrappedValue; _observation = StateObject(wrappedValue: ActiveModelObservation(wrappedValue)) }
-    nonisolated mutating func update() { MainActor.assumeIsolated { observation.active = active } }
+    init(wrappedValue: AppModel) { self.wrappedValue = wrappedValue; _observation = StateObject(wrappedValue: ActiveObjectObservation(wrappedValue)) }
+    nonisolated mutating func update() {
+        MainActor.assumeIsolated {
+            observation.attach(wrappedValue)
+            observation.active = active
+        }
+    }
     var projectedValue: ObservedObject<AppModel>.Wrapper { ObservedObject(wrappedValue: wrappedValue).projectedValue }
 
 }
@@ -429,11 +472,15 @@ struct SurfaceTimeline<Content: View>: View {
     var interval: TimeInterval
     @ViewBuilder var content: (SurfaceTimeContext) -> Content
     @Environment(\.surfaceActive) private var active
+    @State private var frozenDate = Date()
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
         let _ = interfaceLanguage;
-        if active { TimelineView(.periodic(from: .now, by: interval)) { content(SurfaceTimeContext(date: $0.date)) } }
-        else { content(SurfaceTimeContext(date: .now)) }
+        Group {
+            if active { TimelineView(.periodic(from: .now, by: interval)) { content(SurfaceTimeContext(date: $0.date)) } }
+            else { content(SurfaceTimeContext(date: frozenDate)) }
+        }
+        .onChange(of: active) { _, _ in frozenDate = Date() }
     }
 }
 

@@ -605,7 +605,7 @@ fn root(engine: &Engine) -> Result<PathBuf> {
 }
 fn public_record(r: &Record) -> Value {
     // Never expose copied Host/source configuration in a deployment status response.
-    json!({"task":r.task,"deployment":r.deployment.as_ref().map(|d|json!({"task":d.task,"deployedAt":d.deployed_at,"enabled":d.enabled,"state":d.state,"timezone":d.timezone,"target":d.host.as_ref().map(|h|h.name.as_str()).unwrap_or("本机"),"changed":d.state == "settings-pending" || serde_json::to_value(&r.task).ok()!=serde_json::to_value(&d.task).ok()}))})
+    json!({"task":r.task,"deployment":r.deployment.as_ref().map(|d|json!({"task":d.task,"deployedAt":d.deployed_at,"enabled":d.enabled,"state":d.state,"timezone":d.timezone,"machineId":d.host.as_ref().map(|h|h.id.as_str()).unwrap_or("local"),"target":d.host.as_ref().map(|h|h.name.as_str()).unwrap_or("本机"),"changed":d.state == "settings-pending" || serde_json::to_value(&r.task).ok()!=serde_json::to_value(&d.task).ok()}))})
 }
 impl Engine {
     pub fn wakeup_call(&mut self, method: &str, mut p: Value) -> Result<Value> {

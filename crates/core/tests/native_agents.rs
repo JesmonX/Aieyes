@@ -970,3 +970,83 @@ fn copilot_cli_session_state_imports_usage_and_prompt_mode_is_headless() {
         "a reply that requests tools does not end the turn"
     );
 }
+
+#[test]
+fn copilot_shutdown_recovers_legacy_models_and_prefers_calls_across_scans() {
+    let temp = tempfile::tempdir().unwrap();
+    let (engine, source, settings) = setup(temp.path(), "copilot");
+    let path = temp.path().join("client/session-state/old/events.jsonl");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let stamp = "2026-03-10T02:38:53.934Z";
+    let call = json!({"type":"session.usage_record","id":"one","timestamp":stamp,"data":{"usage":{"model":"other","inputTokens":10,"outputTokens":2}}});
+    let end = json!({"type":"session.shutdown","id":"end","timestamp":stamp,"data":{"modelMetrics":{
+        "claude-opus-4.6":{"usage":{"inputTokens":4906542,"outputTokens":21668,"cacheReadTokens":4476601},"requests":{"count":47}},
+        "other":{"usage":{"inputTokens":10,"outputTokens":2}},
+        "empty":{"usage":{"inputTokens":0,"outputTokens":0}},
+        "missing":{"usage":{"inputTokens":20}},
+        "third":{"usage":{"inputTokens":5,"outputTokens":2}}
+    }}});
+    let scan = || {
+        import::scan(&engine.store, &settings, &source).unwrap()["newEvents"]
+            .as_u64()
+            .unwrap()
+    };
+    fs::write(&path, format!("{call}\n")).unwrap();
+    assert_eq!(scan(), 1);
+    let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    writeln!(file, "{end}").unwrap();
+    assert_eq!(scan(), 2);
+    let raw: String = engine
+        .store
+        .db
+        .query_row(
+            "SELECT payload FROM events WHERE model='claude-opus-4.6'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let event: UsageEvent = serde_json::from_str(&raw).unwrap();
+    assert_eq!(event.tokens.input, 429941);
+    assert_eq!(event.tokens.total(), 4928210);
+    assert_eq!(event.attribution, "copilot-shutdown");
+    assert_eq!(
+        event.timestamp_ms,
+        Some(
+            chrono::DateTime::parse_from_rfc3339(stamp)
+                .unwrap()
+                .timestamp_millis() as u64
+        )
+    );
+    let next = json!({"type":"session.shutdown","id":"next","timestamp":stamp,"data":{"modelMetrics":{"other":{"usage":{"inputTokens":12,"outputTokens":3}}}}});
+    writeln!(file, "{next}").unwrap();
+    assert_eq!(scan(), 1);
+    assert_eq!(scan(), 0);
+    engine
+        .store
+        .db
+        .execute(
+            "UPDATE files SET state=json_set(state,'$.parserVersion',7)",
+            [],
+        )
+        .unwrap();
+    assert_eq!(scan(), 0);
+    let version: u32 = engine
+        .store
+        .db
+        .query_row(
+            "SELECT json_extract(state, '$.parserVersion') FROM files WHERE source_id='copilot'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(version > 7);
+    assert_eq!(version, usage::parser_version("copilot"));
+    assert_eq!(
+        engine
+            .store
+            .db
+            .query_row("SELECT count(*) FROM events", [], |r| r.get::<_, u64>(0))
+            .unwrap(),
+        4
+    );
+}

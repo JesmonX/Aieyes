@@ -516,7 +516,7 @@ struct RootView: View, Equatable {
             if !compact {
                 Picker(L("数据源"), selection: filterBinding(\.source)) {
                     Text(L("全部数据源")).tag("all")
-                    ForEach(selectableSources) { Text($0.name).tag($0.id) }
+                    ForEach(selectableSources) { Text($0.displayName).tag($0.id) }
                 }.labelsHidden()
                 Picker(L("模型"), selection: filterBinding(\.model)) {
                     Text(L("全部模型")).tag("all")
@@ -612,7 +612,7 @@ struct RootView: View, Equatable {
                 if !filters.isToday { filterChip(filters.rangeTitle) { filters.rangeChoice = "1" } }
                 Button(L("清除全部")) { filters.provider = "all"; filters.account = "all"; filters.source = "all"; filters.model = "all"; filters.rangeChoice = "1" }
                 if filters.source != "all" {
-                    filterChip(L("数据源：") + (model.settings.sources.first { $0.id == filters.source }?.name ?? filters.source)) { filters.source = "all" }
+                    filterChip(L("数据源：") + (model.settings.sources.first { $0.id == filters.source }?.displayName ?? filters.source)) { filters.source = "all" }
                 }
                 if filters.model != "all" { filterChip(L("模型：") + usageDashboard.modelName(filters.model)) { filters.model = "all" } }
             }
@@ -3094,7 +3094,7 @@ struct SessionDetailLine: View {
 }
 private struct SessionStrip: View {
     @SurfaceModel var model: AppModel
-    @ObservedObject var status: SessionStripStore
+    @SurfaceObserved var status: SessionStripStore
     @Binding var expanded: Bool
     var compact: Bool
     var provider = "all"
@@ -3108,7 +3108,7 @@ private struct SessionStrip: View {
         HStack(spacing: 10) {
             ActivityIndicator(phase: session.phase)
             VStack(alignment: .leading, spacing: 3) {
-                Text(Format.provider(session.provider) + " · " + session.machine).lineLimit(1)
+                Text(Format.provider(session.provider) + " · " + session.displayMachine).lineLimit(1)
                 SurfaceTimeline(interval: session.phase == .needsInput || session.turnEndedAt == nil && session.phase.active ? 1 : 60) { context in
                     SessionDetailLine(session: session, now: context.date)
                 }
@@ -3212,7 +3212,7 @@ private struct SessionStrip: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(L("{0} 正在等你回复", subject)).font(.system(size: DesignTokens.fontBody, weight: DesignTokens.weightMedium)).lineLimit(1).truncationMode(.middle)
                 SurfaceTimeline(interval: 30) { context in
-                    Text([Format.provider(waiting.provider), waiting.machine, waiting.waitingText(at: context.date)].compactMap { $0 }.joined(separator: " · "))
+                    Text([Format.provider(waiting.provider), waiting.displayMachine, waiting.waitingText(at: context.date)].compactMap { $0 }.joined(separator: " · "))
                         .font(AppFont.secondary).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
                 }
                 if !expanded, let focusMessage { Text(focusMessage).font(AppFont.caption).foregroundStyle(.secondary).lineLimit(2).transition(.opacity) }

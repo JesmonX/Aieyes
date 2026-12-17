@@ -7,7 +7,7 @@ window.AieyesCodexAPI = (() => {
   const statuses = new Map(),pending = new Set();
   let busy = false,notice = '',error = '';
   const paint = () => {if (state.page === 'settings' && state.settingsTab === 'integrations' && state.settingsAgent === 'codex') renderSettings(false);};
-  const location = (source) => source ? (source.hostId ? state.settings.hosts.find((h) => h.id === source.hostId)?.name || source.hostId : AieyesI18n.t("本机")) + ' · ' + source.name + ' · ' + source.path : AieyesI18n.t("来源已移除");
+  const location = (source) => source ? (source.hostId ? state.settings.hosts.find((h) => h.id === source.hostId)?.name || source.hostId : AieyesI18n.t("本机")) + ' · ' + AieyesUI.sourceDisplayName(source) + ' · ' + source.path : AieyesI18n.t("来源已移除");
   async function status(sourceId) {
     const value = await api('codexApi.status', { sourceId });
     statuses.set(sourceId, value);return value;

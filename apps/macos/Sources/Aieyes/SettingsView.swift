@@ -9,7 +9,7 @@ private struct HostEditorRequest: Identifiable {
 struct SettingsView: View {
     @SurfaceModel var model: AppModel
     @Environment(\.surfaceActive) private var parentActive
-    @ObservedObject private var catalog: PriceCatalog
+    @SurfaceObserved private var catalog: PriceCatalog
     private var draft: Settings {
         get { model.settingsDraft }
         nonmutating set { model.settingsDraft = newValue }
@@ -58,7 +58,7 @@ struct SettingsView: View {
     @FocusState private var generalField: String?
     @MainActor init(model: AppModel) {
         _model = SurfaceModel(wrappedValue: model)
-        self.catalog = model.priceCatalog
+        _catalog = SurfaceObserved(wrappedValue: model.priceCatalog)
     }
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
@@ -544,7 +544,7 @@ struct SettingsView: View {
                 HStack { Text(L("去除可识别的继承重复用量")).font(AppFont.secondary).foregroundStyle(.secondary); HelpNote(title: L("精确计数"), text: L("为所有 Agent 去除可识别的 fork 和继承历史重复用量。关闭时按各会话计入；修改后在下次同步自动重算。")) }
                 if model.settings.preciseCounting == true {
                     ForEach(model.dashboard.sources.filter { $0.enabled && !($0.status?.forkHistoryIssues ?? []).isEmpty }) { source in
-                        DisclosureGroup(source.name + L(" · 继承历史待确认")) {
+                        DisclosureGroup((model.settings.sources.first { $0.id == source.id }?.displayName ?? source.name) + L(" · 继承历史待确认")) {
                             ForEach(Array((source.status?.forkHistoryIssues ?? []).enumerated()), id: \.offset) { _, issue in
                                 Text((issue.path.map { $0 + " · " } ?? "") + L(issue.message)).font(AppFont.secondary).textSelection(.enabled)
                             }
@@ -647,11 +647,17 @@ private struct SymbolSegmentedControl: NSViewRepresentable {
     @Binding var selection: String
     var accessibilityLabel: String
     final class Coordinator: NSObject {
+        struct SegmentKey: Equatable { let key: String, title: String, symbol: String }
         var keys: [String] = []
+        var appliedSegments: [SegmentKey] = []
+        var appliedAccessibilityLabel: String?
+        var appliedSelected: Int?
+        var appliedEnabled: Bool?
         var selection: Binding<String>
         init(_ selection: Binding<String>) { self.selection = selection }
         @MainActor @objc func choose(_ sender: NSSegmentedControl) {
             guard keys.indices.contains(sender.selectedSegment) else { return }
+            appliedSelected = sender.selectedSegment
             selection.wrappedValue = keys[sender.selectedSegment]
         }
     }
@@ -664,18 +670,35 @@ private struct SymbolSegmentedControl: NSViewRepresentable {
         return control
     }
     func updateNSView(_ control: NSSegmentedControl, context: Context) {
-        context.coordinator.selection = $selection
-        context.coordinator.keys = segments.map(\.key)
-        control.segmentCount = segments.count
-        control.setAccessibilityLabel(accessibilityLabel)
-        for (index, segment) in segments.enumerated() {
-            control.setLabel(segment.title, forSegment: index)
-            control.setImage(NSImage(systemSymbolName: segment.symbol, accessibilityDescription: nil), forSegment: index)
-            control.setImageScaling(.scaleProportionallyDown, forSegment: index)
-            control.setWidth(0, forSegment: index)
+        let coordinator = context.coordinator
+        coordinator.selection = $selection
+        let nextSegments = segments.map { Coordinator.SegmentKey(key: $0.key, title: $0.title, symbol: $0.symbol) }
+        if coordinator.appliedSegments != nextSegments {
+            coordinator.appliedSegments = nextSegments
+            coordinator.keys = segments.map(\.key)
+            if control.segmentCount != segments.count { control.segmentCount = segments.count }
+            for (index, segment) in segments.enumerated() {
+                control.setLabel(segment.title, forSegment: index)
+                control.setImage(NSImage(systemSymbolName: segment.symbol, accessibilityDescription: nil), forSegment: index)
+                control.setImageScaling(.scaleProportionallyDown, forSegment: index)
+                control.setWidth(0, forSegment: index)
+            }
+            coordinator.appliedSelected = nil
         }
-        control.selectedSegment = segments.firstIndex { $0.key == selection } ?? -1
-        control.isEnabled = context.environment.isEnabled
+        if coordinator.appliedAccessibilityLabel != accessibilityLabel {
+            coordinator.appliedAccessibilityLabel = accessibilityLabel
+            control.setAccessibilityLabel(accessibilityLabel)
+        }
+        let nextSelected = segments.firstIndex { $0.key == selection } ?? -1
+        if coordinator.appliedSelected != nextSelected || control.selectedSegment != nextSelected {
+            coordinator.appliedSelected = nextSelected
+            control.selectedSegment = nextSelected
+        }
+        let nextEnabled = context.environment.isEnabled
+        if coordinator.appliedEnabled != nextEnabled || control.isEnabled != nextEnabled {
+            coordinator.appliedEnabled = nextEnabled
+            control.isEnabled = nextEnabled
+        }
     }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSSegmentedControl, context: Context) -> CGSize? { nsView.intrinsicContentSize }
 }
@@ -856,7 +879,7 @@ struct ProxyFields: View {
     @State private var result: NetworkTest?
     @State private var testing = false
     @State private var testError: String?
-    @State private var testEngine = EngineClient()
+    @State private var testEngine = EngineClient(configurationOnly: true, idleTimeout: 60)
     init(proxy: Binding<ProxySettings>, inherit: Bool = false, inheritedProxy: ProxySettings = ProxySettings(), testURLs: [String]? = nil) {
         _proxy = proxy; self.inherit = inherit; self.inheritedProxy = inheritedProxy; self.testURLs = testURLs
         _address = State(initialValue: ProxyAddressDraft(url: proxy.wrappedValue.url))
@@ -1001,7 +1024,7 @@ struct HostEditor: View {
     private var connectionIdentity: String { host.connectionIdentity + password }
     private var hostTargetValid: Bool { host.id == "local" || !host.target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     @State private var discoveryError: String?
-    private let discoveryEngine = EngineClient()
+    private let discoveryEngine = EngineClient(configurationOnly: true, idleTimeout: 60)
     private var groups: [(String, String)] { [("cpu","CPU"),("memory",L("内存")),("gpu","GPU"),("filesystems",L("文件系统")),("disk",L("磁盘 I/O")),("network",L("网络"))] }
     private let detailGroups = ["cpuTimes":"cpu", "memoryCache":"memory", "swap":"memory", "fsAvailable":"filesystems", "fsType":"filesystems", "inodes":"filesystems", "diskIops":"disk", "diskBusy":"disk", "networkTotals":"network", "networkErrors":"network", "gpuMemory":"gpu", "gpuThermals":"gpu"]
     private var tokens: [String] { MonitorSelection.parse(devices) }
@@ -1215,6 +1238,7 @@ private struct StorageSettings: View {
         let sites: [Site]
         let allocated: Int64
         let groups: [String:Int64]
+        let reasons: [String:[Int64]]?
         let token: String
         let automatic: Bool
         let candidates: Int
@@ -1223,7 +1247,7 @@ private struct StorageSettings: View {
         let archived: Bool
         let authorized: [String]
     }
-    private struct ResultRow: Decodable { var removed: Int64?; var skipped: Int? }
+    private struct ResultRow: Decodable { var reasons: [String:[Int64]]?; var removed: Int64?; var skipped: Int? }
     @State private var restorePrompt = false
     @State private var report: Report?
     @State private var busy = false
@@ -1239,6 +1263,7 @@ private struct StorageSettings: View {
                 let result: ResultRow = try await engine.call(method, params: params)
                 if let removed = result.removed {
                     message = L("已清理") + " " + size(removed) + " · " + L("跳过项目") + " \(result.skipped ?? 0)"
+                    if result.reasons?["failed"] != nil { message += " " + L("部分文件未通过清理复核，请检查文件身份、配置、恢复副本和写入权限。") }
                 }
             }
             report = try await engine.call("storage.preview")
@@ -1259,6 +1284,23 @@ private struct StorageSettings: View {
                     }
                 }
                 LabeledContent(L("候选文件（清理时复核）"), value: "\(r.candidates) · " + size(r.bytes))
+                let reasons = [
+                    ("current", L("当前共享程序")),
+                    ("rollback", L("保留用于回滚")),
+                    ("configured", L("当前配置仍在引用")),
+                    ("backup", L("备份命令无法安全迁移")),
+                    ("config", L("无法验证客户端配置")),
+                    ("running", L("正在运行或无法确认进程状态")),
+                    ("unknown", L("无法确认程序身份")),
+                    ("recent", L("候选中未满七天（仅手动清理）")),
+                    ("adapted", L("候选中需生成恢复副本")),
+                ]
+                ForEach(reasons, id: \.0) { item in
+                    if let values = r.reasons?[item.0], values.count == 2 {
+                        LabeledContent(item.1, value: "\(values[0]) · " + size(values[1]))
+                    }
+                }
+                Text(L("清理时保留原始备份。恢复配置时，请优先使用客户端 .aieyes/restore-ready 下的同名副本。")).font(.caption).foregroundStyle(.secondary)
                 Toggle(L("自动维护存储空间"), isOn: Binding(get: { r.automatic }, set: { on in Task { await run("storage.policy", ["enabled":on]) } }))
                 ForEach(hosts) { host in
                     Toggle(L("自动维护存储空间") + " · " + host.name, isOn: Binding(get: { r.authorized.contains(host.id) }, set: { on in Task { await run("storage.remotePolicy", ["hostId":host.id,"enabled":on]) } }))

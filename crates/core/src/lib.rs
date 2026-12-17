@@ -666,15 +666,16 @@ impl Engine {
                     .as_ref()
                     .map(|(_, status)| status.clone())
                     .or_else(|| digimon::status(&self.store).ok());
-                value["pet"] = serde_json::to_value(pets::project_for_pet(
+                value["pet"] = serde_json::to_value(pets::project_localized(
                     &snapshot,
                     digimon_active.as_ref().map(|(pet, _)| pet),
                     digimon_status.as_ref(),
+                    &settings.appearance.language,
                 ))?;
                 if let Some(status) = digimon_status {
                     value["digimon"] = serde_json::to_value(status)?;
                 }
-                value["summary"] = json!(snapshot.summary());
+                value["summary"] = json!(snapshot.summary_in(&settings.appearance.language));
                 value["phase"] = serde_json::to_value(snapshot.phase())?;
                 value["activeCount"] = json!(snapshot.active_count());
                 Ok(value)

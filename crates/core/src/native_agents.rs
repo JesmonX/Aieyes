@@ -602,13 +602,7 @@ fn normalized(
     Some(event)
 }
 
-/// Copilot CLI `session.usage_record`: one model call each. BYOK calls are local
-/// tokens too; `inputTokens` is taken to include cache reads and writes.
-pub fn copilot(source: &Source, state: &mut ParseState, row: &Value) -> Option<UsageEvent> {
-    if row["type"] != "session.usage_record" {
-        return None;
-    }
-    let u = &row["data"]["usage"];
+fn copilot_tokens(u: &Value) -> Option<Tokens> {
     let cache_read = u["cacheReadTokens"].as_u64().unwrap_or(0);
     let cache_write = u["cacheWriteTokens"].as_u64().unwrap_or(0);
     let tokens = Tokens {
@@ -620,6 +614,64 @@ pub fn copilot(source: &Source, state: &mut ParseState, row: &Value) -> Option<U
         cache_write,
         reasoning: u["reasoningTokens"].as_u64().unwrap_or(0),
     };
+    Some(tokens)
+}
+
+/// A legacy shutdown reports one aggregate per model for this run, not one per
+/// tool or per message. Prefer measured calls for the same model and run.
+pub(crate) fn batch_events(
+    source: &Source,
+    state: &mut ParseState,
+    row: &Value,
+) -> Option<Vec<UsageEvent>> {
+    if source.provider == "grok" && row.get("method").is_some() {
+        return Some(grok_events(source, row));
+    }
+    if source.provider != "copilot" || row["type"] != "session.shutdown" {
+        return None;
+    }
+    state.parser_version = usage::parser_version("copilot");
+    let calls = std::mem::take(&mut state.copilot_call_models);
+    let mut events = Vec::new();
+    if let (Some(id), Some(stamp), Some(metrics)) = (
+        row["id"].as_str().filter(|s| !s.is_empty()),
+        row["timestamp"]
+            .as_str()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()),
+        row["data"]["modelMetrics"].as_object(),
+    ) {
+        for (model, metric) in metrics {
+            if model.trim().is_empty() || calls.contains(model) {
+                continue;
+            }
+            let Some(tokens) = copilot_tokens(&metric["usage"]) else {
+                continue;
+            };
+            if let Some(mut event) = normalized(
+                source,
+                state,
+                format!("shutdown:{id}:{model}"),
+                stamp.timestamp(),
+                model,
+                tokens,
+            ) {
+                event.attribution = "copilot-shutdown".into();
+                event.timestamp_ms = usage::precise_millis(&row["timestamp"]);
+                events.push(event);
+            }
+        }
+    }
+    Some(events)
+}
+
+/// Copilot CLI `session.usage_record`: one model call each. BYOK calls are local
+/// tokens too; `inputTokens` is taken to include cache reads and writes.
+pub fn copilot(source: &Source, state: &mut ParseState, row: &Value) -> Option<UsageEvent> {
+    if row["type"] != "session.usage_record" {
+        return None;
+    }
+    let u = &row["data"]["usage"];
+    let tokens = copilot_tokens(u)?;
     let id = u["accounting"]["usageId"]
         .as_str()
         .or(u["apiCallId"].as_str())
@@ -630,7 +682,9 @@ pub fn copilot(source: &Source, state: &mut ParseState, row: &Value) -> Option<U
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())?
         .timestamp();
     let model = u["model"].as_str().filter(|m| !m.is_empty())?;
-    normalized(source, state, format!("call:{id}"), stamp, model, tokens)
+    let event = normalized(source, state, format!("call:{id}"), stamp, model, tokens)?;
+    state.copilot_call_models.insert(model.to_owned());
+    Some(event)
 }
 
 pub fn parse(source: &Source, state: &mut ParseState, row: &Value) -> Option<UsageEvent> {

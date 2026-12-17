@@ -136,7 +136,7 @@
         const key = sessionsApi.phaseKey(s.phase), label = sessionsApi.phaseLabel(s.phase);
         const symbol = typeof uiIcon === 'function' ? uiIcon(key) : '';
         const focus = sessionsApi.canFocus(s) ? ` role="button" tabindex="0" data-focus-session="${esc(s.id)}" title="${esc(sessionsApi.focusHelp(s))}"` : '';
-        const title = (isOverflow ? `${orbitProviderName(s.provider)} · ` : '') + (s.machine || AieyesI18n.t("本机"));
+        const title = (isOverflow ? `${orbitProviderName(s.provider)} · ` : '') + (AieyesUI.machineLabel(s, AieyesI18n.t("本机")));
         const row = `<div class="live-row" data-phase="${esc(s.phase)}"${focus}><span class="phase-mark" data-phase="${esc(s.phase)}" aria-hidden="true">${symbol}</span><div><strong>${esc(title)}</strong><small class="session-detail" data-orbit-tick="${esc(s.id)}">${esc(sessionsApi.detailText(s))}</small>${sessionsApi.usageHTML(s)}</div><span>${esc(label)}</span>${sessionsApi.canFocus(s) ? `<span class="session-jump-mark" aria-hidden="true">${typeof uiIcon === 'function' ? uiIcon('expand') : ''}</span>` : ''}</div>`;
         // A running session that takes a follow-up or an interrupt gets its own button beside the row.
         const follow = window.AieyesOrbitInteraction?.followUpHTML?.(s) || '';

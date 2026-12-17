@@ -213,6 +213,8 @@ test('wakeup source choices consume backend targets and contract capabilities', 
     vm.createContext(sandbox);
     vm.runInContext(read('contracts.js'),sandbox);
     window.AieyesContract.wakeupProviders = row.providers;
+    vm.runInContext(read('ui-state.js'),sandbox);
+    sandbox.AieyesUI = window.AieyesUI;
     vm.runInContext(read('wakeups.js'),sandbox);
     window.AieyesWakeups.bind();
     if (row.expected.length) {
@@ -291,6 +293,7 @@ function harness(file, initial = {}) {
   vm.runInContext(read('icons.js'), sandbox, {filename:'icons.js'});
   vm.runInContext(read('contracts.js'), sandbox, {filename:'contracts.js'});
   vm.runInContext(read('ui-state.js'), sandbox, {filename:'ui-state.js'});
+  sandbox.AieyesUI = window.AieyesUI;
   vm.runInContext(read('sessions.js'), sandbox, {filename:'sessions.js'});
   vm.runInContext(read('refresh.js'), sandbox, {filename:'refresh.js'});
   vm.runInContext(read(file), sandbox, {filename:file});

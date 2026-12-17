@@ -1,8 +1,8 @@
 import SwiftUI
 
 struct QuotaNotificationSettingsView: View {
-    @ObservedObject var model: AppModel
-    @ObservedObject var service: QuotaNotificationService
+    @SurfaceModel var model: AppModel
+    @SurfaceObserved var service: QuotaNotificationService
     @State private var soundError: String?
     private func binding(_ key: WritableKeyPath<QuotaResetNotificationSettings, Bool?>, fallback: Bool) -> Binding<Bool> {
         Binding(get: { model.settingsDraft.quotaResetNotifications?[keyPath: key] ?? fallback }, set: { value in
