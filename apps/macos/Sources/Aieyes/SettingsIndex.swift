@@ -62,14 +62,6 @@ enum SettingsIndex {
         fileprivate var haystack: [String] { [title, L(title), path] + keywords }
     }
 
-    #if DEBUG
-    private static let developmentEntries = [
-        Entry(title: "Codex / Antigravity 失败后自动继续（开发版）", category: "general", page: "desktop", keywords: ["retry", "resume", "codex", "antigravity", "agy", #"失败"#, #"中断"#]),
-    ]
-    #else
-    private static let developmentEntries: [Entry] = []
-    #endif
-
     static let entries: [Entry] = [
         Entry(title: "语言", category: "general", page: "appearance", keywords: ["language", "English", "简体中文"]),
         Entry(title: "主题", category: "general", page: "appearance", keywords: ["theme", "dark", "light", #"深色"#, #"浅色"#]),
@@ -102,6 +94,7 @@ enum SettingsIndex {
         Entry(title: "全量重扫", category: "general", page: "refresh", keywords: ["rescan", "history", #"历史记录"#]),
         Entry(title: "会话提示音", category: "general", page: "notifications", keywords: ["sound", #"声音"#]),
         Entry(title: "额度恢复后自动继续会话（Beta）", category: "general", page: "desktop", keywords: ["quota", "resume", "codex", "tmux"]),
+        Entry(title: "Codex / Antigravity 失败后自动继续（实验性）", category: "general", page: "desktop", keywords: ["retry", "resume", "codex", "antigravity", "agy", #"失败"#, #"出错后继续"#, #"中断"#]),
         Entry(title: "订阅额度重置提醒", category: "general", page: "notifications", keywords: ["quota", "reset", "notification"]),
         Entry(title: "系统通知", category: "general", page: "notifications", keywords: ["notification", "permission", #"权限"#]),
         Entry(title: "服务器告警", category: "general", page: "notifications", keywords: ["alert", "cpu", "memory", #"内存"#, #"阈值"#]),
@@ -116,7 +109,7 @@ enum SettingsIndex {
         Entry(title: "机器与采集", category: "servers", keywords: ["ssh", "host", "server", "gpu", "import", #"目录"#, #"服务器"#, #"导入"#, #"监控"#]),
         Entry(title: "模型价格", category: "prices", keywords: ["price", "pricing", "mapping", #"映射"#]),
         Entry(title: "定时唤醒", category: "wakeups", keywords: ["wakeup", "schedule"]),
-    ] + developmentEntries
+    ]
 
     /// Settings whose label, location or keywords contain the query; empty for a blank query.
     static func search(_ query: String) -> [Entry] {

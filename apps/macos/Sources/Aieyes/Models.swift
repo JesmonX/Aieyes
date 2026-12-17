@@ -709,8 +709,21 @@ struct AgentSource: Codable, Equatable, Identifiable {
     var id = UUID().uuidString, name = "", provider = "codex", accountId = ""
     var path = "", hostId: String?, enabled = true, quotaCommand = "", quotaPreCommand = "", codexBinary = CoreContract.binaries["codex"]!, agyBinary: String? = CoreContract.binaries["antigravity"], proxy: ProxySettings?
 }
+enum CollectionMode: CaseIterable {
+    case history, records, live
+    var title: String {
+        switch self {
+        case .history: L("仅保留历史")
+        case .records: L("仅采集记录")
+        case .live: L("采集记录并监控会话")
+        }
+    }
+}
+
 struct Host: Codable, Equatable, Identifiable {
     var monitoringEnabled: Bool?
+    var sessionMonitoringEnabled: Bool?
+    var quotaMonitoringEnabled: Bool?
     var id = UUID().uuidString, name = "", target = "", port: Int?, identityFile = "", shell = "/bin/bash", preCommand = "", enabled = true
     var metrics = ["cpu", "memory", "gpu", "filesystems", "disk", "network"], devices: [String] = []
     var details: [String]? = Host.defaultDetailKeys
@@ -833,9 +846,7 @@ struct ServerAlertSettings: Codable, Equatable {
 struct Settings: Codable, Equatable {
     var sessionSounds: SessionSoundSettings?
     var quotaAutoResume: Bool?
-    #if DEBUG
     var codexFailureAutoResume: Bool?
-    #endif
     var quotaResetNotifications: QuotaResetNotificationSettings?
     var webhooks: WebhookSettings?
     var serverAlerts: ServerAlertSettings?
@@ -882,6 +893,32 @@ struct Settings: Codable, Equatable {
 
     var configurationIssues: [String]?
     var localDeviceEnabled: Bool?
+    var localSessionMonitoringEnabled: Bool?
+    var localQuotaMonitoringEnabled: Bool?
+    func monitorsQuota(_ id: String) -> Bool {
+        if id == "local" { return localQuotaMonitoringEnabled ?? localDeviceEnabled ?? true }
+        guard let host = hosts.first(where: { $0.id == id }) else { return false }
+        return host.quotaMonitoringEnabled ?? host.enabled
+    }
+    mutating func setCollection(_ id: String, enabled: Bool, live: Bool? = nil) {
+        let quota = monitorsQuota(id)
+        if id == "local" {
+            localQuotaMonitoringEnabled = quota
+            localDeviceEnabled = enabled
+            if let live { localSessionMonitoringEnabled = live }
+        } else if let index = hosts.firstIndex(where: { $0.id == id }) {
+            hosts[index].quotaMonitoringEnabled = quota
+            hosts[index].enabled = enabled
+            if let live { hosts[index].sessionMonitoringEnabled = live }
+        }
+    }
+    func collectionMode(_ id: String) -> CollectionMode {
+        if id == "local" {
+            return localDeviceEnabled == false ? .history : localSessionMonitoringEnabled == false ? .records : .live
+        }
+        guard let host = hosts.first(where: { $0.id == id }), host.enabled else { return .history }
+        return host.sessionMonitoringEnabled == false ? .records : .live
+    }
     var version = 11, sources: [AgentSource] = [], accounts: [AgentAccount] = [], hosts: [Host] = [], proxy = ProxySettings()
     var refreshSeconds = 300, serverRefreshSeconds = 10, menuMetric = "icon"
     /// The first account's quota ring around the menu bar icon (core `MenuQuotaRing`).
@@ -893,11 +930,12 @@ struct Settings: Codable, Equatable {
         let local = (localMonitor ?? LocalMonitor()).host
         return [local] + hosts.map { var host = $0; host.enabled = host.monitoringEnabled != false; return host }
     }
-    func sourceEnabled(_ source: AgentSource) -> Bool {
+    func sourceEnabled(_ source: AgentSource, forQuota: Bool = false) -> Bool {
         let configured = (agents ?? []).filter { $0.provider == source.provider }
-        return source.enabled && !source.unbound && (source.hostId != nil || localDeviceEnabled != false) && configured.count <= 1
+        let id = source.hostId ?? "local"
+        let available = forQuota ? monitorsQuota(id) : collectionMode(id) != .history
+        return source.enabled && !source.unbound && available && configured.count <= 1
             && (configured.first.map { $0.enabled && $0.machineIds.contains(source.hostId ?? "local") } ?? true)
-            && (source.hostId == nil || hosts.contains { $0.id == source.hostId && $0.enabled })
     }
     var usageSources: [AgentSource] { sources.filter { $0.provider != "deepseek" && sourceEnabled($0) } }
     var modelMappings: [String: String] = [:]

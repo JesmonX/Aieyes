@@ -95,7 +95,7 @@ fn eligible<'a>(settings: &'a Settings, key: &str) -> Option<&'a Account> {
             && settings
                 .sources
                 .iter()
-                .any(|s| settings.source_enabled(s) && a.uses_source(s))
+                .any(|s| settings.quota_source_enabled(s) && a.uses_source(s))
     })
 }
 pub fn monitoring_enabled(settings: &Settings) -> bool {

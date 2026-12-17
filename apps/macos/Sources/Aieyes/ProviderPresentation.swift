@@ -25,7 +25,10 @@ extension Settings {
         }
         let agents = (self.agents ?? []).filter { same($0.provider) }
         if !agents.isEmpty && !agents.contains(where: \.enabled) { return .setup }
-        let enabled = sources.filter { same($0.provider) && sourceEnabled($0) }
+        let enabled = sources.filter {
+            same($0.provider) && sourceEnabled($0, forQuota: capability == "quota")
+                && (capability != "sessions" || collectionMode($0.hostId ?? "local") == .live)
+        }
         let ready: Bool
         switch capability {
         case "history", "sessions": ready = enabled.contains { $0.isDirectorySource && supports($0.provider, capability) }

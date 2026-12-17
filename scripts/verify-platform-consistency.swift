@@ -67,6 +67,15 @@ import Foundation
         precondition(host.sshCommand.hasSuffix(" bob@host.example"), "Do not double the username")
         host.target = "-host"; host.username = nil; host.port = nil; host.identityFile = ""
         precondition(host.sshCommand == "ssh -- -host")
-        print("Native platform consistency: heatmap time zones, quota limits/ties, waits, wake timeline/status and SSH quoting passed")
+
+        // Stacked linear bars keep tiny positive segments visible (>= minWidth) without clipping the last segment.
+        let extreme = StackedSegmentLayout.widths(values: [5_071_325, 4_710_166, 1_039_205_540, 18_350_238], totalWidth: 200, spacing: 1, minWidth: 2)
+        precondition(extreme.count == 4 && extreme.allSatisfy { $0 >= 2 }, "Every positive token part stays visible")
+        precondition(abs(extreme.reduce(0, +) + 3 - 200) < 0.01, "Total bar width plus gaps must fit exactly without clipping")
+        precondition(extreme[2] > extreme[3] && extreme[3] > extreme[0], "Larger slices keep larger width")
+        let withZero = StackedSegmentLayout.widths(values: [100, 0, 9_900, 1], totalWidth: 120, spacing: 1, minWidth: 2)
+        precondition(withZero[1] == 0 && withZero[0] >= 2 && withZero[3] >= 2 && abs(withZero.reduce(0, +) + 2 - 120) < 0.01)
+        precondition(Palette.tokenPartColors(preset: "classic", contrast: "high").count == 4)
+        print("Native platform consistency: heatmap time zones, quota limits/ties, waits, wake timeline/status, stacked bars and SSH quoting passed")
     }
 }

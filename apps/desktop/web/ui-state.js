@@ -133,7 +133,8 @@ window.AieyesUI = {
     }
     const agent = (settings?.agents ?? []).filter((a) => same(a.provider));
     if (agent.length && !agent.some((a) => a.enabled)) return 'setup';
-    const sources = (settings?.sources ?? []).filter((s) => same(s.provider) && this.sourceEnabled(settings, s));
+    const sources = (settings?.sources ?? []).filter((s) => same(s.provider) && this.sourceEnabled(settings, s, capability === 'quota') &&
+      (capability !== 'sessions' || this.collectionMode(settings, s.hostId ?? 'local') === 'live'));
     const directories = sources.filter((s) => !s.subscription && s.path?.trim() && this.supports(s.provider, capability === 'history' ? 'history' : capability === 'sessions' ? 'sessions' : 'machines', settings));
     const accounts = (settings?.accounts ?? []).filter((a) => same(a.provider) && !a.archived);
     const ready = capability === 'history' || capability === 'sessions' ? directories.length > 0
@@ -293,11 +294,34 @@ window.AieyesUI = {
       return record ? [{ field, label: field === 'weeklyValue' && record.valuationMode === 'fiveHour' ? AieyesI18n.t("7d 同期") : label, value: record[field], record, historical: record !== all[0] || record.status === 'completed' }] : [];
     });
   },
-  sourceEnabled(settings, source) {
+  collectionMode(settings, id) {
+    const local = id === 'local', host = settings.hosts?.find(h => h.id === id);
+    if (local ? settings.localDeviceEnabled === false : !host?.enabled) return 'history';
+    return (local ? settings.localSessionMonitoringEnabled : host.sessionMonitoringEnabled) === false ? 'records' : 'live';
+  },
+  monitorsQuota(settings, id) {
+    if (id === 'local') return settings.localQuotaMonitoringEnabled ?? settings.localDeviceEnabled ?? true;
+    const host = settings.hosts?.find(h => h.id === id);
+    return host?.quotaMonitoringEnabled ?? host?.enabled ?? false;
+  },
+  setCollection(settings, id, enabled, live) {
+    const quota = this.monitorsQuota(settings, id);
+    if (id === 'local') {
+      settings.localQuotaMonitoringEnabled = quota;
+      settings.localDeviceEnabled = enabled;
+      if (live != null) settings.localSessionMonitoringEnabled = live;
+    } else {
+      const host = settings.hosts.find(h => h.id === id);
+      host.quotaMonitoringEnabled = quota;
+      host.enabled = enabled;
+      if (live != null) host.sessionMonitoringEnabled = live;
+    }
+  },
+  sourceEnabled(settings, source, forQuota = false) {
     const agents = (settings?.agents ?? []).filter((agent) => agent.provider === source.provider);
-    return source.enabled && source.machineBinding !== 'unbound' && (source.hostId != null || settings?.localDeviceEnabled !== false) && agents.length <= 1 && (
-    !agents.length || agents[0].enabled && agents[0].machineIds.includes(source.hostId ?? 'local')) && (
-    source.hostId == null || (settings?.hosts ?? []).some((host) => host.id === source.hostId && host.enabled));
+    const available = forQuota ? this.monitorsQuota(settings, source.hostId ?? 'local') : source.hostId == null ? settings?.localDeviceEnabled !== false : (settings?.hosts ?? []).some(host => host.id === source.hostId && host.enabled);
+    return source.enabled && source.machineBinding !== 'unbound' && available && agents.length <= 1 && (
+    !agents.length || agents[0].enabled && agents[0].machineIds.includes(source.hostId ?? 'local'));
   },
   usageSources(settings) {
     return (settings?.sources ?? []).filter((source) => source.provider !== 'deepseek' && this.sourceEnabled(settings, source));

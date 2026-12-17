@@ -122,6 +122,14 @@ enum Palette {
         let slot = modelSlot(name, preset: family)
         return adaptive(family.colors(dark: false, contrast: level)[slot], family.colors(dark: true, contrast: level)[slot])
     }
+    /// Fixed 4-color sequence for Token composition parts: input, output, cacheRead, cacheWrite.
+    static func tokenPartColors(preset: String? = nil, contrast: String? = nil) -> [Color] {
+        let family = chartPreset(named: preset ?? UserDefaults.standard.string(forKey: "appearance.chartPalette") ?? "classic")
+        let level = contrast ?? UserDefaults.standard.string(forKey: "appearance.chartContrast") ?? "high"
+        let light = family.colors(dark: false, contrast: level)
+        let dark = family.colors(dark: true, contrast: level)
+        return (0..<4).map { i in adaptive(light[i % light.count], dark[i % dark.count]) }
+    }
     /// "其他" folds several models, so it takes a neutral instead of a model slot and never repeats a model's color.
     static let otherModels = adaptive(DesignTokens.faintLight, DesignTokens.faintDark)
 }

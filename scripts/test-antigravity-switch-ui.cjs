@@ -205,12 +205,14 @@ function fixture() {
     const switchBtn = bobCard.locator('[data-switch-account="antigravity:acc-b"]');
     await switchBtn.waitFor({ state: 'visible' });
 
-    // 2. Click switch -> fast-switch dialog auto-opens with "立即切换" (0 running processes).
+    // 2. Click switch -> single split-pane window opens with inline fast-switch preflight (NO nested dialog).
     await switchBtn.click();
-    await page.locator('#agy-switch').waitFor({ state: 'visible' });
-    const commitBtn = page.locator('#agy-switch [data-agy-auth="commit"]');
+    await page.locator('#account-targets[open]').waitFor({ state: 'visible' });
+    const commitBtn = page.locator('#account-targets [data-switch-action="commit"]:not([disabled])');
+    await commitBtn.waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#agy-switch').count(), 0, 'single-window switch must not open a nested confirmation dialog');
     assert.equal((await commitBtn.textContent()).trim(), '立即切换');
-    assert.match(await page.locator('#agy-switch').innerText(), /可立即原地切换/);
+    assert.match(await page.locator('#account-targets .switch-preflight').innerText(), /可立即原地切换/);
     await commitBtn.click();
 
     // Verify commit RPC ran and dialog closed cleanly.
@@ -236,15 +238,20 @@ function fixture() {
       await aliceCard.locator('.quota-title').click();
     }
     await aliceCard.locator('[data-switch-account="antigravity:acc-a"]').click();
-    await page.locator('#agy-switch').waitFor({ state: 'visible' });
-    const dialogText = await page.locator('#agy-switch').innerText();
+    await page.locator('#account-targets [data-switch-action="commit"]:not([disabled])').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#agy-switch').count(), 0, 'process-warning switch stays inside the single window');
+    const dialogText = await page.locator('#account-targets .switch-preflight').innerText();
+    assert.match(dialogText, /确认后将关闭 1 个进程及应用，已确认通过 API 启动的进程会保留，但仍存在误杀可能。切换后需手动重启应用。/);
+    assert.match(dialogText, /受影响进程：1 个 · 保留 1 个 API 进程/);
     assert.match(dialogText, /正在执行任务的 agy 会话/);
-    assert.match(dialogText, /将保留 1 个使用 API Key 或 ADC 的进程/);
-    assert.equal((await page.locator('#agy-switch [data-agy-auth="commit"]').textContent()).trim(), '关闭并切换');
-    await page.locator('#agy-switch [data-agy-auth="commit"]').click();
+    assert.equal(await page.locator('#account-targets .switch-processes').count(), 0, 'process details stay collapsed until clicked');
+    await page.locator('#account-targets [data-switch-action="toggleProcesses"]').click();
+    assert.match(await page.locator('#account-targets .switch-processes').innerText(), /agy · PID 4242/);
+    assert.equal((await page.locator('#account-targets [data-switch-action="commit"]').textContent()).trim(), '关闭并切换');
+    await page.locator('#account-targets [data-switch-action="commit"]').click();
 
-    // Dialog stays open to show resume command for closed sessions!
-    await page.locator('[data-agy-auth="copyResume"]').waitFor({ state: 'visible' });
+    // Dialog stays open inline to show resume command for closed sessions!
+    await page.locator('#account-targets [data-switch-action="copyResume"]').waitFor({ state: 'visible' });
     assert.match(await page.locator('#account-targets').innerText(), /agy --resume casc-1/);
     assert.equal(await page.evaluate(() => window.agySwitchFixture.activeProfile), 'prof-a');
     await page.locator('#target-close').click();

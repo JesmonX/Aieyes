@@ -3359,8 +3359,19 @@ impl Engine {
 }
 
 pub(crate) fn available(settings: &Settings, row: &NativeConnection) -> bool {
+    machine_enabled(settings, &row.machine_id)
+        && connection_matches(settings, row, Settings::source_enabled)
+}
+pub(crate) fn quota_available(settings: &Settings, row: &NativeConnection) -> bool {
+    settings.machine_quota_enabled(&row.machine_id)
+        && connection_matches(settings, row, Settings::quota_source_enabled)
+}
+fn connection_matches(
+    settings: &Settings,
+    row: &NativeConnection,
+    enabled: fn(&Settings, &Source) -> bool,
+) -> bool {
     row.machine_fingerprint == hash(&host_signature(settings, &row.machine_id).to_string())
-        && machine_enabled(settings, &row.machine_id)
         && agent_enabled(settings, &row.provider)
         && selected(settings, &row.provider, &row.machine_id)
         && row.status != "remembered"
@@ -3370,7 +3381,7 @@ pub(crate) fn available(settings: &Settings, row: &NativeConnection) -> bool {
                     && s.path == row.source_path
                     && s.provider == row.provider
                     && s.host_id.as_deref().unwrap_or("local") == row.machine_id
-                    && settings.source_enabled(s)
+                    && enabled(settings, s)
             })
         })
 }
@@ -3389,7 +3400,7 @@ pub(crate) fn quota_sources(settings: &Settings, account: &Account) -> Vec<Sourc
         .iter()
         .filter(|r| {
             r.account_key.as_deref() == Some(&accounts::key(account))
-                && available(settings, r)
+                && quota_available(settings, r)
                 && r.status == "observed"
                 && r.client_kind.as_deref() != Some("desktop")
                 && (r.kind == "login"
@@ -3558,7 +3569,7 @@ fn shadowing<'a>(settings: &'a Settings, r: &NativeConnection) -> Option<&'a Nat
                     && o.account_key.as_deref() == Some(&accounts::key(a))
             })
             && o.status == "observed"
-            && available(settings, o)
+            && quota_available(settings, o)
             && (upstream_kind(o).is_none()
                 || (
                     o.token_expired_at.is_some(),
@@ -3745,7 +3756,8 @@ pub(crate) fn last_snapshot(
     Some(q)
 }
 pub(crate) fn has_quota_target(settings: &Settings, account: &Account) -> bool {
-    crate::quota::local_credits(&account.provider) || !quota_sources(settings, account).is_empty()
+    (settings.machine_quota_enabled("local") && crate::quota::local_credits(&account.provider))
+        || !quota_sources(settings, account).is_empty()
 }
 pub(crate) fn read_native_quota(
     store: &crate::store::Store,

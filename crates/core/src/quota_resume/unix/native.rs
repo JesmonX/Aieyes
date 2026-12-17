@@ -71,7 +71,7 @@ pub(super) fn failure(source: &Source, session: &LiveSession) -> Option<Failure>
     }
 }
 
-pub(super) fn dev_failure(source: &Source, session: &LiveSession) -> Option<Failure> {
+pub(super) fn settled_failure(source: &Source, session: &LiveSession) -> Option<Failure> {
     match source.provider.as_str() {
         "codex" => {
             let mut paths: Vec<_> = std::iter::once(&session.path)
@@ -730,7 +730,7 @@ mod tests {
     }
 
     #[test]
-    fn agy_dev_failure_distinguishes_terminal_errors_cancellations_retries_and_active_turns() {
+    fn agy_settled_failure_distinguishes_terminal_errors_cancellations_retries_and_active_turns() {
         fn varint(mut v: u64, out: &mut Vec<u8>) {
             while v >= 128 {
                 out.push(v as u8 | 128);

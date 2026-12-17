@@ -42,11 +42,11 @@
   }
   const rowsHTML = (rows) => `<ul class="setup-checks">${rows.map((r) => `<li data-guide-level="${r.level}" data-guide-state="${r.status}"><div><strong>${e(r.label)}</strong><div class="setup-check-status"><span class="setup-status-badge">${e(statusLabels[r.status])}</span><span>${e(r.text)}</span></div>${r.updatedAt > 0 ? `<time datetime="${new Date(r.updatedAt * 1000).toISOString()}">${AieyesI18n.t("上次数据：{0}", e(stamp(r.updatedAt)))}</time>` : ''}${r.details ? `<details class="setup-row-details"><summary>${AieyesI18n.t("状态说明")}</summary><p>${e(r.details)}</p></details>` : ''}</div>${r.target ? action(destinationLabel(r.target), r.target) : ''}</li>`).join('')}</ul>`;
   function quotaRow(a) {
-    const available = accountSources(a).filter((s) => inScene(s) && AieyesUI.sourceEnabled(settings(), s));
+    const available = accountSources(a).filter((s) => inScene(s) && AieyesUI.sourceEnabled(settings(), s, true));
     const q = snapshot()?.quotas?.find((q) => q.provider === a.provider && q.accountId === a.id);
     const result = row((providers[a.provider] ?? a.provider) + ' · ' + a.name, AieyesI18n.t("刷新账户额度以验证连接"), accountTarget(a), 'pending', 'pending');
     if (!a.quotaEnabled) Object.assign(result, { text: AieyesI18n.t("开启“显示并查询额度”"), level: 'warn', status: 'paused' });else
-    if (!available.length) Object.assign(result, { text: AieyesI18n.t("关联账户并启用对应机器的采集"), level: 'warn', status: 'missing' });else
+    if (!available.length) Object.assign(result, { text: AieyesI18n.t("关联账户并开启对应机器的额度监测"), level: 'warn', status: 'missing' });else
     if (q?.error) Object.assign(result, { text: AieyesI18n.t("查看账户错误后重试"), level: 'warn', status: 'queryFailed', details: AieyesI18n.t("仍显示上次数据时，请核对更新时间。"), updatedAt: q.updatedAt });else
     if (['live', 'command'].includes(q?.origin) && q.updatedAt > 0 && available.some((s) => s.id === q.sourceId)) Object.assign(result, { text: AieyesI18n.t("上次实时查询已完成"), level: 'ok', status: 'querySucceeded', updatedAt: q.updatedAt });
     return result;

@@ -1837,7 +1837,7 @@ impl Store {
                 continue;
             }
             let remembered = raw.is_some()
-                && !linked.iter().any(|s| settings.source_enabled(s))
+                && !linked.iter().any(|s| settings.quota_source_enabled(s))
                 && crate::account_scan::quota_sources(settings, account).is_empty();
             let mut quota: QuotaSnapshot = raw
                 .map(|r| serde_json::from_str(&r))

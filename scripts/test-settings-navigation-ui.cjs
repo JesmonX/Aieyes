@@ -303,8 +303,21 @@ const {fixture}=require('./workspace-ui-fixture.cjs');
         await page.setViewportSize({width:640,height:440});
         await page.evaluate(theme=>{navigationFixture.settings.appearance.theme=theme;AieyesAgentSettings.accept(structuredClone(navigationFixture.settings));state.settingsDraft=null;settingsForms.clear();state.settingsTab='hosts';renderSettings(false);AieyesTheme.apply(state.settings.appearance);},theme);
         assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'long machine names fit the narrow window');
-        const columns=await page.locator('.machine-row').evaluateAll(rows=>rows.map(row=>['.machine-info','.machine-monitor','.machine-collection','.machine-actions'].map(s=>Math.round(row.querySelector(s).getBoundingClientRect().x))));
-        assert.deepEqual(columns[0],columns[1],'local and remote rows reserve aligned action columns');
+        // Exercise different selected titles without changing the saved fixture.
+        await page.evaluate(()=>{
+          const selects=document.querySelectorAll('[data-device-collection]');
+          selects[0].value='live';
+          selects[1].value='history';
+        });
+        for (const width of [1280,820,640]) {
+          await page.setViewportSize({width,height:440});
+          const columns=await page.locator('.machine-row').evaluateAll(rows=>rows.map(row=>
+            ['.machine-info','[data-enable]','[data-device-quota]','[data-device-collection]','[data-edit]'].map(selector=>{
+              const {left,right}=row.querySelector(selector).getBoundingClientRect();
+              return [Math.round(left),Math.round(right)];
+            })));
+          assert.deepEqual(columns[0],columns[1],`local and remote control edges align at ${width}px`);
+        }
         await page.screenshot({path:path.join(out,platform+'-hosts-narrow-'+theme+'.png')});
         await page.evaluate(()=>{state.settingsTab='integrations';AieyesAgentSettings.navigate({provider:'codex'});renderSettings(false);});
         await localMenu.locator('summary').click();

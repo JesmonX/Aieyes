@@ -17,7 +17,7 @@ const MESSAGE: &str = "继续";
 const READY_SECONDS: i64 = 45;
 
 fn quota_enabled(settings: &Settings) -> bool {
-    settings.quota_auto_resume && settings.local_device_enabled
+    settings.quota_auto_resume && settings.local_sessions_enabled()
 }
 
 fn failure_enabled(settings: &Settings) -> bool {
@@ -30,7 +30,7 @@ fn source<'a>(settings: &'a Settings, target: &LiveSession) -> Option<&'a Source
             && s.provider == target.provider
             && s.host_id.is_none()
             && s.subscription.is_none()
-            && settings.source_enabled(s)
+            && settings.session_source_enabled(s)
     })
 }
 
@@ -362,7 +362,7 @@ fn check_target(
                 || !super::attempted(store, &session.native_session, &failure.id)?)
             && codex_terminal_available(&settings, source, &session)
             && is_foreground(&session)
-            && native::dev_failure(source, &session).as_ref() == Some(failure)
+            && native::settled_failure(source, &session).as_ref() == Some(failure)
             && is_foreground(&session)),
         Mode::Quota => {
             if !quota_enabled(&settings)
@@ -531,7 +531,7 @@ fn reconcile_with(
         };
         if failure_on
             && matches!(source.provider.as_str(), "codex" | "antigravity")
-            && let Some(failure) = native::dev_failure(source, &session)
+            && let Some(failure) = native::settled_failure(source, &session)
             && valid_session_failure(source, &session, &failure)
         {
             let key = job_key(source, &session, &failure);
@@ -636,7 +636,7 @@ fn take_automation_with(
         session.log_paths.clone_from(&ready.target.log_paths);
         match ready.mode {
             Mode::Failure => {
-                let failure = native::dev_failure(source, &session)?;
+                let failure = native::settled_failure(source, &session)?;
                 Some(
                     account.is_empty()
                         && failure.id == ready.turn
@@ -1067,9 +1067,9 @@ mod tests {
         }
     }
 
-    #[cfg(all(target_os = "macos", debug_assertions))]
+    #[cfg(target_os = "macos")]
     #[test]
-    fn dev_codex_without_an_app_server_uses_the_terminal_and_shares_turn_claims() {
+    fn codex_without_an_app_server_uses_the_terminal_and_shares_turn_claims() {
         use std::cell::Cell;
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().join("codex");
@@ -1182,9 +1182,9 @@ mod tests {
         assert_eq!(sent.get(), 1);
     }
 
-    #[cfg(all(target_os = "macos", debug_assertions))]
+    #[cfg(target_os = "macos")]
     #[test]
-    fn dev_antigravity_resumes_failures_but_not_manual_cancels() {
+    fn antigravity_resumes_failures_but_not_manual_cancels() {
         use std::cell::RefCell;
 
         fn varint(mut v: u64, out: &mut Vec<u8>) {

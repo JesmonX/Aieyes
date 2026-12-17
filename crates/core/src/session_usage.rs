@@ -309,7 +309,7 @@ impl SessionUsageReader {
                     s.id == member.source_id
                         && s.provider == source.provider
                         && s.host_id == source.host_id
-                        && settings.source_enabled(s)
+                        && settings.session_source_enabled(s)
                 })
             });
             members.sort();
@@ -372,7 +372,9 @@ impl SessionUsageReader {
             // which start and finish between polls. Import workers using their own source.
             for member in members(session) {
                 let Some(source) = settings.sources.iter().find(|s| {
-                    s.id == member.source_id && s.host_id.is_none() && settings.source_enabled(s)
+                    s.id == member.source_id
+                        && s.host_id.is_none()
+                        && settings.session_source_enabled(s)
                 }) else {
                     continue;
                 };

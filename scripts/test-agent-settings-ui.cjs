@@ -44,6 +44,7 @@ async function invoke(method,params){
   if(method==='accounts.deletion.preview'&&params.accountKey==='codex:old')return {tasks:[{id:'offline-task',name:'离线任务',machine:'弃用服务器',root:'~/fixture'}]};
   if(method==='accounts.delete'&&params.accountKey==='codex:old'&&!params.force)return {deleted:false,failedTasks:[{id:'offline-task',name:'离线任务',machine:'弃用服务器',error:'服务器不可达'}]};
 
+  if(method==='codexAuth.reconcile')return {issues:[]};
   if(method==='codexAuth.inspect')return {profiles:[profile('one'),profile('two')],processes:[],storageMode:'file',version:'fixture'};
   if(method==='codexAuth.login.start'){authDone=false;authCancelled=false;authFailed=false;return {operationId:'login',status:'running'};}
   if(method==='codexAuth.login.status'){
@@ -152,35 +153,64 @@ await page.locator('[data-agent-enable="claude"]').check();await page.waitForFun
     const showServers=()=>page.evaluate(()=>{state.settingsTab='hosts';render();});
     const showClaude=()=>page.evaluate(()=>{state.settingsTab='sources';state.settingsAgent='claude';render();});
     await showServers();
-    assert.equal(await page.locator('[data-device-collection][role=switch]').count(),2);
-    await page.locator('[data-device-collection="server"]').uncheck();
+    const checkMachines = async (local, server) => {
+      assert.equal(await page.locator('.machine-list').count(),1);
+      assert.deepEqual(await page.locator('.machine-list [data-device-collection]').evaluateAll(inputs =>
+        inputs.map(input => [input.dataset.deviceCollection,input.value])),[['local',local],['server',server]]);
+    };
+    await checkMachines('live','live');
+    assert.equal(await page.locator('select[data-device-collection]').count(),2);
+    await page.locator('[data-device-collection="server"]').selectOption('history');
     await page.waitForFunction(()=>!state.settings.hosts.find(h=>h.id==='server').enabled&&!state.settingsSaving&&!state.settingsCommitting);
+    await checkMachines('live','history');
     assert.equal(await page.evaluate(()=>monitoredHosts().find(h=>h.id==='server').enabled),true);
     await showClaude();assert.equal(await page.locator('[data-agent-machine][value="server"]').count(),1,'paused machines remain visible with a recovery action');assert(await page.locator('[data-agent-machine][value="server"]').isChecked());
     await page.locator('[data-agent-machine="claude"][value="local"]').uncheck();
     await page.waitForFunction(()=>!state.settingsSaving);
     assert.deepEqual((await rpc('settings.get')).agents.find(a=>a.provider==='claude').machineIds,['server']);
     await page.locator('[data-agent-machine="claude"][value="local"]').check();await page.waitForFunction(()=>!state.settingsSaving);
-    await showServers();await page.locator('[data-device-collection="local"]').uncheck();
+    await showServers();await page.locator('[data-device-collection="local"]').selectOption('history');
     await page.waitForFunction(()=>state.settings.localDeviceEnabled===false&&!state.settingsSaving&&!state.settingsCommitting);
     assert.equal(await page.evaluate(()=>monitoredHosts().find(h=>h.id==='local').enabled),true);
     await showClaude();assert.equal(await page.locator('[data-agent-machine]').count(),2);
     await page.getByText('暂无可采集机器，请在服务器设置开启 Agent 采集。',{exact:true}).waitFor();
     await page.reload();await page.waitForFunction(()=>typeof state!=='undefined'&&state.settings&&!state.busy);
     await page.evaluate(()=>{state.page='settings';state.settingsTab='hosts';render();});
-    assert.equal(await page.locator('[data-device-collection="server"]').isChecked(),false);
+    await checkMachines('history','history');
+    assert.equal(await page.locator('[data-device-collection="server"]').inputValue(),'history');
+    assert.equal(await page.locator('[data-device-quota]:checked').count(),2);
+    await page.locator('[data-device-quota="server"]').uncheck();
+    await page.waitForFunction(()=>!state.settingsSaving&&!state.settingsCommitting&&state.settings.hosts.find(h=>h.id==='server').quotaMonitoringEnabled===false);
+    await checkMachines('history','history');
+    for (const id of ['local','server']) {
+      await page.locator(`[data-device-collection="${id}"]`).selectOption('records');
+      await page.waitForFunction(id=>!state.settingsSaving&&!state.settingsCommitting&&AieyesUI.collectionMode(state.settings,id)==='records',id);
+    }
+    const records = await rpc('settings.get');
+    assert.equal(records.localSessionMonitoringEnabled,false);
+    assert.equal(records.hosts.find(h=>h.id==='server').sessionMonitoringEnabled,false);
+    await showServers();
+    await checkMachines('records','records');
+    await showClaude();
+    assert.equal(await page.locator('[data-machine-hooks="claude"]:disabled').count(),2);
+    await showServers();
     for(const id of ['local','server']){
-      await page.locator(`[data-device-collection="${id}"]`).check();
-      await page.waitForFunction(id=>!state.settingsSaving&&!state.settingsCommitting&&(id==='local'?state.settings.localDeviceEnabled:state.settings.hosts.find(h=>h.id===id).enabled),id);
+      await page.locator(`[data-device-collection="${id}"]`).selectOption('live');
+      await page.waitForFunction(id=>!state.settingsSaving&&!state.settingsCommitting&&AieyesUI.collectionMode(state.settings,id)==='live',id);
       await page.locator(`[data-enable="${id}"]`).uncheck();
       await page.waitForFunction(id=>!state.settingsSaving&&!state.settingsCommitting&&!monitoredHosts().find(h=>h.id===id).enabled,id);
-      assert.equal(await page.locator(`[data-device-collection="${id}"]`).isChecked(),true);
+      assert.equal(await page.locator(`[data-device-collection="${id}"]`).inputValue(),'live');
       await page.locator(`[data-enable="${id}"]`).check();
       await page.waitForFunction(id=>!state.settingsSaving&&!state.settingsCommitting&&monitoredHosts().find(h=>h.id===id).enabled,id);
     }
-    failSave=true;await page.locator('[data-device-collection="server"]').click();
+    assert.equal(await page.locator('[data-device-quota="server"]').isChecked(),false);
+    assert.equal(await page.locator('[data-device-quota="local"]').isChecked(),true);
+    await page.locator('[data-device-quota="server"]').check();
+    await page.waitForFunction(()=>!state.settingsSaving&&!state.settingsCommitting&&state.settings.hosts.find(h=>h.id==='server').quotaMonitoringEnabled===true);
+    failSave=true;await page.locator('[data-device-collection="server"]').selectOption('records');
     await page.waitForFunction(()=>!state.settingsSaving&&!state.settingsCommitting&&!document.querySelector('[data-device-collection="server"]').disabled);
-    assert.equal(await page.locator('[data-device-collection="server"]').isChecked(),true);failSave=false;saveDelay=0;
+    await checkMachines('live','live');
+    assert.equal(await page.locator('[data-device-collection="server"]').inputValue(),'live');failSave=false;saveDelay=0;
     await showClaude();
     assert.equal(await page.locator('[data-agent-machine="claude"][value="server"]').isChecked(),true);
     assert.equal(await page.locator('[data-agent-machine="claude"][value="local"]').isChecked(),true);
@@ -254,11 +284,11 @@ await page.locator('[data-agent-enable="claude"]').check();await page.waitForFun
     });await page.waitForFunction(()=>state.settings.accounts.some(a=>a.quotaRefreshSeconds===180&&a.quotaEnabled)&&!state.settingsSaving);
     await page.locator('#account-detail-back').click();
     await page.locator('[data-settings-agent=codex]').click();await page.locator('[data-account-edit="codex:a"]').click();assert.equal(await page.locator('[data-account-login]').count(),0);await page.getByText('正在使用',{exact:true}).waitFor();await page.screenshot({path:path.join(out,'account-devices.png'),fullPage:true});
-    await page.locator('#account-detail-back').click();await page.locator('.machine-menu > summary').first().click();await page.locator('[data-device-manage="codex-local"][data-intent="switch"]').click();await page.locator('[data-auth="switch"]').waitFor();unknown=true;await page.locator('[data-auth="switch"]').click();assert(await page.locator('[data-auth="commit"]').isDisabled());await page.locator('[data-auth="cancelSwitch"]').click();unknown=false;
-    loggedIn=false;await page.locator('#accounts-back').click();await page.locator('.machine-menu > summary').first().click();await page.locator('[data-device-manage="codex-local"][data-intent="login"]').click();await page.locator('[data-auth="login"]').waitFor();
+    await page.locator('#account-detail-back').click();unknown=true;await page.locator('.machine-menu > summary').first().click();await page.locator('[data-device-manage="codex-local"][data-intent="switch"]').click();await page.locator('#account-targets .switch-preflight').getByText('暂时无法切换，请先处理受影响进程后再重新检查。').waitFor();assert(await page.locator('#account-targets [data-switch-action="commit"]').isDisabled());await page.locator('#target-close').click();unknown=false;
+    loggedIn=false;await page.locator('.machine-menu > summary').first().click();await page.locator('[data-device-manage="codex-local"][data-intent="login"]').click();await page.locator('[data-auth="login"]').waitFor();
     await page.locator('#accounts-back').click();const beforeLogin=(await rpc('settings.get')).accounts.map(a=>a.id);await page.locator('[data-account-add="codex"]').click();await page.locator('[data-auth="login"]').waitFor();assert.equal(await page.locator('#auth-account').count(),0);assert.equal(await page.locator('#field-name').count(),0);assert.equal(await page.locator('#editor[open]').count(),0);assert.deepEqual((await rpc('settings.get')).accounts.map(a=>a.id),beforeLogin);await page.locator('[data-auth="login"]').click();assert.equal(await page.locator('#field-name').count(),0);await page.locator('#codex-login-confirm [data-login-start]').click();assert.equal(calls.filter(c=>c.method==='codexAuth.login.start').at(-1).params.name,undefined);await page.locator('[data-auth="copyUrl"]').waitFor();await page.locator('[data-auth="copyUrl"]').click();assert.equal(await page.evaluate(()=>window.copied),'https://auth.openai.com/device');await page.locator('[data-auth="copyCode"]').click();assert.equal(await page.evaluate(()=>window.copied),'TEST-CODE');
     await page.screenshot({path:path.join(out,'login.png'),fullPage:true});authDone=true;loggedIn=true;await page.getByText('登录成功，已启用此账户的额度查询。',{exact:false}).waitFor();assert.equal(await page.locator('#auth-source').count(),0);await page.locator('[data-account-edit="codex:third"]').waitFor();assert.equal((await rpc('settings.get')).accounts.find(a=>a.id==='third').name,'third@example.test');assert.equal(calls.filter(c=>c.method==='codexAuth.profiles.bind').length,0);
-    await page.locator('[data-account-edit="codex:b"]').click();assert.equal(await page.locator('[data-account-login][data-intent="login"]').count(),0);await page.locator('.account-config-head [data-account-summary="codex:b"] .device-chip[data-state=signed]').waitFor();await page.getByText('已登录 · 未使用',{exact:true}).waitFor();await page.locator('[data-account-login="codex:b"][data-intent="switch"]').first().click();await page.locator('[data-auth="commit"]').waitFor();assert.equal(calls.filter(c=>c.method==='codexAuth.switch.prepare').at(-1).params.profileId,'two');assert.equal(await page.locator('[data-auth="login"]').count(),0);await page.locator('[data-auth="cancelSwitch"]').click();await page.locator('#accounts-back').click();await page.locator('#account-detail-back').click();
+    await page.locator('[data-account-edit="codex:b"]').click();assert.equal(await page.locator('[data-account-login][data-intent="login"]').count(),0);await page.locator('.account-config-head [data-account-summary="codex:b"] .device-chip[data-state=signed]').waitFor();await page.getByText('已登录 · 未使用',{exact:true}).waitFor();await page.locator('[data-account-login="codex:b"][data-intent="switch"]').first().click();await page.locator('#account-targets [data-switch-action="commit"]:not([disabled])').waitFor();assert.equal(calls.filter(c=>c.method==='codexAuth.switch.prepare').at(-1).params.profileId,'two');assert.equal(await page.locator('#account-targets [data-auth="login"]').count(),0);await page.locator('#target-close').click();await page.locator('#account-detail-back').click();
     // Archived accounts stay archived; restoring is explicit and immediate.
     assert((await rpc('settings.get')).accounts.find(a=>a.id==='old').archived);
     await page.getByText('已归档账户',{exact:true}).click();await page.locator('[data-account-restore="codex:old"]').click();await page.locator('[data-account-edit="codex:old"]').waitFor();

@@ -114,11 +114,11 @@ struct SetupGuideChecks {
     private func accountTarget(_ a: AgentAccount) -> SettingsDestination { .init(accountKey: a.key) }
     private func general(_ section: String) -> SettingsDestination { .init(category: "general", section: section) }
     private func quota(_ a: AgentAccount) -> SetupGuide.Check {
-        let available = accountSources(a).filter { inScene($0) && settings.sourceEnabled($0) }
+        let available = accountSources(a).filter { inScene($0) && settings.sourceEnabled($0, forQuota: true) }
         let q = dashboard?.quotas.first { $0.id == a.key }
         var check = SetupGuide.Check(label: Format.provider(a.provider) + " · " + a.name, text: L("刷新账户额度以验证连接"), destination: accountTarget(a), level: "pending", status: .pending)
         if !a.quotaEnabled { check = .init(label: check.label, text: L("开启“显示并查询额度”"), destination: check.destination, level: "warn", status: .paused) }
-        else if available.isEmpty { check = .init(label: check.label, text: L("关联账户并启用对应机器的采集"), destination: check.destination, level: "warn", status: .missing) }
+        else if available.isEmpty { check = .init(label: check.label, text: L("关联账户并开启对应机器的额度监测"), destination: check.destination, level: "warn", status: .missing) }
         else if q?.error != nil { check = .init(label: check.label, text: L("查看账户错误后重试"), destination: check.destination, level: "warn", status: .queryFailed, details: L("仍显示上次数据时，请核对更新时间。"), updatedAt: q?.updatedAt) }
         else if let q, ["live", "command"].contains(q.origin), q.updatedAt > 0, available.contains(where: { $0.id == q.sourceId }) {
             check = .init(label: check.label, text: L("上次实时查询已完成"), destination: check.destination, level: "ok", status: .querySucceeded, updatedAt: q.updatedAt)

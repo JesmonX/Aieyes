@@ -75,6 +75,9 @@ struct DigimonLineSummary: Decodable, Equatable, Identifiable {
 struct DigimonStatus: Decodable, Equatable {
     var enabled: Bool
     var lineId: String
+    var trainingLineId: String? = nil
+    var trainingTokens: Double? = nil
+    var trainingCanEvolve: Bool? = nil
     var lineName: String
     var lineNameEn: String
     var availableLines: [DigimonLineSummary]? = nil
@@ -1013,7 +1016,7 @@ struct DigimonSettingsSection: View {
                 let accent = DigimonVisual.accentColor(status.accentHex)
                 VStack(alignment: .leading, spacing: 8) {
                     if let lines = status.availableLines, lines.count > 1 {
-                        lineTasks(lines, currentLineId: status.lineId, language: lang)
+                        lineTasks(lines, status: status, language: lang)
                         Divider().padding(.vertical, 1)
                     }
 
@@ -1257,8 +1260,11 @@ struct DigimonSettingsSection: View {
         }
     }
 
-    private func lineTasks(_ lines: [DigimonLineSummary], currentLineId: String, language: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+    private func lineTasks(_ lines: [DigimonLineSummary], status: DigimonStatus, language: String) -> some View {
+        let currentLineId = status.lineId
+        let target = status.trainingLineId ?? currentLineId
+        let candidates = lines.filter { $0.state == .inProgress || $0.state == .available || $0.id == target }
+        return VStack(alignment: .leading, spacing: 6) {
             Text(L("数码兽选择"))
                 .font(.system(size: 12, weight: .medium))
 
@@ -1283,12 +1289,17 @@ struct DigimonSettingsSection: View {
                                     .resizable().scaledToFit().frame(width: 60, height: 60)
                                     .accessibilityHidden(true)
                             }
-                            Text(line.localizedName(language))
+                            Text(L("{0}进化路线", line.localizedName(language)))
+                                .multilineTextAlignment(.center)
                                 .fontWeight(isActive ? .semibold : .regular)
                             if let state = line.state {
-                                Text(state.label)
+                                let backgroundTarget = !isActive && line.id == target && state == .inProgress
+                                Text(backgroundTarget ? L("培养中 · {0} Token", DigimonVisual.compactTokens(status.trainingTokens ?? 0)) : state.label)
                                     .font(AppFont.caption)
                                     .foregroundStyle(.secondary)
+                                if backgroundTarget && status.trainingCanEvolve == true {
+                                    Text(L("可进化")).font(AppFont.caption).foregroundStyle(Palette.accent)
+                                }
                             }
                         }
                         .frame(maxWidth: .infinity)
@@ -1302,6 +1313,25 @@ struct DigimonSettingsSection: View {
                     .accessibilityAddTraits(isActive ? .isSelected : [])
                     .disabled(line.state == .locked || model.digimonBusy || model.live.digimonEvolutionSequence != nil)
                 }
+            }
+            if candidates.count > 1 {
+                Picker(L("Token 培养对象"), selection: Binding(
+                    get: { target },
+                    set: { id in Task { await model.configureDigimon(trainingLineId: id) } }
+                )) {
+                    ForEach(candidates) { line in
+                        let name = line.localizedName(language)
+                        Text(line.state == .available ? L("开启并培养 {0}", name) : name)
+                            .tag(line.id)
+                            .disabled(line.state == .completed)
+                    }
+                }
+                .disabled(model.digimonBusy || model.live.digimonEvolutionSequence != nil)
+                Text(L("新增 Token 只计入所选数码兽，切换外观不影响培养对象。"))
+                    .font(AppFont.caption).foregroundStyle(.secondary)
+            } else if lines.contains(where: { $0.state == .locked }) {
+                Text(L("进化到究极体后才能开启下一条进化线"))
+                    .font(AppFont.caption).foregroundStyle(.secondary)
             }
         }
     }

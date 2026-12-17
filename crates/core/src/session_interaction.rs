@@ -570,7 +570,9 @@ fn codex_control(store: &Store) -> Value {
         settings
             .sources
             .iter()
-            .filter(|s| s.provider == "codex" && s.host_id.is_none() && settings.source_enabled(s))
+            .filter(|s| s.provider == "codex"
+                && s.host_id.is_none()
+                && settings.session_source_enabled(s))
             .filter_map(|s| {
                 let root = expand(if s.path.is_empty() {
                     crate::contracts::provider(&s.provider).map_or("", |p| p.default_path)

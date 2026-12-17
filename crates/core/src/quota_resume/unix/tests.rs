@@ -8,7 +8,7 @@ use std::{
 const THREAD: &str = "00000000-0000-7000-8000-000000000001";
 const TURN: &str = "00000000-0000-7000-8000-000000000002";
 const NEW: &str = "00000000-0000-7000-8000-000000000003";
-#[cfg(all(target_os = "macos", debug_assertions))]
+#[cfg(target_os = "macos")]
 const NEXT: &str = "00000000-0000-7000-8000-000000000004";
 
 struct State {
@@ -156,9 +156,9 @@ fn only_open_panes_can_prove_the_thread_is_displayed() {
     assert!(!rows[0].shows("00000000-0000-7000-8000-110000000001"));
 }
 
-#[cfg(all(target_os = "macos", debug_assertions))]
+#[cfg(target_os = "macos")]
 #[test]
-fn dev_retries_failed_continuations_without_repeating_the_same_turn() {
+fn retries_failed_continuations_without_repeating_the_same_turn() {
     let temporary = tempfile::tempdir_in("/tmp").unwrap();
     let home = temporary.path().join("codex");
     let data = temporary.path().join("data");
@@ -184,7 +184,7 @@ fn dev_retries_failed_continuations_without_repeating_the_same_turn() {
     };
     let count = || state.lock().unwrap().delivered.len();
     assert!(!settings.codex_failure_auto_resume);
-    state.lock().unwrap().status = "interrupted";
+    state.lock().unwrap().status = "failed";
     run(&store, &settings);
     assert_eq!(count(), 0);
 
@@ -366,7 +366,7 @@ fn recovery_rechecks_open_pane_account_turn_and_queue_and_claims_one_send() {
     worker.join().unwrap();
 }
 
-#[cfg(all(target_os = "macos", debug_assertions))]
+#[cfg(target_os = "macos")]
 #[test]
 fn tick_cleanup_isolates_quota_and_failure_jobs() {
     let dir = tempfile::tempdir().unwrap();
@@ -394,7 +394,7 @@ fn tick_cleanup_isolates_quota_and_failure_jobs() {
             .unwrap()
     };
 
-    // With only dev failure auto-resume enabled, pending quota jobs are cleared while failure jobs survive.
+    // With only failure auto-resume enabled, pending quota jobs are cleared while failure jobs survive.
     insert_jobs();
     let failure_only = Settings {
         quota_auto_resume: false,

@@ -2986,7 +2986,7 @@ impl CodexApprovalProbe {
             let Some(source) = settings.sources.iter().find(|source| {
                 source.id == session.source_id
                     && source.host_id.is_none()
-                    && settings.source_enabled(source)
+                    && settings.session_source_enabled(source)
             }) else {
                 continue;
             };
@@ -3047,7 +3047,7 @@ impl SessionMonitor {
             .filter(|s| {
                 s.host_id.is_none()
                     && s.subscription.is_none()
-                    && settings.source_enabled(s)
+                    && settings.session_source_enabled(s)
                     && (!failure_only || matches!(s.provider.as_str(), "codex" | "antigravity"))
                     && matches!(
                         s.provider.as_str(),
@@ -3114,7 +3114,7 @@ impl SessionMonitor {
                             s.id == session.source_id
                                 && s.provider == "opencode"
                                 && s.host_id.is_none()
-                                && settings.source_enabled(s)
+                                && settings.session_source_enabled(s)
                         })
                         .and_then(|source| {
                             crate::channels::opencode::probe_pending_id(
@@ -3169,7 +3169,7 @@ impl SessionMonitor {
             .iter()
             .filter(|s| {
                 s.subscription.is_none()
-                    && settings.source_enabled(s)
+                    && settings.session_source_enabled(s)
                     && crate::contracts::provider(&s.provider).is_some_and(|p| p.sessions)
             })
             .map(normalized_source)
@@ -3730,6 +3730,12 @@ mod tests {
         assert!(monitor.read(&settings, now).sessions.is_empty());
         settings.agents[0].enabled = true;
         assert_eq!(monitor.read(&settings, now).active_count(), 1);
+        settings.local_session_monitoring_enabled = false;
+        assert!(settings.source_enabled(&source));
+        let records = monitor.read(&settings, now);
+        assert!(records.sessions.is_empty() && records.sources.is_empty());
+        settings.local_session_monitoring_enabled = true;
+        assert_eq!(monitor.read(&settings, now).active_count(), 1);
         settings.agents[0].machine_ids.clear();
         assert!(monitor.read(&settings, now).sessions.is_empty());
         settings.agents[0].machine_ids.push("local".into());
@@ -3744,6 +3750,16 @@ mod tests {
             host_id: Some("host".into()),
             ..source.clone()
         };
+        settings.hosts.push(crate::models::Host {
+            id: "host".into(),
+            session_monitoring_enabled: false,
+            ..Default::default()
+        });
+        settings.sources = vec![remote.clone()];
+        assert!(settings.source_enabled(&remote));
+        assert!(monitor.read(&settings, now).sources.is_empty());
+        assert!(monitor.remote.is_empty());
+        settings.hosts.clear();
         settings.sources = vec![disabled, remote];
         assert!(monitor.read(&settings, now).sessions.is_empty());
         let missing = Source {

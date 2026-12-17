@@ -354,6 +354,8 @@ pub struct Host {
     pub pre_command: String,
     pub enabled: bool,
     pub monitoring_enabled: bool,
+    pub session_monitoring_enabled: bool,
+    pub quota_monitoring_enabled: Option<bool>,
     pub metrics: Vec<String>,
     pub devices: Vec<String>,
     pub details: Vec<String>,
@@ -373,6 +375,8 @@ impl Default for Host {
             pre_command: String::new(),
             enabled: true,
             monitoring_enabled: true,
+            session_monitoring_enabled: true,
+            quota_monitoring_enabled: None,
             metrics: ["cpu", "memory", "gpu", "filesystems", "disk", "network"]
                 .iter()
                 .map(|s| s.to_string())
@@ -439,7 +443,7 @@ impl LocalMonitor {
 pub struct Settings {
     pub session_sounds: crate::session_sounds::Preferences,
     pub quota_auto_resume: bool,
-    #[cfg(all(target_os = "macos", debug_assertions))]
+    #[cfg(target_os = "macos")]
     pub codex_failure_auto_resume: bool,
     pub native_connections: Vec<crate::account_scan::NativeConnection>,
     /// macOS Keychain consent for Claude Code. Never holds the token.
@@ -476,6 +480,8 @@ pub struct Settings {
     pub server_foreground_refresh_seconds: u64,
     pub local_monitor: LocalMonitor,
     pub local_device_enabled: bool,
+    pub local_session_monitoring_enabled: bool,
+    pub local_quota_monitoring_enabled: Option<bool>,
     pub menu_metric: String,
     /// The first account's quota ring around the menu bar / tray icon.
     pub menu_quota_ring: MenuQuotaRing,
@@ -487,7 +493,7 @@ impl Default for Settings {
         Self {
             session_sounds: Default::default(),
             quota_auto_resume: false,
-            #[cfg(all(target_os = "macos", debug_assertions))]
+            #[cfg(target_os = "macos")]
             codex_failure_auto_resume: false,
             native_connections: vec![],
             claude_keychain: None,
@@ -519,6 +525,8 @@ impl Default for Settings {
             server_foreground_refresh_seconds: 2,
             local_monitor: LocalMonitor::default(),
             local_device_enabled: true,
+            local_session_monitoring_enabled: true,
+            local_quota_monitoring_enabled: None,
             menu_metric: "icon".into(),
             menu_quota_ring: MenuQuotaRing::default(),
             model_mappings: Default::default(),
@@ -832,7 +840,52 @@ impl Settings {
             }))
             .collect()
     }
+    pub fn local_sessions_enabled(&self) -> bool {
+        self.local_device_enabled && self.local_session_monitoring_enabled
+    }
+    pub fn session_source_enabled(&self, source: &Source) -> bool {
+        self.source_enabled(source)
+            && match &source.host_id {
+                None => self.local_session_monitoring_enabled,
+                Some(id) => self
+                    .hosts
+                    .iter()
+                    .any(|host| &host.id == id && host.session_monitoring_enabled),
+            }
+    }
     pub fn source_enabled(&self, source: &Source) -> bool {
+        self.source_selected(source)
+            && source
+                .host_id
+                .as_ref()
+                .map_or(self.local_device_enabled, |id| {
+                    self.hosts.iter().any(|host| &host.id == id && host.enabled)
+                })
+    }
+    pub fn machine_quota_enabled(&self, id: &str) -> bool {
+        if id == "local" {
+            self.local_quota_monitoring_enabled
+                .unwrap_or(self.local_device_enabled)
+        } else {
+            self.hosts
+                .iter()
+                .any(|host| host.id == id && host.quota_monitoring_enabled.unwrap_or(host.enabled))
+        }
+    }
+    pub fn quota_source_enabled(&self, source: &Source) -> bool {
+        self.source_selected(source)
+            && self.machine_quota_enabled(source.host_id.as_deref().unwrap_or("local"))
+    }
+    // Legacy provider readers check the machine switch internally. Only pass this
+    // transient view to quota readers, never persist it as the user's settings.
+    pub(crate) fn into_quota_settings(mut self) -> Self {
+        self.local_device_enabled = self.machine_quota_enabled("local");
+        for host in &mut self.hosts {
+            host.enabled = host.quota_monitoring_enabled.unwrap_or(host.enabled);
+        }
+        self
+    }
+    fn source_selected(&self, source: &Source) -> bool {
         let mut agents = self.agents.iter().filter(|a| a.provider == source.provider);
         let enabled = agents.next().is_none_or(|a| {
             a.enabled
@@ -842,13 +895,8 @@ impl Settings {
         });
         source.enabled
             && source.machine_binding == MachineBinding::Bound
-            && (source.host_id.is_some() || self.local_device_enabled)
             && enabled
             && agents.next().is_none()
-            && source
-                .host_id
-                .as_ref()
-                .is_none_or(|id| self.hosts.iter().any(|h| &h.id == id && h.enabled))
     }
     pub fn quota_enabled(&self, source: &Source) -> bool {
         !source.account_id.is_empty()

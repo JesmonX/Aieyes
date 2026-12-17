@@ -90,7 +90,7 @@ private struct QuotaResetEvent: Decodable {
                     let settings: Settings = try await engine.call("settings.get")
                     let enabled = settings.accounts.contains { a in
                         a.quotaEnabled && a.archived != true && settings.supports(a.provider, "quotaReset")
-                        && settings.sources.contains { settings.sourceEnabled($0) && a.uses($0) }
+                        && settings.sources.contains { settings.sourceEnabled($0, forQuota: true) && a.uses($0) }
                         && ((a.quotaResetNotifications?.unexpected ?? settings.quotaResetNotifications?.unexpected ?? true)
                             || (a.quotaResetNotifications?.natural ?? settings.quotaResetNotifications?.natural ?? false))
                     }

@@ -26,12 +26,13 @@ function digimonFixture(data) {
     const next = lineStages[stageIdx + 1] || null;
     const isMax = stageIdx === 6;
     const lineProgress = { ...previousProgress, [lineId]: stageIdx };
-    const canStartLine = Object.values(lineProgress).every((stage) => stage === 6);
+    const canStartLine = Object.values(lineProgress).every((stage) => stage >= 5);
     return {
       enabled,
       lineId,
       lineName: line?.lineName ?? '亚古兽进化系',
       lineNameEn: line?.lineNameEn ?? 'Agumon Line',
+      trainingLineId: lineId,
       lineProgress,
       availableLines: data.lines.tailmon.availableLines.map((line) => ({
         ...line,
@@ -137,7 +138,10 @@ function digimonFixture(data) {
           if (args.params.startLineId && state !== 'available') throw new Error('Challenge is not available');
           if (args.params.lineId && !Object.hasOwn(digimon.lineProgress, lineId)) throw new Error('Line has not been started');
           const preview = Object.hasOwn(args.params, 'previewStage') ? args.params.previewStage : (lineId === digimon.lineId ? digimon.previewStage : null);
-          digimon = makeStatus(enabled, always, preview, digimon.lineProgress[lineId] ?? 0, lineId, digimon.lineProgress);
+          const target = args.params.trainingLineId ?? args.params.startLineId ?? digimon.trainingLineId;
+          const progress = { ...digimon.lineProgress, [target]: digimon.lineProgress[target] ?? 0 };
+          digimon = makeStatus(enabled, always, preview, progress[lineId] ?? 0, lineId, progress);
+          digimon.trainingLineId = target;
           if (typeof args.params.devEvolvePrompt === 'boolean') {
             digimon.devEvolvePrompt = args.params.devEvolvePrompt;
             digimon.canEvolve = args.params.devEvolvePrompt;
@@ -378,6 +382,8 @@ function digimonFixture(data) {
     await settingsPage.waitForFunction(() => [...document.querySelectorAll('[data-digimon-line] img')].every(img => img.naturalWidth > 0));
     assert.equal(await settingsPage.locator('[data-line-state="locked"] img').first().evaluate(el => getComputedStyle(el).filter), 'brightness(0)');
     assert.equal(await settingsPage.locator('#digimon-line-heading').textContent(), '数码兽选择');
+    assert.deepEqual(await settingsPage.locator('[data-digimon-line] > span:first-of-type').allTextContents(),
+      ['亚古兽进化路线', '迪路兽进化路线', '加布兽进化路线']);
     const agumon = settingsPage.locator('[data-digimon-line="agumon"]');
     const tailmon = settingsPage.locator('[data-digimon-line="tailmon"]');
     const gabumon = settingsPage.locator('[data-digimon-line="gabumon"]');
@@ -389,9 +395,9 @@ function digimonFixture(data) {
     assert.match(await settingsPage.locator('#digimon-settings').textContent(), /滚球兽/);
     assert.match(await settingsPage.locator('#digimon-settings').textContent(), /滚球撞击/);
 
-    // Reaching the threshold leaves the next line locked until the final evolution is confirmed.
+    // Reaching the threshold leaves the next line locked until Mega is confirmed.
     await settingsPage.evaluate(() => {
-      const ready = { ...digimonTest.makeStatus(true, true, null, 5), canEvolve: true };
+      const ready = { ...digimonTest.makeStatus(true, true, null, 4), canEvolve: true };
       digimonTest.setDigimon(ready);
       window.AieyesDigimonSettings.update(ready);
     });
@@ -401,6 +407,22 @@ function digimonFixture(data) {
     await settingsPage.waitForSelector('[data-digimon-line="tailmon"][data-line-state="available"]:enabled');
     assert.equal(await tailmon.isEnabled(), true);
     assert.equal(await gabumon.isEnabled(), true);
+    assert.equal(await settingsPage.locator('#digimon-settings .digimon-stage-pill').count(), 6);
+    const training = settingsPage.locator('#digimon-training');
+    await training.selectOption('tailmon');
+    await settingsPage.waitForSelector('[data-digimon-line="tailmon"][data-line-state="inProgress"]');
+    assert.equal(await agumon.getAttribute('data-active'), 'true');
+    assert.equal(await gabumon.isDisabled(), true);
+    assert.equal(await training.inputValue(), 'tailmon');
+    await training.selectOption('agumon');
+    assert.equal(await training.inputValue(), 'agumon');
+    await settingsPage.evaluate(() => {
+      const ready = { ...digimonTest.makeStatus(true, true, null, 5), canEvolve: true };
+      digimonTest.setDigimon(ready);
+      window.AieyesDigimonSettings.update(ready);
+    });
+    await settingsPage.locator('#digimon-evolve-now').click();
+    await settingsPage.waitForSelector('[data-digimon-stage="6"]');
     assert.equal(await settingsPage.locator('#digimon-settings .digimon-stage-pill').count(), 7);
     assert.equal(await settingsPage.locator('.digimon-stage-pill').evaluateAll(cards =>
       new Set(cards.map(card => card.offsetTop)).size), 1, 'all seven stages fit on one row at 1024px');

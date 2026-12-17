@@ -236,7 +236,7 @@ impl Engine {
         }
     }
     pub(crate) fn read_quotas_unlocked(&self, params: &Value) -> Result<Vec<QuotaSnapshot>> {
-        let settings = self.store.settings()?;
+        let settings = self.store.settings()?.into_quota_settings();
         let mut result = Vec::new();
         for account in settings.accounts.iter().filter(|a| {
             a.quota_enabled

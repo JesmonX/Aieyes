@@ -94,7 +94,7 @@ enum DesignTokens {
     static let dialogValuationWidth: CGFloat = 660
     static let dialogAutomaticWidth: CGFloat = 600
     static let dialogConfirmationWidth: CGFloat = 460
-    static let dialogTargetsWidth: CGFloat = 550
+    static let dialogTargetsWidth: CGFloat = 720
     static let dialogAccountWidth: CGFloat = 640
     static let dialogWakeupWidth: CGFloat = 550
     static let dialogHooksWidth: CGFloat = 580

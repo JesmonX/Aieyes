@@ -159,39 +159,91 @@ struct SettingsView: View {
         if model.requestHostEditor { editHost(Host()); model.requestHostEditor = false }
     }
     private func editHost(_ host: Host) { hostEditor = HostEditorRequest(host: host, baseline: model.settings) }
-    private func serverSwitch(_ id: String, resource: Bool) -> some View {
-        let key = id + (resource ? ":resources" : ":agents")
-        let label = resource ? L("资源监控") : L("Agent 采集")
-        return HStack(spacing: 8) {
-        Text(label).fixedSize(horizontal: true, vertical: false)
-        Toggle(label, isOn: Binding(get: {
-            if id == "local" { return resource ? model.settings.localMonitor?.enabled ?? true : model.settings.localDeviceEnabled != false }
-            guard let host = model.settings.hosts.first(where: { $0.id == id }) else { return false }
-            return resource ? host.monitoringEnabled != false : host.enabled
-        }, set: { value in
+    private func serverBinding<Value>(_ key: String, get: @escaping () -> Value,
+                                      update: @escaping (inout Settings, Value) -> Void) -> Binding<Value> {
+        Binding(get: get, set: { value in
             guard savingServerSwitches.insert(key).inserted else { return }
             Task {
                 defer { savingServerSwitches.remove(key) }
                 var next = model.settings
-                if id == "local" {
-                    if resource { var local = next.localMonitor ?? LocalMonitor(); local.enabled = value; next.localMonitor = local }
-                    else { next.localDeviceEnabled = value }
-                } else if let index = next.hosts.firstIndex(where: { $0.id == id }) {
-                    if resource { next.hosts[index].monitoringEnabled = value }
-                    else { next.hosts[index].enabled = value }
-                }
+                update(&next, value)
                 do { try await model.persistConfiguration(next) }
                 catch { model.settingsMessage = error.localizedDescription }
             }
-        })).labelsHidden().toggleStyle(.switch).controlSize(.small).fixedSize()
+        })
+    }
+    private func resourceSwitch(_ host: Host) -> some View {
+        let key = host.id + ":resources"
+        let binding = serverBinding(key, get: {
+            host.id == "local" ? model.settings.localMonitor?.enabled ?? true : host.monitoringEnabled != false
+        }) { next, value in
+            if host.id == "local" {
+                var local = next.localMonitor ?? LocalMonitor()
+                local.enabled = value
+                next.localMonitor = local
+            } else if let index = next.hosts.firstIndex(where: { $0.id == host.id }) {
+                next.hosts[index].monitoringEnabled = value
+            }
+        }
+        return HStack(spacing: 8) {
+            Text(L("资源监控")).fixedSize()
+            Toggle(L("资源监控"), isOn: binding).labelsHidden().toggleStyle(.switch).controlSize(.small).fixedSize()
+        }.disabled(savingServerSwitches.contains(key))
+    }
+    private func quotaSwitch(_ id: String) -> some View {
+        let key = id + ":quota"
+        let binding = serverBinding(key, get: { model.settings.monitorsQuota(id) }) { next, value in
+            if id == "local" { next.localQuotaMonitoringEnabled = value }
+            else if let index = next.hosts.firstIndex(where: { $0.id == id }) {
+                next.hosts[index].quotaMonitoringEnabled = value
+            }
+        }
+        return HStack(spacing: 8) {
+            Text(L("额度监测")).fixedSize()
+            Toggle(L("额度监测"), isOn: binding).labelsHidden().toggleStyle(.switch).controlSize(.small).fixedSize()
+        }.disabled(savingServerSwitches.contains(key))
+    }
+    private func collectionPicker(_ id: String) -> some View {
+        let key = id + ":agents"
+        let binding: Binding<CollectionMode> = serverBinding(key, get: { model.settings.collectionMode(id) }) { next, mode in
+            switch mode {
+            case .history: next.setCollection(id, enabled: false)
+            case .records: next.setCollection(id, enabled: true, live: false)
+            case .live: next.setCollection(id, enabled: true, live: true)
+            }
+        }
+        return HStack(spacing: 8) {
+            Text(L("Agent 采集")).fixedSize()
+            // Reserve the widest localized title even when a shorter mode is selected.
+            Menu {
+                Picker(L("Agent 采集"), selection: binding) {
+                    ForEach(CollectionMode.allCases, id: \.self) { mode in Text(mode.title).tag(mode) }
+                }.pickerStyle(.inline)
+            } label: {
+                HStack(spacing: 8) {
+                    ZStack(alignment: .leading) {
+                        ForEach(CollectionMode.allCases, id: \.self) { mode in
+                            Text(mode.title).hidden().accessibilityHidden(true)
+                        }
+                        Text(binding.wrappedValue.title)
+                    }
+                    Image(systemName: "chevron.up.chevron.down").imageScale(.small).foregroundStyle(.secondary)
+                }.fixedSize()
+            }
+            .menuIndicator(.hidden).fixedSize()
+            .accessibilityLabel(L("Agent 采集"))
+            .accessibilityValue(binding.wrappedValue.title)
         }.disabled(savingServerSwitches.contains(key))
     }
     private var servers: some View {
         GeometryReader { geometry in VStack(spacing: 12) {
             HStack { Button(L("添加 SSH 主机"), systemImage: "plus") { editHost(Host()) }.buttonStyle(.aieyesTinted); Button(L("从 SSH 配置导入")) { importSSH = true }; Spacer(); Button(L("测试采样")) { Task { await model.sampleHosts() } }.disabled(model.hostRefreshBusy()) }.padding(.horizontal, 8)
             Form {
-                serverRow((model.settings.localMonitor ?? LocalMonitor()).host, narrow: geometry.size.width < 650)
-                ForEach(model.settings.hosts) { host in serverRow(host, narrow: geometry.size.width < 650) }
+                Text(L("仅采集记录时同步日志，不监控会话。额度监测、资源监控和定时唤醒独立运行。")).font(AppFont.secondary).foregroundStyle(.secondary)
+                serverRow((model.settings.localMonitor ?? LocalMonitor()).host, narrow: geometry.size.width < 760)
+                ForEach(model.settings.hosts) { host in
+                    serverRow(host, narrow: geometry.size.width < 760)
+                }
             }.formStyle(AdaptiveGroupedFormStyle()).background(OverlayScrollStyle())
 
         }.padding(.vertical, 12) }
@@ -205,8 +257,12 @@ struct SettingsView: View {
         // Switches take their labels' width and wrap below each other before they
         // could overlap the buttons (English labels are wider than Chinese ones).
         let switches = ViewThatFits(in: .horizontal) {
-            HStack(spacing: 16) { serverSwitch(host.id, resource: true); serverSwitch(host.id, resource: false) }
-            VStack(alignment: .trailing, spacing: 8) { serverSwitch(host.id, resource: true); serverSwitch(host.id, resource: false) }
+            HStack(spacing: 16) { resourceSwitch(host); quotaSwitch(host.id); collectionPicker(host.id) }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 16) { resourceSwitch(host); quotaSwitch(host.id) }
+                collectionPicker(host.id)
+            }
+            VStack(alignment: .leading, spacing: 8) { resourceSwitch(host); quotaSwitch(host.id); collectionPicker(host.id) }
         }
         let controls = HStack(spacing: 12) {
             switches
@@ -516,19 +572,17 @@ struct SettingsView: View {
                 Text(L("支持本机 Codex、Claude Code、Antigravity、Kimi Code 和 ZCode 的 CLI 会话。原订阅额度恢复后，仍开着的中断会话会收到一次「继续」。"))
                     .font(AppFont.secondary).foregroundStyle(.secondary)
             }
-            #if DEBUG
             Section {
-                Toggle(L("Codex / Antigravity 失败后自动继续（开发版）"), isOn: Binding(
+                Toggle(L("Codex / Antigravity 失败后自动继续（实验性）"), isOn: Binding(
                     get: { model.settingsDraft.codexFailureAutoResume ?? false },
                     set: { model.settingsDraft.codexFailureAutoResume = $0 }
-                )).settingsSearchTarget("Codex / Antigravity 失败后自动继续（开发版）")
+                )).settingsSearchTarget("Codex / Antigravity 失败后自动继续（实验性）")
                 if model.settingsDraft.codexFailureAutoResume == true, !SessionChannelAutomation.installed.isEmpty {
                     Button(L("授权终端自动化")) { Task { await SessionChannelAutomation.authorize() } }
                 }
                 Text(L("本机仍开着的 Codex 与 Antigravity 会话每次失败后都会收到「继续」，包括续跑再次失败；用户手动停止或取消后不会自动继续。"))
                     .font(AppFont.secondary).foregroundStyle(.secondary)
             }
-            #endif
             }
             if page == "storage" { StorageSettings(engine: model.engine, hosts: draft.hosts).settingsSearchTarget("存储空间") }
             if page == "refresh" {

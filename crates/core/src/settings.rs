@@ -1064,6 +1064,80 @@ mod tests {
     }
 
     #[test]
+    fn machine_collection_modes_keep_history_and_schedule_quotas_independently() {
+        let (dir, mut engine) = fixture();
+        let path = dir.path().join("codex.jsonl");
+        let lines = [
+            json!({"type":"session_meta","payload":{"id":"session"}}),
+            json!({"type":"turn_context","payload":{"model":"codex-test"}}),
+            json!({"type":"event_msg","timestamp":now(),"payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"output_tokens":40}}}}),
+        ];
+        std::fs::write(
+            &path,
+            lines.iter().map(|v| format!("{v}\n")).collect::<String>(),
+        )
+        .unwrap();
+        let mut settings = engine.store.settings().unwrap();
+        settings.accounts = vec![Account {
+            id: "a".into(),
+            name: "Fixture".into(),
+            provider: "codex".into(),
+            quota_enabled: true,
+            ..Default::default()
+        }];
+        settings.sources = vec![Source {
+            id: "s".into(),
+            provider: "codex".into(),
+            path: path.to_string_lossy().into(),
+            account_id: "a".into(),
+            ..Default::default()
+        }];
+        settings.agents = vec![AgentConfiguration {
+            provider: "codex".into(),
+            enabled: true,
+            machine_ids: vec!["local".into(), "server".into()],
+        }];
+        let remote = Source {
+            host_id: Some("server".into()),
+            ..settings.sources[0].clone()
+        };
+        for (records, live) in [(true, false), (false, false), (true, true)] {
+            for quota in [false, true] {
+                settings.local_device_enabled = records;
+                settings.local_session_monitoring_enabled = live;
+                settings.local_quota_monitoring_enabled = Some(quota);
+                settings.hosts[0].enabled = records;
+                settings.hosts[0].session_monitoring_enabled = live;
+                settings.hosts[0].quota_monitoring_enabled = Some(quota);
+                engine.store.save_settings(&settings).unwrap();
+                let saved = engine.store.settings().unwrap();
+                for source in [&saved.sources[0], &remote] {
+                    assert_eq!(saved.source_enabled(source), records);
+                    assert_eq!(saved.session_source_enabled(source), live);
+                    assert_eq!(saved.quota_source_enabled(source), quota);
+                    assert_eq!(
+                        saved.clone().into_quota_settings().source_enabled(source),
+                        quota
+                    );
+                }
+                let plan = engine.call("quotas.schedule", json!({})).unwrap();
+                assert_eq!(
+                    plan["accounts"].as_array().unwrap().len(),
+                    usize::from(quota)
+                );
+                let rows = engine.call("sources.scan", json!({})).unwrap();
+                assert_eq!(rows.as_array().unwrap().len(), usize::from(records));
+                let count: i64 = engine
+                    .store
+                    .db
+                    .query_row("SELECT count(*) FROM events", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(count, 1);
+            }
+        }
+    }
+
+    #[test]
     fn resource_and_agent_switches_are_independent_after_migration() {
         let (_root, mut engine) = fixture();
         engine

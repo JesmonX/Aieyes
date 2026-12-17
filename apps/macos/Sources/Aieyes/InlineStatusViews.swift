@@ -19,39 +19,126 @@ struct CoinMark: View {
     }
 }
 
+/// Linear width allocator with a non-overflowing minimum floor so positive segments stay visible
+/// without clipping the trailing segment when small slices clamp to `minWidth`.
+enum StackedSegmentLayout {
+    static func widths(values: [Double], totalWidth: CGFloat, spacing: CGFloat, minWidth: CGFloat = 2) -> [CGFloat] {
+        let positive = values.enumerated().compactMap { index, value -> (Int, Double)? in
+            guard value.isFinite, value > 0 else { return nil }
+            return (index, value)
+        }
+        var result = Array(repeating: CGFloat(0), count: values.count)
+        guard !positive.isEmpty, totalWidth > 0 else { return result }
+        let available = max(0, totalWidth - spacing * CGFloat(positive.count - 1))
+        guard available > 0 else { return result }
+
+        let floorWidth = min(max(0, minWidth), available / CGFloat(positive.count))
+        var fixed = Array(repeating: false, count: positive.count)
+        var remaining = available
+
+        while true {
+            var sum = 0.0
+            for (idx, item) in positive.enumerated() where !fixed[idx] { sum += item.1 }
+            var changed = false
+            for (idx, item) in positive.enumerated() where !fixed[idx] {
+                let proposed = sum > 0 ? remaining * CGFloat(item.1 / sum) : 0
+                if proposed < floorWidth {
+                    result[item.0] = floorWidth
+                    fixed[idx] = true
+                    remaining = max(0, remaining - floorWidth)
+                    changed = true
+                }
+            }
+            if !changed {
+                for (idx, item) in positive.enumerated() where !fixed[idx] {
+                    result[item.0] = sum > 0 ? remaining * CGFloat(item.1 / sum) : 0
+                }
+                break
+            }
+        }
+        return result
+    }
+}
+
+/// Shared linear stacked bar used by the overview token summary, heatmap hover card, and day detail sheet.
+struct StackedSegmentBar: View {
+    struct Segment: Identifiable {
+        let id: String
+        let value: Double
+        let color: Color
+        var help: String? = nil
+    }
+    var segments: [Segment]
+    var height: CGFloat = 6
+    var spacing: CGFloat = 1
+    var cornerRadius: CGFloat = 3
+    var minSegmentWidth: CGFloat = 2
+    var trackOpacity: Double = DesignTokens.progressTrackOpacity
+
+    var body: some View {
+        let active = segments.filter { $0.value.isFinite && $0.value > 0 }
+        GeometryReader { proxy in
+            let widths = StackedSegmentLayout.widths(
+                values: active.map(\.value),
+                totalWidth: proxy.size.width,
+                spacing: spacing,
+                minWidth: minSegmentWidth
+            )
+            HStack(spacing: spacing) {
+                ForEach(Array(active.enumerated()), id: \.element.id) { idx, segment in
+                    let rect = Rectangle().fill(segment.color).frame(width: widths[idx])
+                    if let help = segment.help {
+                        rect.help(help)
+                    } else {
+                        rect
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(trackOpacity))
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+        }
+        .frame(height: height)
+    }
+}
+
 /// What today's tokens are made of: one bar of input, output, cache reads (and cache writes when
-/// there are any), with each part's value and the read hit rate beside it. Parts are one neutral
-/// series in decreasing strength; status and accent colors stay out of it.
+/// there are any), with each part's value and the read hit rate beside it. Uses the active chart
+/// palette with fixed part slots matching the Web overview and heatmap views.
 struct TokenComposition: View {
     var tokens: Tokens
     var barWidth: CGFloat = 180
-    private struct Part: Identifiable { let id: String, label: String, value: Double, strength: Double }
+    private struct Part: Identifiable { let id: String, slot: Int, label: String, value: Double }
     private var parts: [Part] {
-        [Part(id: "input", label: L("输入"), value: tokens.input, strength: 1), Part(id: "output", label: L("输出"), value: tokens.output, strength: 0.62),
-         Part(id: "cacheRead", label: L("缓存读取"), value: tokens.cacheRead, strength: 0.36)]
-            + (tokens.cacheWrite > 0 ? [Part(id: "cacheWrite", label: L("缓存写入"), value: tokens.cacheWrite, strength: 0.18)] : [])
+        [Part(id: "input", slot: 0, label: L("输入"), value: tokens.input),
+         Part(id: "output", slot: 1, label: L("输出"), value: tokens.output),
+         Part(id: "cacheRead", slot: 2, label: L("缓存读取"), value: tokens.cacheRead)]
+            + (tokens.cacheWrite > 0 ? [Part(id: "cacheWrite", slot: 3, label: L("缓存写入"), value: tokens.cacheWrite)] : [])
     }
+    @AppStorage("appearance.chartPalette") private var chartPalette = "classic"
+    @AppStorage("appearance.chartContrast") private var chartContrast = "high"
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
         let _ = interfaceLanguage
-        let parts = parts, total = parts.reduce(0) { $0 + max(0, $1.value) }
+        let parts = parts
+        let partColors = Palette.tokenPartColors(preset: chartPalette, contrast: chartContrast)
+        let segments = parts.map { part in
+            StackedSegmentBar.Segment(
+                id: part.id,
+                value: part.value,
+                color: partColors[part.slot % partColors.count],
+                help: "\(part.label) · \(String(format: "%.0f Token", max(0, part.value)))"
+            )
+        }
         FlowLayout(spacing: 12) {
-            GeometryReader { proxy in
-                HStack(spacing: 1) {
-                    ForEach(parts) { part in
-                        Rectangle().fill(Palette.neutralTint.opacity(part.strength))
-                            .frame(width: total > 0 ? max(0, proxy.size.width - CGFloat(parts.count - 1)) * CGFloat(max(0, part.value) / total) : 0)
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.primary.opacity(0.08))
-                    .clipShape(Capsule())
-            }.frame(width: barWidth, height: 6).padding(.vertical, 5).accessibilityHidden(true)
+            StackedSegmentBar(segments: segments, height: 6, spacing: 1, cornerRadius: 3, minSegmentWidth: 2)
+                .frame(width: barWidth).padding(.vertical, 5).accessibilityHidden(true)
             ForEach(parts) { part in
                 HStack(spacing: 5) {
-                    RoundedRectangle(cornerRadius: 2).fill(Palette.neutralTint.opacity(part.strength)).frame(width: 8, height: 8)
+                    RoundedRectangle(cornerRadius: 2).fill(partColors[part.slot % partColors.count]).frame(width: 8, height: 8)
                     Text(part.label).foregroundStyle(.secondary)
                     Text(Format.compact(part.value)).monospacedDigit().numericTransition(value: part.value)
-                }.fixedSize()
+                }.fixedSize().help("\(part.label) · \(String(format: "%.0f Token", max(0, part.value)))")
             }
             HStack(spacing: 5) {
                 Text(L("读取命中率")).foregroundStyle(.secondary)

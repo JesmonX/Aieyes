@@ -256,8 +256,8 @@ body:not(:has(#panel)) .quota-group[data-single-account=true] > .quotas { grid-t
 .panel-body .usage-inline strong { font-size:var(--font-panel-overview); }
 .overview-usage .muted { font-size:var(--font-caption); }
 .token-composition { grid-column:1 / -1; display:flex; align-items:center; flex-wrap:wrap; gap:6px 16px; min-width:0; color:var(--muted); font-size:var(--font-caption); font-variant-numeric:tabular-nums; }
-.token-composition-bar { display:flex; flex:0 1 260px; min-width:120px; height:6px; overflow:hidden; border-radius:var(--radius-pill); background:var(--progress-track); }
-.token-composition-bar i { display:block; height:100%; }
+.token-composition-bar { display:flex; flex:0 1 260px; min-width:120px; height:6px; gap:1px; overflow:hidden; border-radius:var(--radius-pill); background:var(--progress-track); }
+.token-composition-bar i { display:block; height:100%; min-width:2px; }
 .token-composition-legend { display:flex; flex-wrap:wrap; gap:4px 14px; min-width:0; }
 .token-composition-legend > span { white-space:nowrap; }
 .token-composition-legend > span[data-token-part]::before { content:""; display:inline-block; width:8px; height:8px; margin-right:5px; border-radius:var(--radius-hairline); background:var(--part,var(--muted)); vertical-align:0; }
@@ -480,7 +480,7 @@ button.capability-cell:hover { background:var(--control-tint); }
 .live-row[data-phase=failed] { box-shadow:inset 3px 0 0 var(--phase-failed); }
 .live-row[data-phase=needsInput] { box-shadow:inset 3px 0 0 var(--phase-needsInput); }
 .server-more [data-server-details]:not(:empty) { margin-top:8px; border:1px solid var(--account-sub-border); border-radius:var(--radius-sub,var(--radius-control)); background:var(--account-sub-quiet-bg); overflow:hidden; }
-.daily[open] > summary,.heat-table[open] > summary { margin-bottom:10px; }
+.daily[open] > summary { margin-bottom:10px; }
 #phase { background:var(--solid); color:var(--ink); border:1px solid var(--card-border); border-radius:calc(var(--radius-overlay) * var(--pet-scale)); box-shadow:var(--shadow-xs); }
 @media (max-width:800px) {
   main { padding:16px; }

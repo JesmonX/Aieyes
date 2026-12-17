@@ -224,7 +224,7 @@
   function accept(saved, submittedForms = null) {
     // A shared refresh can deliver settings before boot assigns the first copy; there is nothing to compare yet.
     if (!state.settings) {acceptSettings(saved, submittedForms);window.AieyesTheme?.apply(saved.appearance);return;}
-    const quotaKey = (value) => configKey([value.accounts, value.sources, value.hosts, value.proxy, value.refreshSeconds, value.agents, value.localDeviceEnabled]);
+    const quotaKey = (value) => configKey([value.accounts, value.sources, value.hosts, value.proxy, value.refreshSeconds, value.agents, value.localDeviceEnabled, value.localQuotaMonitoringEnabled]);
     if (quotaKey(state.settings) !== quotaKey(saved)) state.lastQuota = 0;
     const changed = deviceConfig(state.settings) !== deviceConfig(saved);
     if (!changed) {acceptSettings(saved, submittedForms);window.AieyesTheme?.apply(saved.appearance);return;}
@@ -294,10 +294,11 @@
   function hookLabel(provider, machine) {
     const sources = hookSources(provider, machine);if (!sources.length) return AieyesI18n.t("会话监测未启用");
     const active = sources.filter((s) => AieyesUI.sourceEnabled(state.settings, s));if (!active.length) return AieyesI18n.t("采集已暂停");
+    if (AieyesUI.collectionMode(state.settings, machine) === 'records') return AieyesI18n.t("仅采集记录");
     if (['codex', 'kimi', 'deepseek-harness', 'grok', 'qoder', 'qoder-cn', 'opencode', 'pi', 'omp', 'workbuddy'].includes(provider)) return active.every((s) => sessionSnapshot.sources?.some((row) => row.sourceId === s.id && row.state === 'healthy')) ? AieyesI18n.t("日志接入") : AieyesI18n.t("日志待确认");
     const values = active.map(hookState);return values.includes('error') ? AieyesI18n.t("接入失败") : values.includes('disabled') ? AieyesI18n.t("实时监测已停用") : values.every((v) => v === 'installed') ? AieyesI18n.t("会话监测已启用") : AieyesI18n.t("等待监测安装");
   }
-  function hooksHTML(provider, machine) {return ['codex', 'claude', 'antigravity', 'cursor', 'kimi', 'codebuddy', 'deepseek-harness', 'grok', 'zcode', 'qoder', 'qoder-cn', 'opencode', 'pi', 'omp', 'workbuddy'].includes(provider) ? `<button type="button" class="tiny" data-machine-hooks="${e(provider)}" data-machine="${e(machine)}" ${hookSources(provider, machine).length ? '' : 'disabled'}>${e(hookLabel(provider, machine))}</button>` : '';}
+  function hooksHTML(provider, machine) {return ['codex', 'claude', 'antigravity', 'cursor', 'kimi', 'codebuddy', 'deepseek-harness', 'grok', 'zcode', 'qoder', 'qoder-cn', 'opencode', 'pi', 'omp', 'workbuddy'].includes(provider) ? `<button type="button" class="tiny" data-machine-hooks="${e(provider)}" data-machine="${e(machine)}" ${hookSources(provider, machine).length && AieyesUI.collectionMode(state.settings, machine) !== 'records' ? '' : 'disabled'}>${e(hookLabel(provider, machine))}</button>` : '';}
   function paintHooks() {document.querySelectorAll('[data-machine-hooks]').forEach((el) => updateText(el, hookLabel(el.dataset.machineHooks, el.dataset.machine)));}
   function updateSession(value) {sessionSnapshot = value ?? { sources: [] };paintHooks();}
   function openHooks(provider, machine) {
@@ -320,7 +321,7 @@
     const identities = [...new Map(rows.filter((r) => r.identity).sort((a, b) => Number(Boolean(b.error)) - Number(Boolean(a.error)) || (a.checkedAt ?? 0) - (b.checkedAt ?? 0)).map((r) => [r.identity.key, r])).values()];
     return { sources, rows, text: identities.length ? ['qoder', 'qoder-cn'].includes(provider) ? identities.map((r) => identityText(r, true)).join('；') : identityText(identities[0]) : rows.some((r) => r.authenticated === true) ? AieyesI18n.t("登录有效 · 账户身份待确认") : names.length ? AieyesI18n.t("正在使用 ") + names.join('、') : rows.some(loggedIn) ? AieyesI18n.t("已登录，尚未选用") : !rows.length || rows.some((r) => r.current == null || r.credential == null || r.error) ? AieyesI18n.t("登录状态待确认") : AieyesI18n.t("未登录") };
   }
-  async function setDeviceEnabled(id, enabled) {const next = structuredClone(state.settings);if (id === 'local') next.localDeviceEnabled = enabled;else next.hosts.find((h) => h.id === id).enabled = enabled;await commit(next);renderSettings(false);}
+  async function setDeviceEnabled(id, enabled) {const next = structuredClone(state.settings);AieyesUI.setCollection(next, id, enabled);await commit(next);renderSettings(false);}
   function navigate(target = {}) {
     const account = state.settings.accounts.find((a) => accountKey(a) === target.accountKey);
     state.settingsAgent = AieyesUI.agentProvider(account?.provider ?? target.provider ?? state.settingsAgent);
@@ -573,12 +574,12 @@
   }
   function bindStatusActions() {
     document.querySelectorAll('[data-account-retry-status]').forEach((button) => button.onclick = () => refreshStatuses(true));
-    document.querySelectorAll('[data-account-login]').forEach((b) => b.onclick = async () => {if (!(await flush())) return;const a = state.settings.accounts.find((a) => accountKey(a) === b.dataset.accountLogin);if (!a) return;openManagedAuth(a.provider, a.id, b.dataset.source, b.dataset.intent);});
+    document.querySelectorAll('[data-account-login]').forEach((b) => b.onclick = async () => {if (!(await flush())) return;const a = state.settings.accounts.find((a) => accountKey(a) === b.dataset.accountLogin);if (!a) return;if (b.dataset.intent === 'switch') {window.AieyesAccountTargets.open({ provider: a.provider, accountKey: accountKey(a), sourceId: b.dataset.source });return;}openManagedAuth(a.provider, a.id, b.dataset.source, b.dataset.intent);});
   }
   function detailsHTML(a) {
     const selected = AieyesUI.panelAccounts(shownQuotaSettings(), state.dashboard?.quotaOrder ?? []),isSelected = selected[a.provider]?.includes(accountKey(a));
     const hasQuota = AieyesUI.supports(a.provider, 'quota', state.settings);
-    const priority = `<label>${AieyesI18n.t("优先查询位置")}<select data-account-priority="${e(accountKey(a))}">${option('', AieyesI18n.t("自动 · 优先本机"), draftValue(a, 'quotaSourceId', a.quotaSourceId) || '')}${state.settings.sources.filter((s) => linked(a, s)).map((s) => option(s.id, deviceName(machineId(s)) + ' · ' + AieyesUI.sourceDisplayName(s) + (s.enabled ? '' : AieyesI18n.t(" · 已暂停")), draftValue(a, 'quotaSourceId', a.quotaSourceId) || '')).join('')}</select></label>`;
+    const priority = `<label>${AieyesI18n.t("优先查询位置")}<select data-account-priority="${e(accountKey(a))}">${option('', AieyesI18n.t("自动 · 优先本机"), draftValue(a, 'quotaSourceId', a.quotaSourceId) || '')}${state.settings.sources.filter((s) => linked(a, s)).map((s) => option(s.id, deviceName(machineId(s)) + ' · ' + AieyesUI.sourceDisplayName(s) + (AieyesUI.sourceEnabled(state.settings, s, true) ? '' : AieyesI18n.t(" · 已暂停")), draftValue(a, 'quotaSourceId', a.quotaSourceId) || '')).join('')}</select></label>`;
     const interval = `<label>${AieyesI18n.t("查询间隔（秒）")}<input id="account-interval" data-account-field="quotaRefreshSeconds" data-account="${e(accountKey(a))}" type="number" min="5" max="86400" value="${e(draftValue(a, 'quotaRefreshSeconds', a.quotaRefreshSeconds ?? ''))}" placeholder="${AieyesI18n.t("沿用全局 · {0} 秒", state.settings.refreshSeconds)}"></label>${['qoder', 'qoder-cn'].includes(a.provider) ? `<p class="muted tiny" data-quota-floor>${AieyesI18n.t("Qoder 系列额度查询会启动对应 CLI，最少每 10 分钟一次")}</p>` : ''}`;
     const quota = state.dashboard?.quotas?.find((q) => q.provider === a.provider && q.accountId === a.id);
     const connectAction = linkOnly(a.provider) ? `<button type="button" data-usage-page="${e(a.provider)}">${AieyesI18n.t("打开官方用量页")}</button>` : !['codex', 'antigravity'].includes(a.provider) ? `<button data-account-connect="${e(accountKey(a))}">${a.provider === 'deepseek' ? AieyesI18n.t("更新 API Key") : window.AieyesContract.subscriptions[a.provider] ? AieyesI18n.t("更新额度凭据") : AieyesI18n.t("连接机器")}</button>` : '';
@@ -789,8 +790,8 @@
     document.querySelectorAll('[data-account-reset]').forEach((b) => b.onchange = () => queueAccountField(account(b.dataset.account), 'quotaResetNotifications.' + b.dataset.accountReset, b.value));
     document.querySelectorAll('[data-account-priority]').forEach((b) => b.onchange = () => queueAccountField(account(b.dataset.accountPriority), 'quotaSourceId', b.value || null));
     document.querySelectorAll('[data-account-quota]').forEach((b) => b.onchange = () => queueAccountField(account(b.dataset.accountQuota), 'quotaEnabled', b.checked));
-    document.querySelectorAll('[data-account-login]').forEach((b) => b.onclick = async () => {if (!(await flush())) return;const a = account(b.dataset.accountLogin);if (!a) return;openManagedAuth(a.provider, a.id, b.dataset.source, b.dataset.intent);});
-    document.querySelectorAll('[data-device-manage]').forEach((b) => b.onclick = () => {const src = state.settings.sources.find((s) => s.id === b.dataset.deviceManage);openManagedAuth(b.dataset.provider || src?.provider || 'codex', '', b.dataset.deviceManage, b.dataset.intent);});
+    document.querySelectorAll('[data-account-login]').forEach((b) => b.onclick = async () => {if (!(await flush())) return;const a = account(b.dataset.accountLogin);if (!a) return;if (b.dataset.intent === 'switch') {window.AieyesAccountTargets.open({ provider: a.provider, accountKey: accountKey(a), sourceId: b.dataset.source });return;}openManagedAuth(a.provider, a.id, b.dataset.source, b.dataset.intent);});
+    document.querySelectorAll('[data-device-manage]').forEach((b) => b.onclick = () => {const src = state.settings.sources.find((s) => s.id === b.dataset.deviceManage);const prov = b.dataset.provider || src?.provider || 'codex';if (b.dataset.intent === 'switch') {window.AieyesAccountTargets.open({ provider: prov, sourceId: b.dataset.deviceManage });return;}detailKey = '';openManagedAuth(prov, '', b.dataset.deviceManage, b.dataset.intent);});
     document.querySelectorAll('[data-account-connect]').forEach((b) => b.onclick = () => {const a = account(b.dataset.accountConnect);if (a.provider === 'codex' || a.provider === 'antigravity') {openManagedAuth(a.provider, a.id);} else addAccount(a);});
     document.querySelectorAll('[data-account-restore]').forEach((b) => b.onclick = () => run(async () => {const next = structuredClone(state.settings),a = next.accounts.find((a) => a.provider + ':' + a.id === b.dataset.accountRestore);a.archived = false;await commit(next);}));
     document.querySelectorAll('[data-account-panel]').forEach((i) => i.onchange = () => {const a = account(i.dataset.accountPanel),pref = AieyesUI.panelPreference(),choice = pref.providers[a.provider],keys = (choice?.mode === 'custom' ? choice.keys : AieyesUI.panelAccounts(state.settings, state.dashboard?.quotaOrder ?? [], pref)[a.provider] ?? []).filter((k) => k !== i.dataset.accountPanel);if (i.checked) keys.push(i.dataset.accountPanel);pref.providers[a.provider] = { mode: 'custom', keys };try {localStorage.setItem('aieyes.panel.accounts.v2', JSON.stringify(pref));renderSettings(false);} catch (error) {i.checked = !i.checked;notify(AieyesI18n.t("无法保存面板选择：") + error, 'error');}});

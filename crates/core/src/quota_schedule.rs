@@ -83,7 +83,7 @@ impl Poller {
                     && (settings
                         .sources
                         .iter()
-                        .any(|s| settings.source_enabled(s) && a.uses_source(s))
+                        .any(|s| settings.quota_source_enabled(s) && a.uses_source(s))
                         || crate::account_scan::has_quota_target(&settings, a))
             }) {
                 continue;
@@ -134,7 +134,7 @@ impl Engine {
             if !settings
                 .sources
                 .iter()
-                .any(|s| settings.source_enabled(s) && account.uses_source(s))
+                .any(|s| settings.quota_source_enabled(s) && account.uses_source(s))
                 && !crate::account_scan::has_quota_target(&settings, account)
             {
                 continue;

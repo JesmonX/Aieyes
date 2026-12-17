@@ -86,14 +86,32 @@ window.AieyesDigimonSettings = (() => {
       available: AieyesI18n.t("可开启"),
       locked: AieyesI18n.t("未解锁"),
     };
+    const target = status.trainingLineId || status.lineId;
+    const candidates = lines.filter(line => line.state === 'inProgress' || line.state === 'available' || line.id === target);
+    const trainingHTML = candidates.length > 1
+      ? `<div class="setting-item">
+          <div class="setting-row">
+            <label for="digimon-training">${AieyesI18n.t("Token 培养对象")}</label>
+            <select id="digimon-training" ${busy ? 'disabled' : ''}>${candidates.map(line => {
+              const name = localized(line.nameEn, line.name);
+              const label = line.state === 'available' ? AieyesI18n.t("开启并培养 {0}", name) : name;
+              return `<option value="${esc(line.id)}" ${line.id === target ? 'selected' : ''} ${line.state === 'completed' ? 'disabled' : ''}>${esc(label)}</option>`;
+            }).join('')}</select>
+          </div>
+          <div class="muted tiny">${AieyesI18n.t("新增 Token 只计入所选数码兽，切换外观不影响培养对象。")}</div>
+        </div>`
+      : lines.some(line => line.state === 'locked') ? `<div class="muted tiny">${AieyesI18n.t("进化到究极体后才能开启下一条进化线")}</div>` : '';
     const lineSwitchHTML = status.enabled && lines.length > 1
       ? `<div class="setting-item">
           <div class="pet-line-selection">
             <span id="digimon-line-heading">${lineHeading}</span>
             <div class="digimon-line-pills" role="group" aria-labelledby="digimon-line-heading">${lines.map((line) => {
               const active = line.id === status.lineId;
-              const label = lineStateLabels[line.state];
-              return `<button type="button" class="digimon-auto-btn" data-digimon-line="${esc(line.id)}" data-line-state="${esc(line.state)}" data-active="${active}" ${line.state === 'available' ? '' : `aria-pressed="${active}"`} ${busy || line.state === 'locked' ? 'disabled' : ''}><img width="60" height="60" src="rookie-${esc(line.id)}.png" alt=""><span>${esc(localized(line.nameEn, line.name))}</span>${label ? `<span class="muted tiny">${label}</span>` : ''}</button>`;
+              const label = line.id === target && !active && line.state === 'inProgress'
+                ? (status.trainingCanEvolve ? AieyesI18n.t("可进化 · {0} Token", compactTokens(status.trainingTokens))
+                  : AieyesI18n.t("培养中 · {0} Token", compactTokens(status.trainingTokens)))
+                : lineStateLabels[line.state];
+              return `<button type="button" class="digimon-auto-btn" data-digimon-line="${esc(line.id)}" data-line-state="${esc(line.state)}" data-active="${active}" ${line.state === 'available' ? '' : `aria-pressed="${active}"`} ${busy || line.state === 'locked' ? 'disabled' : ''}><img width="60" height="60" src="rookie-${esc(line.id)}.png" alt=""><span>${esc(AieyesI18n.t("{0}进化路线", localized(line.nameEn, line.name)))}</span>${label ? `<span class="muted tiny">${label}</span>` : ''}</button>`;
             }).join('')}</div>
           </div>
         </div>`
@@ -137,6 +155,7 @@ window.AieyesDigimonSettings = (() => {
 
     details.innerHTML = `
       ${lineSwitchHTML}
+      ${trainingHTML}
       ${status.enabled ? `<div class="setting-item"><div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="digimon-always-progress" ${status.alwaysShowProgress ? 'checked' : ''} ${busy ? 'disabled' : ''}>${AieyesI18n.t("常态显示进化进度")}</label></div></div>` : ''}
       ${evolveBannerHTML}
       <div class="digimon-progress-card">
@@ -167,6 +186,8 @@ window.AieyesDigimonSettings = (() => {
       ${devControlsHTML}
     `;
 
+    const training = details.querySelector('#digimon-training');
+    if (training) training.onchange = () => void configure({ trainingLineId: training.value });
     const alwaysToggle = details.querySelector('#digimon-always-progress');
     if (alwaysToggle) {
       alwaysToggle.onchange = () => void configure({ alwaysShowProgress: alwaysToggle.checked });

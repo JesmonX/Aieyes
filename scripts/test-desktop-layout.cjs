@@ -38,10 +38,25 @@ function setTextScale(page, scale) {
         state.dashboard.heatmap=days;state.dashboard.trendDays=days.slice(-7);state.dashboard.dayModels=days.slice(-7).map(d=>({day:d.key,model:'fixture',usage:d}));state.dashboard.heatmapDayModels=days.map(d=>({day:d.key,model:'fixture',usage:d}));state.page='analysis';render();
       });
       assert.equal(await page.locator('.daily').count(),0,'Daily details above heatmap is removed');
+      assert.equal(await page.locator('.heat-table').count(),0);
+      const trend=page.locator('#trend');
+      const target=await trend.evaluate(el=>{
+        const left=parseFloat(getComputedStyle(el).getPropertyValue('--chart-plot-left'));
+        return {x:left+(el.clientWidth-left)/2,y:el.clientHeight/2};
+      });
+      await trend.click({position:target});
+      const detail=page.locator('#quota-dialog[open][data-layout="day-detail"]');
+      assert.ok((await detail.innerText()).includes(await page.evaluate(()=>state.dashboard.trendDays[3].key)));
+      await page.keyboard.press('Escape');await detail.waitFor({state:"hidden"});
+      assert.equal(await trend.evaluate(el=>getComputedStyle(el).outlineStyle),'none');
+      await trend.press('ArrowRight');
+      await trend.press('Enter');
+      assert.equal(await detail.count(),1,JSON.stringify({errors,info:await page.evaluate(()=>[state.trendDayIndex, document.activeElement.id,!!document.querySelector("#trend").onkeydown])}));
+      assert.ok((await detail.innerText()).includes(await page.evaluate(()=>state.dashboard.trendDays[4].key)));
+      await page.keyboard.press('Escape');await detail.waitFor({state:"hidden"});
       for (const width of [760,1000,1440]) for (const theme of ['light','dark']) {
         await page.setViewportSize({width,height:850});await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);
         await page.mouse.move(0,0);
-        await page.locator('.heat-table').evaluate(el=>el.open=true);
         const heat=page.locator('.heat-scroll');
         const geometry=await heat.evaluate(el=>{
           const months=[...el.querySelectorAll('.heat-months span')],cell=el.querySelector('[data-heat-day]'),r=cell.getBoundingClientRect();
@@ -55,10 +70,51 @@ function setTextScale(page, scale) {
       const sampleCell=page.locator('[data-heat-day="10"]');
       await sampleCell.hover();
       assert.equal(await page.locator('#heat-tooltip').isVisible(),true,'Hovering a heatmap cell shows floating detail tooltip');
-      assert.match(await page.locator('#heat-tooltip').textContent(),/fixture/);
+      const tipText = await page.locator('#heat-tooltip').textContent();
+      assert.match(tipText,/fixture/);
+      assert.match(tipText,/缓写/, 'Hover tooltip includes cacheWrite when positive');
+      const tipBarCheck = await page.locator('#heat-tooltip .heat-tip-bar').evaluate(bar => {
+        const b = bar.getBoundingClientRect();
+        const segs = [...bar.querySelectorAll('i')].map(el => el.getBoundingClientRect());
+        return { count: segs.length, minW: Math.min(...segs.map(r => r.width)), overflow: segs.length ? segs[segs.length - 1].right - b.right : 0 };
+      });
+      assert.equal(tipBarCheck.count, 4);
+      assert(tipBarCheck.minW >= 1.9 && tipBarCheck.overflow <= 0.5, JSON.stringify(tipBarCheck));
       await sampleCell.click();
       assert.equal(await page.locator('#quota-dialog[open][data-layout="day-detail"]').count(),1,'Clicking a heatmap cell opens day detail dialog');
       assert.match(await page.locator('#quota-dialog').textContent(),/模型占比.*fixture/s);
+      const detailBarCheck = await page.locator('#quota-dialog .day-detail-bar').first().evaluate(bar => {
+        const b = bar.getBoundingClientRect();
+        const segs = [...bar.querySelectorAll('i')].map(el => el.getBoundingClientRect());
+        return { count: segs.length, minW: Math.min(...segs.map(r => r.width)), overflow: segs.length ? segs[segs.length - 1].right - b.right : 0 };
+      });
+      assert.equal(detailBarCheck.count, 4);
+      assert(detailBarCheck.minW >= 1.9 && detailBarCheck.overflow <= 0.5, JSON.stringify(detailBarCheck));
+      // Fixed slot colors & non-overflowing min-width on overview tokenComposition bar (even when cacheRead == 0 and cacheWrite is tiny).
+      const overviewBarCheck = await page.evaluate(() => {
+        const host = document.createElement('div');
+        host.style.width = '400px';
+        host.innerHTML = tokenComposition({ input: 5000, output: 1, cacheRead: 0, cacheWrite: 1 });
+        document.body.appendChild(host);
+        const bar = host.querySelector('.token-composition-bar');
+        const b = bar.getBoundingClientRect();
+        const segs = [...bar.querySelectorAll('i')].map(el => ({ part: el.dataset.tokenPart, bg: getComputedStyle(el).backgroundColor, r: el.getBoundingClientRect() }));
+        const probe = document.createElement('i');
+        probe.style.background = chartColors()[3];
+        document.body.appendChild(probe);
+        const slot3 = getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        host.remove();
+        return {
+          parts: segs.map(s => s.part),
+          cwColorMatchesSlot3: segs.find(s => s.part === 'cacheWrite')?.bg === slot3,
+          minW: Math.min(...segs.map(s => s.r.width)),
+          overflow: segs.length ? segs[segs.length - 1].r.right - b.right : 0,
+        };
+      });
+      assert.deepEqual(overviewBarCheck.parts, ['input', 'output', 'cacheWrite']);
+      assert.equal(overviewBarCheck.cwColorMatchesSlot3, true, 'cacheWrite keeps palette slot 3 even when cacheRead is zero');
+      assert(overviewBarCheck.minW >= 1.9 && overviewBarCheck.overflow <= 0.5, JSON.stringify(overviewBarCheck));
       assert.equal(await page.locator('.heatmap').evaluate(el=>getComputedStyle(el).outlineStyle),'none');
       assert.equal(await page.locator('.heat-scroll').evaluate(el=>getComputedStyle(el).outlineStyle),'none');
       await page.locator('#quota-close').click();

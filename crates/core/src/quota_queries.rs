@@ -54,7 +54,7 @@ pub(crate) fn fingerprint(settings: &Settings, account: &Account) -> Result<Stri
     let sources: Vec<_> = settings
         .sources
         .iter()
-        .filter(|s| account.uses_source(s) && settings.source_enabled(s))
+        .filter(|s| account.uses_source(s) && settings.quota_source_enabled(s))
         .collect();
     let hosts: Vec<_> = settings
         .hosts
@@ -71,15 +71,15 @@ pub(crate) fn fingerprint(settings: &Settings, account: &Account) -> Result<Stri
         "account": [account.provider, account.id, account.identity_key, account.quota_enabled,
             account.quota_source_id, account.quota_profile_id, account.connections, account.device_settings, account.archived],
         "sources": sources, "hosts": hosts, "proxy": settings.proxy,
-        "nativeConnections": settings.native_connections.iter().filter(|r| r.account_key.as_deref()==Some(&crate::accounts::key(account))).map(|r|json!([r.id,r.provider,r.machine_id,r.machine_fingerprint,r.root,r.config_path,r.selector,r.kind,r.account_key,r.identity_key,r.status,r.source_id,r.source_path,crate::account_scan::available(settings,r)])).collect::<Vec<_>>(),
-        "localEnabled": settings.local_device_enabled,
+        "nativeConnections": settings.native_connections.iter().filter(|r| r.account_key.as_deref()==Some(&crate::accounts::key(account))).map(|r|json!([r.id,r.provider,r.machine_id,r.machine_fingerprint,r.root,r.config_path,r.selector,r.kind,r.account_key,r.identity_key,r.status,r.source_id,r.source_path,crate::account_scan::quota_available(settings,r)])).collect::<Vec<_>>(),
+        "localEnabled": settings.machine_quota_enabled("local"),
     }))?))
 }
 fn locations(settings: &Settings, account: &Account, root: &Path) -> Vec<PathBuf> {
     let mut keys: Vec<_> = settings
         .sources
         .iter()
-        .filter(|s| settings.source_enabled(s) && account.uses_source(s))
+        .filter(|s| settings.quota_source_enabled(s) && account.uses_source(s))
         .map(|source| location(settings, source, root))
         .collect();
     keys.extend(
@@ -163,7 +163,7 @@ pub(crate) fn raw_codex_quota(
         let source = settings
             .sources
             .iter()
-            .find(|s| s.id == source.id && settings.source_enabled(s))
+            .find(|s| s.id == source.id && settings.quota_source_enabled(s))
             .context("来源已暂停或移除")?;
         Ok(json!([
             source,
@@ -265,7 +265,7 @@ impl Engine {
             if !settings
                 .sources
                 .iter()
-                .any(|s| account.uses_source(s) && settings.source_enabled(s))
+                .any(|s| account.uses_source(s) && settings.quota_source_enabled(s))
                 && !crate::account_scan::has_quota_target(&settings, account)
             {
                 continue;
@@ -363,7 +363,7 @@ impl Engine {
                 let revisions = current
                     .sources
                     .iter()
-                    .filter(|s| current.source_enabled(s) && current_account.uses_source(s))
+                    .filter(|s| current.quota_source_enabled(s) && current_account.uses_source(s))
                     .map(|s| {
                         Ok((
                             s.id.clone(),

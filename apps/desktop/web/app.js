@@ -878,7 +878,7 @@ async function rescan(sourceId) {
   } finally {state.rescanning = false;updateRescanStatus();}
 }
 function hasQuotaSources() {
-  return state.settings.accounts.some((a) => !a.archived && a.quotaEnabled && state.settings.sources.some((s) => AieyesUI.sourceEnabled(state.settings, s) && s.provider === a.provider && (s.accountId === a.id || (s.codexHomeId || s.agyHomeId) && window.AieyesAgentSettings.profiles(a).some((r) => r.startsWith((s.codexHomeId || s.agyHomeId) + ':')))));
+  return state.settings.accounts.some((a) => !a.archived && a.quotaEnabled && state.settings.sources.some((s) => AieyesUI.sourceEnabled(state.settings, s, true) && s.provider === a.provider && (s.accountId === a.id || (s.codexHomeId || s.agyHomeId) && window.AieyesAgentSettings.profiles(a).some((r) => r.startsWith((s.codexHomeId || s.agyHomeId) + ':')))));
 }
 async function quotas(accountId, dueOnly = false) {
   if (quotaCollectionBlocked()) return;
@@ -1280,13 +1280,35 @@ document.addEventListener('pointerdown', (event) => {if (!event.target.closest('
 document.addEventListener('keydown', (event) => {if (event.key !== 'Escape' || $('#token-popover')?.hidden !== false) return;event.preventDefault();event.stopPropagation();closeTokenSummary();$('#token-summary')?.focus({ preventScroll: true });}, true);
 
 // Today's usage: one bar shows how the total splits into input, output and cache, so no popover is needed to read it.
-function tokenComposition(t) {
-  const parts = [["input", AieyesI18n.t("输入"), t?.input], ["output", AieyesI18n.t("输出"), t?.output], ["cacheRead", AieyesI18n.t("缓存读取"), t?.cacheRead], ["cacheWrite", AieyesI18n.t("缓存写入"), t?.cacheWrite]].filter(([key, , value]) => value > 0 || key === 'input' || key === 'output');
-  const total = parts.reduce((sum, [, , value]) => sum + (value || 0), 0);
-  if (!(total > 0)) return '';
+function tokenPartSpecs(t, includeEmptyCacheWrite = false) {
   const colors = chartColors();
-  const legend = parts.map(([key, label, value], i) => `<span data-token-part="${key}" style="--part:${colors[i % colors.length]}" title="${escapeHTML(label)} · ${(value || 0).toLocaleString(AieyesI18n.locale)} Token">${escapeHTML(label)} <b>${compact(value || 0)}</b></span>`).join('');
-  return `<div class="token-composition"><span class="token-composition-bar" role="img" aria-label="${escapeHTML(parts.map(([, label, value]) => label + ' ' + compact(value || 0)).join('，'))}">${parts.map(([key, , value], i) => value > 0 ? `<i data-token-part="${key}" style="width:${(value / total * 100).toFixed(2)}%;background:${colors[i % colors.length]}"></i>` : '').join('')}</span><span class="token-composition-legend">${legend}<span class="token-composition-hit">${AieyesI18n.t("读取命中率")} <b>${pct(cacheRate(t))}</b></span></span></div>`;
+  const defs = [
+    { key: 'input', slot: 0, label: AieyesI18n.t("输入"), fullLabel: AieyesI18n.t("普通输入"), value: t?.input || 0 },
+    { key: 'output', slot: 1, label: AieyesI18n.t("输出"), fullLabel: AieyesI18n.t("输出"), value: t?.output || 0 },
+    { key: 'cacheRead', slot: 2, label: AieyesI18n.t("缓存读取"), fullLabel: AieyesI18n.t("缓存读取"), value: t?.cacheRead || 0 },
+    { key: 'cacheWrite', slot: 3, label: AieyesI18n.t("缓存写入"), fullLabel: AieyesI18n.t("缓存写入"), value: t?.cacheWrite || 0 },
+  ].map((p) => ({ ...p, color: colors[p.slot % colors.length] }));
+  return includeEmptyCacheWrite ? defs : defs.filter((p) => p.key !== 'cacheWrite' || p.value > 0);
+}
+function stackedSegmentsHTML(items, total) {
+  if (!(total > 0)) return '';
+  return items
+    .filter((item) => item.value > 0)
+    .map((item) => {
+      const share = (item.value / total * 100).toFixed(4);
+      const part = item.part ? ` data-token-part="${escapeHTML(item.part)}"` : '';
+      const title = item.title ? ` title="${escapeHTML(item.title)}"` : '';
+      return `<i${part} style="flex:${share} 1 0;background:${item.color}"${title}></i>`;
+    })
+    .join('');
+}
+function tokenComposition(t) {
+  const parts = tokenPartSpecs(t, false);
+  const total = parts.reduce((sum, p) => sum + p.value, 0);
+  if (!(total > 0)) return '';
+  const legend = parts.map((p) => `<span data-token-part="${p.key}" style="--part:${p.color}" title="${escapeHTML(p.label)} · ${p.value.toLocaleString(AieyesI18n.locale)} Token">${escapeHTML(p.label)} <b>${compact(p.value)}</b></span>`).join('');
+  const segments = stackedSegmentsHTML(parts.map((p) => ({ part: p.key, value: p.value, color: p.color, title: `${p.label} · ${p.value.toLocaleString(AieyesI18n.locale)} Token` })), total);
+  return `<div class="token-composition"><span class="token-composition-bar" role="img" aria-label="${escapeHTML(parts.map((p) => p.label + ' ' + compact(p.value)).join('，'))}">${segments}</span><span class="token-composition-legend">${legend}<span class="token-composition-hit">${AieyesI18n.t("读取命中率")} <b>${pct(cacheRate(t))}</b></span></span></div>`;
 }
 function cacheCard(t) {return `<div class="stat cache-card"><div class="token-breakdown">${[[AieyesI18n.t("普通输入"), t.input], [AieyesI18n.t("输出"), t.output], [AieyesI18n.t("缓存读取"), t.cacheRead], [AieyesI18n.t("缓存写入"), t.cacheWrite]].map(([label, value]) => `<div><span>${label}</span><strong title="${value.toLocaleString(AieyesI18n.locale)} Token">${compact(value)}</strong></div>`).join('')}<div class="cache-hit"><span title="${AieyesI18n.t("缓存读取 ÷（普通输入＋缓存读取＋缓存写入）")}">${AieyesI18n.t("读取命中率")}</span><strong>${pct(cacheRate(t))}</strong></div></div></div>`;}
 
@@ -1359,7 +1381,7 @@ function renderAnalysis() {
   <div class="section-head overview-heading"><h2>${!state.dateRange && state.days === 1 ? AieyesI18n.t("今日概览") : AieyesI18n.t("使用概览")} ${refreshIndicator('scan')}</h2></div>
   <div class="stats">${stat(AieyesI18n.t("总 Token"), compact(s.total), periodDetail(d, 'tokens'), '✧')}${stat(AieyesI18n.t("API 等价成本") + (s.total > 0 && s.pricedTokens < s.total ? ` <button id="repair-pricing" class="pricing-alert" aria-label="${AieyesI18n.t("计价未完成，设置模型价格")}" title="${AieyesI18n.t("部分 Token 尚未计价")}">!</button>` : ''), equivalentCostAvailable(s) ? money(s.cost) : '—', periodDetail(d, 'cost'), '$')}</div>${cacheCard(t)}
   <div class="section-head"><h2>${!state.dateRange && state.days === 1 ? AieyesI18n.t("近 7 天趋势") : AieyesI18n.t("使用趋势")}</h2><div id="cost-mode" class="metric-picker" role="group" aria-label="${AieyesI18n.t("统计指标")}"><button type="button" data-cost-mode="false" aria-pressed="${!state.cost}">Token</button><button type="button" data-cost-mode="true" aria-pressed="${state.cost}">${AieyesI18n.t("API 等价成本")}</button></div></div>
-  <div class="chart-row"><div class="card"><h2>${AieyesI18n.t("每日用量")}</h2><div class="trend-plot"><canvas id="trend" role="img" aria-label="${AieyesI18n.t("按模型堆叠的每日用量，下方有逐日数据")}${AieyesI18n.t("；左右键选择日期，回车查看精确值")}"></canvas><span class="trend-cursor" hidden></span></div>${analysisLegend(d.dayModels, trendModels, state.cost)}</div><div class="card"><h2>${AieyesI18n.t("模型分布")}</h2>${modelDistribution(models)}</div></div>
+  <div class="chart-row"><div class="card"><h2>${AieyesI18n.t("每日用量")}</h2><div class="trend-plot"><canvas id="trend" role="img" aria-label="${AieyesI18n.t("按模型堆叠的每日用量，下方有逐日数据")} · ${AieyesI18n.t("方向键选择日期，回车查看当天详情")}"></canvas><span class="trend-cursor" hidden></span></div>${analysisLegend(d.dayModels, trendModels, state.cost)}</div><div class="card"><h2>${AieyesI18n.t("模型分布")}</h2>${modelDistribution(models)}</div></div>
   ${samplingBanner(d)}
   <div class="card"><h2>${state.dateRange ? AieyesI18n.t("所选日期用量") : AieyesI18n.t("过去 365 天")}</h2>${state.dateRange ? yearlyHeatmapHTML(d.heatmap) : heatmapHTML(d.heatmap)}</div>
   `;
@@ -1647,6 +1669,7 @@ function drawTrend() {
   let selected = Math.min(state.trendDayIndex ?? 0, Math.max(0, days.length - 1));
   const describe = (i, speak = false) => {
     const day = days[i];if (!day) return;
+    selected = i;
     state.trendDayIndex = i;
     cursor.hidden = noneSelected;
     cursor.style.left = (left + (i + .5) * space) + 'px';
@@ -1656,9 +1679,16 @@ function drawTrend() {
     if (reading.textContent !== text) reading.textContent = text;
     if (speak) announce(text);
   };
-  canvas.onmousemove = (e) => {const i = Math.floor((e.offsetX - left) / space);if (days[i]) describe(i);};
+  const dayIndexAt = (e) => Math.floor((e.offsetX - left) / space);
+  canvas.onmousemove = (e) => describe(dayIndexAt(e));
+  canvas.onclick = (e) => {
+    const i = dayIndexAt(e);
+    if (!days[i] || e.offsetY < top || e.offsetY > height - bottom) return;
+    describe(i);
+    showUsageDay(days[i]);
+  };
   canvas.onfocus = () => describe(selected, true);
-  canvas.onkeydown = (e) => {if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {e.preventDefault();selected = e.key === 'Home' ? 0 : e.key === 'End' ? days.length - 1 : Math.max(0, Math.min(days.length - 1, (state.trendDayIndex ?? selected) + (e.key === 'ArrowLeft' ? -1 : 1)));describe(selected, true);} else if (e.key === 'Enter' && days[state.trendDayIndex ?? selected]) showUsageDay(days[state.trendDayIndex ?? selected]);};
+  canvas.onkeydown = (e) => {if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {e.preventDefault();selected = e.key === 'Home' ? 0 : e.key === 'End' ? days.length - 1 : Math.max(0, Math.min(days.length - 1, (state.trendDayIndex ?? selected) + (e.key === 'ArrowLeft' ? -1 : 1)));describe(selected, true);} else if (e.key === 'Enter' && days[state.trendDayIndex ?? selected]) {e.preventDefault();showUsageDay(days[state.trendDayIndex ?? selected]);}};
   // A background redraw or metric switch keeps the user's selected date readable.
   if ((state.trendDayIndex != null || noneSelected) && days.length) describe(selected);
 
@@ -2168,7 +2198,15 @@ function renderSettings(capture = true) {
   if (state.settingsTab === 'integrations') body = window.AieyesAgentSettings.integrationsHTML();else
   if (state.settingsTab === 'hosts') {
     const list = configuredHosts(s);
-    body = `<div class="actions ssh-import-toolbar"><button id="add-item" class="tinted">${AieyesI18n.t("添加 SSH 主机")}</button><button type="button" data-ssh-import>${AieyesI18n.t("从 SSH 配置导入")}</button></div><div class="card machine-list">${list.map((item) => {const collecting = item.id === 'local' ? s.localDeviceEnabled !== false : item.enabled,monitoring = item.id === 'local' ? item.enabled : item.monitoringEnabled !== false;return `<div class="list-row machine-row"><div class="row-body machine-info"><strong title="${escapeHTML(item.name || item.target)}">${escapeHTML(item.name || item.target)}</strong>${item.id !== 'local' && item.name && item.name !== item.target ? `<small title="${escapeHTML(item.target)}">${escapeHTML(item.target)}</small>` : ''}</div><label class="machine-monitor"><input type="checkbox" role="switch" data-enable="${escapeHTML(item.id)}" ${monitoring ? 'checked' : ''} aria-label="${AieyesI18n.t("资源监控 · {0}", escapeHTML(item.name || item.target))}"><span>${AieyesI18n.t("资源监控")}</span></label><label class="machine-collection"><input type="checkbox" role="switch" data-device-collection="${escapeHTML(item.id)}" ${collecting ? 'checked' : ''} aria-label="${AieyesI18n.t("Agent 采集 · {0}", escapeHTML(item.name || item.target))}"><span>${AieyesI18n.t("Agent 采集")}</span></label><div class="machine-actions"><button data-edit="${escapeHTML(item.id)}" aria-label="${AieyesI18n.t("编辑 {0}", escapeHTML(item.name || item.target))}">${AieyesI18n.t("编辑")}</button>${item.id === 'local' ? '<span class="machine-action-placeholder" aria-hidden="true"></span>' : `<details class="machine-menu host-row-menu" data-menu><summary aria-label="${AieyesI18n.t("{0} 的更多操作", escapeHTML(item.name || item.target))}" title="${AieyesI18n.t("更多操作")}">${uiIcon('more')}</summary><div class="machine-menu-body"><button type="button" data-copy-ssh="${escapeHTML(item.id)}">${AieyesI18n.t("复制 SSH 命令")}</button><button type="button" class="danger" data-remove="${escapeHTML(item.id)}" aria-label="${AieyesI18n.t("移除 {0}", escapeHTML(item.name || item.target))}">${AieyesI18n.t("移除主机…")}</button></div></details>`}</div></div>`;}).join('')}${savedFeedback(state.settingsTab)}</div>`;
+    const modes = [['history', AieyesI18n.t("仅保留历史")], ['records', AieyesI18n.t("仅采集记录")], ['live', AieyesI18n.t("采集记录并监控会话")]];
+    const rows = list.map(item => {
+      const mode = AieyesUI.collectionMode(s, item.id);
+      const monitoring = item.id === 'local' ? item.enabled : item.monitoringEnabled !== false;
+      return `<div class="list-row machine-row"><div class="row-body machine-info"><strong title="${escapeHTML(item.name || item.target)}">${escapeHTML(item.name || item.target)}</strong>${item.id !== 'local' && item.name && item.name !== item.target ? `<small title="${escapeHTML(item.target)}">${escapeHTML(item.target)}</small>` : ''}</div><div class="machine-switches"><label class="machine-monitor"><input type="checkbox" role="switch" data-enable="${escapeHTML(item.id)}" ${monitoring ? 'checked' : ''} aria-label="${AieyesI18n.t("资源监控 · {0}", escapeHTML(item.name || item.target))}"><span>${AieyesI18n.t("资源监控")}</span></label><label class="machine-quota"><input type="checkbox" role="switch" data-device-quota="${escapeHTML(item.id)}" ${AieyesUI.monitorsQuota(s, item.id) ? 'checked' : ''} aria-label="${AieyesI18n.t("额度监测 · {0}", escapeHTML(item.name || item.target))}"><span>${AieyesI18n.t("额度监测")}</span></label></div><div class="machine-collection"><span>${AieyesI18n.t("Agent 采集")}</span><select data-device-collection="${escapeHTML(item.id)}" aria-label="${AieyesI18n.t("Agent 采集 · {0}", escapeHTML(item.name || item.target))}">${modes.map(([value, label]) => option(value, label, mode)).join('')}</select></div><div class="machine-actions"><button data-edit="${escapeHTML(item.id)}" aria-label="${AieyesI18n.t("编辑 {0}", escapeHTML(item.name || item.target))}">${AieyesI18n.t("编辑")}</button>${item.id === 'local' ? '<span class="machine-action-placeholder" aria-hidden="true"></span>' : `<details class="machine-menu host-row-menu" data-menu><summary aria-label="${AieyesI18n.t("{0} 的更多操作", escapeHTML(item.name || item.target))}" title="${AieyesI18n.t("更多操作")}">${uiIcon('more')}</summary><div class="machine-menu-body"><button type="button" data-copy-ssh="${escapeHTML(item.id)}">${AieyesI18n.t("复制 SSH 命令")}</button><button type="button" class="danger" data-remove="${escapeHTML(item.id)}" aria-label="${AieyesI18n.t("移除 {0}", escapeHTML(item.name || item.target))}">${AieyesI18n.t("移除主机…")}</button></div></details>`}</div></div>`;
+    }).join('');
+    body = `<div class="actions ssh-import-toolbar"><button id="add-item" class="tinted">${AieyesI18n.t("添加 SSH 主机")}</button><button type="button" data-ssh-import>${AieyesI18n.t("从 SSH 配置导入")}</button></div><p class="muted tiny">${AieyesI18n.t("仅采集记录时同步日志，不监控会话。额度监测、资源监控和定时唤醒独立运行。")}</p>
+      <section class="card machine-list">${rows}</section>
+      ${savedFeedback(state.settingsTab)}`;
   } else if (state.settingsTab === 'prices') body = priceSettingsHTML(s);else
   if (state.settingsTab === 'pets') body = `<div class="card">${window.AieyesDigimonSettings?.html() ?? ''}${window.AieyesPetLibrary?.html() ?? ''}</div>${window.AieyesDesktop?.petSettingsHTML() ?? ''}`;else
   if (state.settingsTab === 'wakeups') body = window.AieyesWakeups?.html() ?? `<p>${AieyesI18n.t("正在加载…")}</p>`;else
@@ -2221,11 +2259,22 @@ function renderSettings(capture = true) {
     try {await window.AieyesAgentSettings.commit(next);} catch (error) {notify(String(error), 'error', 'save');} finally
     {const saved = state.settings;input.checked = id === 'local' ? saved.localMonitor?.enabled !== false : saved.hosts.find((h) => h.id === id)?.monitoringEnabled !== false;input.disabled = false;}
   });
+  document.querySelectorAll('[data-device-quota]').forEach(input => input.onchange = async () => {
+    const next = structuredClone(state.settings), id = input.dataset.deviceQuota;
+    input.disabled = true;
+    if (id === 'local') next.localQuotaMonitoringEnabled = input.checked;
+    else next.hosts.find(h => h.id === id).quotaMonitoringEnabled = input.checked;
+    try {await window.AieyesAgentSettings.commit(next);}
+    catch (error) {notify(String(error), 'error', 'save');}
+    finally {input.checked = AieyesUI.monitorsQuota(state.settings, id);input.disabled = false;}
+  });
   document.querySelectorAll('[data-device-collection]').forEach((input) => input.onchange = async () => {
-    const next = structuredClone(state.settings),id = input.dataset.deviceCollection,enabled = input.checked;input.disabled = true;
-    if (id === 'local') next.localDeviceEnabled = enabled;else next.hosts.find((h) => h.id === id).enabled = enabled;
-    try {await window.AieyesAgentSettings.commit(next);renderSettings(false);} catch (error) {notify(String(error), 'error', 'save');} finally
-    {input.checked = id === 'local' ? state.settings.localDeviceEnabled !== false : state.settings.hosts.find((h) => h.id === id)?.enabled === true;input.disabled = false;}
+    const next = structuredClone(state.settings), id = input.dataset.deviceCollection, mode = input.value;
+    input.disabled = true;
+    AieyesUI.setCollection(next, id, mode !== 'history', mode === 'history' ? undefined : mode === 'live');
+    try {await window.AieyesAgentSettings.commit(next);renderSettings(false);}
+    catch (error) {notify(String(error), 'error', 'save');}
+    finally {input.value = AieyesUI.collectionMode(state.settings, id);input.disabled = false;}
   });
   document.querySelectorAll('[data-copy-ssh]').forEach((button) => button.onclick = async () => {
     button.closest('details')?.removeAttribute('open');

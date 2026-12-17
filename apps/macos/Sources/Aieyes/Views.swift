@@ -1047,6 +1047,7 @@ struct UsageChart: View, Equatable {
     var days: [Aggregate], rows: [DayModel], cost: Bool
     var modelNames: [String: String] = [:]
     @State private var selected: String?
+    @State private var detailSheet: HeatmapSheetItem?
     @State private var hidden = Set<String>()
     @AppStorage("analysis.moreModelsExpanded") private var legendExpanded = false
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -1068,6 +1069,12 @@ struct UsageChart: View, Equatable {
             selectedReading
             modelLegend
         }
+        .sheet(item: $detailSheet) { item in
+            HeatmapDayDetailSheet(
+                days: days, initialIndex: item.index, groupedModels: data.grouped,
+                initialCost: cost, modelNames: modelNames, onDismiss: { detailSheet = nil }
+            )
+        }
     }
     private var visibleRows: [DayModel] { rows.filter { $0.usage.total > 0 && !hidden.contains($0.model) } }
     private var modelColors: [Color] { models.map { Palette.model($0, preset: chartPalette, contrast: chartContrast) } }
@@ -1083,7 +1090,6 @@ struct UsageChart: View, Equatable {
         .chartForegroundStyleScale(domain: models, range: modelColors)
         .chartXScale(domain: data.dates)
         .chartLegend(.hidden)
-        .chartXSelection(value: Binding(get: { selected }, set: { if selected != $0 { selected = $0 } }))
         .chartXAxis { dateAxis }
         .chartYAxis { usageAxis }
         .chartOverlay { proxy in hoverOverlay(proxy) }
@@ -1093,12 +1099,14 @@ struct UsageChart: View, Equatable {
         .motion(.slow, value: hidden)
         .motion(.slow, value: rows)
         .focusable()
+        .focusEffectDisabled()
+        .onKeyPress(.return) { openDay(selected) ? .handled : .ignored }
         .onKeyPress(.leftArrow) { move(-1); return .handled }
         .onKeyPress(.rightArrow) { move(1); return .handled }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(L("每日用量"))
         .accessibilityValue(readingText ?? "")
-        .accessibilityHint(L("左右方向键选择日期，下方提供精确读数"))
+        .accessibilityHint(L("方向键选择日期，回车查看当天详情"))
     }
     private func usageBar(_ row: DayModel) -> some ChartContent {
         let amount = cost ? row.usage.cost : row.usage.total
@@ -1123,9 +1131,19 @@ struct UsageChart: View, Equatable {
             }
         }
     }
+    @discardableResult
+    private func openDay(_ key: String?) -> Bool {
+        guard let key, let index = data.dates.firstIndex(of: key) else { return false }
+        selected = key
+        detailSheet = HeatmapSheetItem(index: index)
+        return true
+    }
     private func hoverOverlay(_ proxy: ChartProxy) -> some View {
         GeometryReader { geometry in
-            Color.clear.contentShape(Rectangle()).onContinuousHover { phase in
+            Color.clear.contentShape(Rectangle()).onTapGesture { point in
+                guard let frame = proxy.plotFrame, geometry[frame].contains(point) else { return }
+                openDay(proxy.value(atX: point.x - geometry[frame].minX, as: String.self))
+            }.onContinuousHover { phase in
                 if case .active(let point) = phase, let frame = proxy.plotFrame {
                     let next = proxy.value(atX: point.x - geometry[frame].minX, as: String.self)
                     if selected != next { selected = next }
@@ -1392,12 +1410,6 @@ struct Heatmap: View, Equatable {
         Dictionary(grouping: dayModels.filter { $0.usage.total > 0 }, by: \.day)
     }
     private func label(_ day: Aggregate) -> String { layout.labels[day.key] ?? day.key }
-    private func tokenPartColors() -> [Color] {
-        let family = Palette.chartPreset(named: chartPalette)
-        let light = family.colors(dark: false, contrast: chartContrast)
-        let dark = family.colors(dark: true, contrast: chartContrast)
-        return (0..<4).map { i in Palette.adaptive(light[i % light.count], dark[i % dark.count]) }
-    }
     private func modelsForDay(_ key: String, byCost: Bool) -> [DayModel] {
         (groupedModels[key] ?? []).sorted {
             let lhs = byCost ? $0.usage.cost : $0.usage.total
@@ -1425,7 +1437,7 @@ struct Heatmap: View, Equatable {
         let _ = interfaceLanguage
         let cached = layout
         let leading = cached.leading
-        let partColors = tokenPartColors()
+        let partColors = Palette.tokenPartColors(preset: chartPalette, contrast: chartContrast)
         let activeIdx = hoveredIndex ?? (keyboardActive && days.indices.contains(selected) ? selected : nil)
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 14) {
@@ -1630,9 +1642,6 @@ struct Heatmap: View, Equatable {
                 .foregroundStyle(.secondary)
             }
 
-            DisclosureGroup(L("年度数据表 · 精确值")) {
-                AnnualUsageTable(days: days)
-            }.font(AppFont.secondary)
         }
         .sheet(item: $detailSheet) { item in
             HeatmapDayDetailSheet(
@@ -1694,25 +1703,21 @@ private struct HeatmapHoverCard: View {
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if tokenSum > 0 {
-                    GeometryReader { g in
-                        HStack(spacing: 1) {
-                            ForEach(0..<4, id: \.self) { i in
-                                if parts[i] > 0 {
-                                    Rectangle()
-                                        .fill(partColors[i % partColors.count])
-                                        .frame(width: max(2, g.size.width * CGFloat(parts[i] / tokenSum)))
-                                }
-                            }
-                        }
-                    }
-                    .frame(height: 5)
-                    .clipShape(RoundedRectangle(cornerRadius: 2.5))
+                    let barSegments = [
+                        StackedSegmentBar.Segment(id: "input", value: parts[0], color: partColors[0]),
+                        StackedSegmentBar.Segment(id: "output", value: parts[1], color: partColors[1]),
+                        StackedSegmentBar.Segment(id: "cacheRead", value: parts[2], color: partColors[2]),
+                        StackedSegmentBar.Segment(id: "cacheWrite", value: parts[3], color: partColors[3]),
+                    ]
+                    StackedSegmentBar(segments: barSegments, height: 5, spacing: 1, cornerRadius: 2.5, minSegmentWidth: 2)
                 }
-                Text(L("输入 {0} · 输出 {1} · 缓读 {2}", Format.compact(day.tokens.input), Format.compact(day.tokens.output), Format.compact(day.tokens.cacheRead)))
+                Text(day.tokens.cacheWrite > 0
+                    ? L("输入 {0} · 输出 {1} · 缓读 {2} · 缓写 {3}", Format.compact(day.tokens.input), Format.compact(day.tokens.output), Format.compact(day.tokens.cacheRead), Format.compact(day.tokens.cacheWrite))
+                    : L("输入 {0} · 输出 {1} · 缓读 {2}", Format.compact(day.tokens.input), Format.compact(day.tokens.output), Format.compact(day.tokens.cacheRead)))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
-                    .lineLimit(1)
+                    .lineLimit(2)
                 if !models.isEmpty {
                     Divider().opacity(0.5)
                     VStack(alignment: .leading, spacing: 4) {
@@ -1760,12 +1765,6 @@ private struct HeatmapDayDetailSheet: View {
         _index = State(initialValue: min(max(0, initialIndex), max(0, days.count - 1)))
         _costMetric = State(initialValue: initialCost)
     }
-    private func tokenPartColors() -> [Color] {
-        let family = Palette.chartPreset(named: chartPalette)
-        let light = family.colors(dark: false, contrast: chartContrast)
-        let dark = family.colors(dark: true, contrast: chartContrast)
-        return (0..<4).map { i in Palette.adaptive(light[i % light.count], dark[i % dark.count]) }
-    }
     var body: some View {
         let _ = interfaceLanguage
         let day = days.indices.contains(index) ? days[index] : Aggregate()
@@ -1777,7 +1776,7 @@ private struct HeatmapDayDetailSheet: View {
         }
         let canToggleMetric = models.count > 1 && models.contains { $0.usage.costAvailable && $0.usage.cost > 0 }
         let metricSum = models.reduce(0.0) { $0 + (costMetric ? $1.usage.cost : $1.usage.total) }
-        let partColors = tokenPartColors()
+        let partColors = Palette.tokenPartColors(preset: chartPalette, contrast: chartContrast)
         let tokenParts: [(String, Double)] = [
             (L("普通输入"), day.tokens.input),
             (L("输出"), day.tokens.output),
@@ -1819,19 +1818,15 @@ private struct HeatmapDayDetailSheet: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(L("Token 构成")).font(.system(size: DesignTokens.fontEntry, weight: .semibold))
                 if tokenSum > 0 {
-                    GeometryReader { g in
-                        HStack(spacing: 1.5) {
-                            ForEach(0..<4, id: \.self) { i in
-                                if tokenParts[i].1 > 0 {
-                                    Rectangle()
-                                        .fill(partColors[i % partColors.count])
-                                        .frame(width: max(2, g.size.width * CGFloat(tokenParts[i].1 / tokenSum)))
-                                }
-                            }
-                        }
+                    let barSegments = tokenParts.enumerated().map { idx, part in
+                        StackedSegmentBar.Segment(
+                            id: "part-\(idx)",
+                            value: part.1,
+                            color: partColors[idx % partColors.count],
+                            help: "\(part.0) · \(Format.percent(part.1 / tokenSum * 100))"
+                        )
                     }
-                    .frame(height: 8)
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    StackedSegmentBar(segments: barSegments, height: 8, spacing: 1.5, cornerRadius: 4, minSegmentWidth: 2)
                 }
                 HStack(spacing: 8) {
                     ForEach(0..<4, id: \.self) { i in
@@ -1870,20 +1865,16 @@ private struct HeatmapDayDetailSheet: View {
                 }
 
                 if !models.isEmpty && metricSum > 0 {
-                    GeometryReader { g in
-                        HStack(spacing: 1.5) {
-                            ForEach(models) { row in
-                                let val = costMetric ? row.usage.cost : row.usage.total
-                                if val > 0 {
-                                    Rectangle()
-                                        .fill(Palette.model(row.model, preset: chartPalette, contrast: chartContrast))
-                                        .frame(width: max(2, g.size.width * CGFloat(val / metricSum)))
-                                }
-                            }
-                        }
+                    let modelSegments = models.map { row in
+                        let val = costMetric ? row.usage.cost : row.usage.total
+                        return StackedSegmentBar.Segment(
+                            id: row.id,
+                            value: val,
+                            color: Palette.model(row.model, preset: chartPalette, contrast: chartContrast),
+                            help: "\(modelNames[row.model] ?? row.model) · \(Format.percent(val / metricSum * 100))"
+                        )
                     }
-                    .frame(height: 8)
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    StackedSegmentBar(segments: modelSegments, height: 8, spacing: 1.5, cornerRadius: 4, minSegmentWidth: 2)
                 }
 
                 if models.isEmpty {
@@ -1959,38 +1950,6 @@ private struct HeatmapDayDetailSheet: View {
     }
 }
 
-
-struct AnnualUsageTable: View {
-    var days: [Aggregate]
-    @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
-    var body: some View {
-        let _ = interfaceLanguage
-        ScrollView {
-            LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
-                Section {
-                    ForEach(days) { day in
-                        annualRow(day.key, Format.compact(day.total), String(format: "%.6f", day.cost))
-                            .help(String(format: "%.0f Token · %.6f USD", day.total, day.cost)).textSelection(.enabled)
-                            .accessibilityElement(children: .combine)
-                        Divider().opacity(0.5)
-                    }
-                } header: {
-                    annualRow(L("日期"), "Token", L("API 等价成本 USD"))
-                        .fontWeight(.medium).foregroundStyle(.secondary)
-                        .background(Color(nsColor: .controlBackgroundColor))
-                }
-            }
-        }.font(AppFont.secondary).frame(height: 260)
-            .clipShape(RoundedRectangle(cornerRadius: DesignTokens.radiusControl))
-    }
-    private func annualRow(_ date: String, _ tokens: String, _ cost: String) -> some View {
-        HStack(spacing: 12) {
-            Text(date).frame(maxWidth: .infinity, alignment: .leading)
-            Text(tokens).frame(maxWidth: .infinity, alignment: .trailing)
-            Text(cost).frame(maxWidth: .infinity, alignment: .trailing)
-        }.monospacedDigit().padding(.horizontal, 10).padding(.vertical, 9)
-    }
-}
 
 private struct QuotaRefreshButton: View {
     @SurfaceModel var model: AppModel
@@ -2188,7 +2147,7 @@ struct AccountObservedQuota: View {
         QuotaCard(quota: quota, compact: compact, collapsible: collapsible, defaultExpanded: defaultExpanded,
             estimate: model.dashboard.quotaEstimates?.first { $0.accountKey == quota.id },
             deviceCounts: model.accountDeviceCounts(quota.id),
-            onSwitch: model.canSwitchAccount(quota.id) ? { model.showAccountSwitch?(quota.id) } : nil,
+            onSwitch: model.canSwitchAccount(quota.id) ? { model.showAccountSwitch?(AccountSwitchRequest(accountKey: quota.id)) } : nil,
             onEstimate: { group in model.showEstimate?(quota, false, group) },
             onCredits: { model.showEstimate?(quota, true, nil) },
             creditEstimate: model.dashboard.creditEstimates?.first { $0.accountKey == quota.id },

@@ -62,7 +62,7 @@ struct AieyesCommands: Commands {
     private var approvingSettingsClose = false
     private var quitWaitCancelled = false
     private var accountSwitchFlow = UUID()
-    private var accountSwitchKey: String?
+    private var accountSwitchRequest: AccountSwitchRequest?
     // Links that arrive before the status item exists are opened once launch finishes.
     private var pendingLinks: [URL] = []
     private var appliedPanelWidth = PanelWidth.current
@@ -103,7 +103,7 @@ struct AieyesCommands: Commands {
             if SetupGuide.needsSetup(self.model.settings) { self.openDetail(page: "setup") }
         }.store(in: &cancellables)
         model.showEstimate = { [weak self] quota, credits, group in self?.openEstimate(quota, credits: credits, group: group) }
-        model.showAccountSwitch = { [weak self] key in self?.openAccountSwitch(key) }
+        model.showAccountSwitch = { [weak self] request in self?.openAccountSwitch(request) }
         model.showDigimonIntro = { [weak self] isPreview in self?.openDigimonIntro(isPreview: isPreview) }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
@@ -581,16 +581,20 @@ struct AieyesCommands: Commands {
         window.contentView = NSHostingView(rootView: QuotaEstimateView(model: model, quota: quota, onClose: { [weak window] in window?.close() }, credits: credits, initialGroup: group))
         fitToVisibleScreen(window); showWindow(window)
     }
-    private func openAccountSwitch(_ key: String) {
+    private func openAccountSwitch(_ request: AccountSwitchRequest) {
         let returnToPopover = popover.isShown
         popover.performClose(nil)
-        if let existing = accountSwitchWindow, accountSwitchKey == key, existing.isVisible || existing.isMiniaturized { showWindow(existing); return }
-        let window = accountSwitchWindow ?? NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 470), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        if let existing = accountSwitchWindow, accountSwitchRequest == request, existing.isVisible || existing.isMiniaturized { showWindow(existing); return }
+        let window = accountSwitchWindow ?? NSWindow(contentRect: NSRect(x: 0, y: 0, width: DesignTokens.dialogTargetsWidth, height: 560), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.title = L("切换账户"); window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 620, height: 460)
+        if window.frame.width < 680 || window.frame.height < 500 {
+            window.setContentSize(NSSize(width: max(window.frame.width, DesignTokens.dialogTargetsWidth), height: max(window.frame.height, 560)))
+        }
         let flow = UUID(); accountSwitchFlow = flow
-        window.contentView = NSHostingView(rootView: AccountTargetsView(model: model, accountKey: key, onClose: { [weak self, weak window] success in guard let self, self.accountSwitchFlow == flow else { return }; window?.close(); if success && returnToPopover { self.showPopover() } }))
+        window.contentView = NSHostingView(rootView: AccountTargetsView(model: model, request: request, onClose: { [weak self, weak window] success in guard let self, self.accountSwitchFlow == flow else { return }; window?.close(); if success && returnToPopover { self.showPopover() } }))
         if accountSwitchWindow == nil { window.center(); window.setFrameAutosaveName("AieyesAccountSwitch") }
-        accountSwitchWindow = window; accountSwitchKey = key; fitToVisibleScreen(window); showWindow(window)
+        accountSwitchWindow = window; accountSwitchRequest = request; fitToVisibleScreen(window); showWindow(window)
     }
     private func openDigimonIntro(isPreview: Bool) {
         if let existing = digimonIntroWindow, existing.isVisible || existing.isMiniaturized {
@@ -882,7 +886,6 @@ struct AieyesCommands: Commands {
                     for width in [450, 760, 1080] {
                         try await capture(Heatmap(days: model.dashboard.heatmap, cost: false).padding(16), size: NSSize(width: width, height: 260), dark: dark, to: root.appendingPathComponent("heat-\(width)-\(theme).png"))
                         try await capture(Heatmap(days: Array(model.dashboard.heatmap.prefix(14)), cost: false).padding(16), size: NSSize(width: width, height: 260), dark: dark, to: root.appendingPathComponent("heat-short-\(width)-\(theme).png"))
-                        try await capture(AnnualUsageTable(days: model.dashboard.heatmap).padding(16), size: NSSize(width: width, height: 300), dark: dark, to: root.appendingPathComponent("annual-\(width)-\(theme).png"))
                         try await capture(DailyUsage(days: model.dashboard.trendDays, rows: model.dashboard.dayModels, compact: false).padding(16), size: NSSize(width: width, height: 440), dark: dark, to: root.appendingPathComponent("daily-\(width)-\(theme).png"))
                     }
                     try await capture(ScrollView { PanelAccountsView(model: model).padding(20) }, size: NSSize(width: 488, height: 528), dark: dark, to: root.appendingPathComponent("panel-accounts-\(theme).png"))

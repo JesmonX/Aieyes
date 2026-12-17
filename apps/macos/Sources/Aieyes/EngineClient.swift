@@ -758,6 +758,7 @@ struct AccountFlowResult {
         enabled: Bool? = nil,
         lineId: String? = nil,
         startLineId: String? = nil,
+        trainingLineId: String? = nil,
         alwaysShowProgress: Bool? = nil,
         previewStage: Int? = nil,
         updatePreview: Bool = false,
@@ -771,6 +772,7 @@ struct AccountFlowResult {
         if let enabled { params["enabled"] = enabled }
         if let lineId { params["lineId"] = lineId }
         if let startLineId { params["startLineId"] = startLineId }
+        if let trainingLineId { params["trainingLineId"] = trainingLineId }
         if let alwaysShowProgress { params["alwaysShowProgress"] = alwaysShowProgress }
         if updatePreview { params["previewStage"] = previewStage as Any? ?? NSNull() }
         if let devEvolvePrompt { params["devEvolvePrompt"] = devEvolvePrompt }
@@ -893,7 +895,7 @@ struct AccountFlowResult {
     var sessionSummary: String {
         if let summary = coreSessionSummary { return L(summary) }
         if sessionsUnavailable { return L("会话状态不可用") }
-        if !settings.sources.contains(where: { settings.sourceEnabled($0) && ["codex", "claude", "antigravity", "kimi", "codebuddy", "deepseek-harness", "grok", "zcode", "qoder", "qoder-cn", "opencode", "workbuddy"].contains($0.provider) }) { return L("未接入会话状态") }
+        if !settings.sources.contains(where: { settings.collectionMode($0.hostId ?? "local") == .live && settings.sourceEnabled($0) && ["codex", "claude", "antigravity", "kimi", "codebuddy", "deepseek-harness", "grok", "zcode", "qoder", "qoder-cn", "opencode", "workbuddy"].contains($0.provider) }) { return L("未接入会话状态") }
         return activeSessions.isEmpty ? L("无活跃会话") : L("{0} 个活跃会话" , activeSessions.count)
     }
     func manageSessionHooks(sourceID: String, action: String) async throws -> [SessionHookStatus] {
@@ -1100,7 +1102,7 @@ struct AccountFlowResult {
     private var lastHostError: String?
     var showSettings: (() -> Void)?
     var showEstimate: ((Quota, Bool, String?) -> Void)?
-    var showAccountSwitch: ((String) -> Void)?
+    var showAccountSwitch: ((AccountSwitchRequest) -> Void)?
     var showDigimonIntro: ((Bool) -> Void)?
     /// Shows the release notes of the running version in the main window.
     func openWhatsNew() {

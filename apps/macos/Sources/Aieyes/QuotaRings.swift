@@ -74,7 +74,7 @@ private struct QuotaRingDetail: View {
                     .font(AppFont.secondary.weight(.medium)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                 if let plan = quota.plan, Format.subscription(plan).count <= 10 { SubscriptionBadge(plan: plan).frame(maxWidth: 76) }
                 if model.canSwitchAccount(quota.id) {
-                    Button { model.showAccountSwitch?(quota.id) } label: { Image(systemName: "arrow.left.arrow.right") }.help(L("切换账户")).accessibilityLabel(L("切换账户"))
+                    Button { model.showAccountSwitch?(AccountSwitchRequest(accountKey: quota.id)) } label: { Image(systemName: "arrow.left.arrow.right") }.help(L("切换账户")).accessibilityLabel(L("切换账户"))
                 }
                 Button(action: close) { Image(systemName: "chevron.up") }.help(L("收起")).accessibilityLabel(L("收起"))
             }.buttonStyle(.plain)

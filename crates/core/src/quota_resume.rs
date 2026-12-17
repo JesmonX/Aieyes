@@ -1,4 +1,4 @@
-//! Submit a continuation to a live session after quota recovery or a development-only Codex/Antigravity failure.
+//! Resume live sessions after quota recovery or, on macOS, after Codex/Antigravity failures.
 
 use rusqlite::{Connection, Result};
 
@@ -149,7 +149,7 @@ mod unix {
         if source.provider != "codex"
             || source.host_id.is_some()
             || source.subscription.is_some()
-            || !settings.source_enabled(source)
+            || !settings.session_source_enabled(source)
         {
             return None;
         }
@@ -206,9 +206,9 @@ mod unix {
     }
 
     pub(super) fn failure_resume_enabled(_settings: &Settings) -> bool {
-        #[cfg(all(target_os = "macos", debug_assertions))]
-        return _settings.local_device_enabled && _settings.codex_failure_auto_resume;
-        #[cfg(not(all(target_os = "macos", debug_assertions)))]
+        #[cfg(target_os = "macos")]
+        return _settings.local_sessions_enabled() && _settings.codex_failure_auto_resume;
+        #[cfg(not(target_os = "macos"))]
         false
     }
 
@@ -264,7 +264,7 @@ mod unix {
     }
 
     fn tick(store: &Store, settings: &Settings, monitor: &mut SessionMonitor) -> Result<()> {
-        let quota_enabled = settings.quota_auto_resume && settings.local_device_enabled;
+        let quota_enabled = settings.quota_auto_resume && settings.local_sessions_enabled();
         let failure_enabled = failure_resume_enabled(settings);
         if !quota_enabled {
             store
@@ -550,7 +550,9 @@ mod unix {
         let _operation = crate::operations::enter("session auto resume")?;
         let settings = store.settings()?;
         let enabled = match continuation {
-            Continuation::Quota(_) => settings.quota_auto_resume && settings.local_device_enabled,
+            Continuation::Quota(_) => {
+                settings.quota_auto_resume && settings.local_sessions_enabled()
+            }
             Continuation::Failure => failure_resume_enabled(&settings),
         };
         if !enabled

@@ -199,7 +199,7 @@ struct AgentMachinesSection: View {
             }
             Spacer(minLength: 4)
             Button(L("目录 {0}" , sources.count)) { directories = .init(provider: agent.provider, machine: id) }
-            if !unbound { MachineSessionStatus(live: model.live, provider: agent.provider, sources: sources.filter { $0.subscription == nil }, collecting: sources.contains { $0.subscription == nil && model.settings.sourceEnabled($0) }) { hooks = .init(provider: agent.provider, machine: id) } }
+            if !unbound { MachineSessionStatus(live: model.live, recordsOnly: model.settings.collectionMode(id) == .records, provider: agent.provider, sources: sources.filter { $0.subscription == nil }, collecting: sources.contains { $0.subscription == nil && model.settings.sourceEnabled($0) }) { hooks = .init(provider: agent.provider, machine: id) } }
             if model.settings.supports(agent.provider, "valuation") {
                 Text(unbound || !available || !agent.enabled || !agent.machineIds.contains(id) || !sources.contains(where: { model.settings.sourceEnabled($0) }) ? L("估值暂停") : enabled == 0 ? L("估值已关闭") : L("估值 {0}/{1}" , enabled, sources.count)).font(AppFont.secondary).foregroundStyle(.secondary).fixedSize()
             }
@@ -208,7 +208,7 @@ struct AgentMachinesSection: View {
                     if let source = sources.first(where: { agent.provider == "antigravity" && $0.agyHomeId != nil && model.settings.sourceEnabled($0) }) ?? sources.first(where: { source in model.settings.sourceEnabled(source) && model.accountStatuses.contains { $0.sourceId == source.id && ($0.current == true || $0.credential == true) } }) ?? sources.first(where: { model.settings.sourceEnabled($0) }) {
                         if ["codex", "antigravity"].contains(agent.provider) {
                             Button(L("登录")) { authIntent = "login"; sourceToManage = source }.help(source.path)
-                            Button(L("切换账户")) { authIntent = "switch"; sourceToManage = source }.help(source.path)
+                            Button(L("切换账户")) { model.showAccountSwitch?(AccountSwitchRequest(provider: agent.provider, sourceID: source.id)) }.help(source.path)
                         }
                         if agent.provider == "antigravity" { Button(L("检查现有登录")) { agySource = source }.help(source.path) }
                     }
@@ -243,12 +243,14 @@ private struct MachineAccountStatus: View {
 }
 private struct MachineSessionStatus: View {
     @SurfaceObserved var live: LiveSessionState
+    let recordsOnly: Bool
     let provider: String, sources: [AgentSource]
     let collecting: Bool
     var open: () -> Void
     private var label: String {
         if sources.isEmpty { return L("会话监测未启用") }
         if !collecting { return L("采集已暂停") }
+        if recordsOnly { return L("仅采集记录") }
         let rows = live.sources.filter { row in sources.contains { $0.id == row.sourceId } }
         if ["codex", "kimi", "deepseek-harness", "grok", "qoder", "qoder-cn", "opencode", "pi", "omp", "workbuddy"].contains(provider) { return rows.count == sources.count && rows.allSatisfy { $0.state == "healthy" } ? L("日志接入") : L("日志待确认") }
         if rows.contains(where: { $0.hooks == "error" }) { return L("接入失败") }
@@ -258,7 +260,7 @@ private struct MachineSessionStatus: View {
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
         let _ = interfaceLanguage;
-        if ["codex", "claude", "antigravity", "cursor", "kimi", "codebuddy", "deepseek-harness", "grok", "zcode", "qoder", "qoder-cn", "opencode", "pi", "omp", "workbuddy"].contains(provider) { Button(label, action: open).disabled(sources.isEmpty).font(AppFont.secondary).lineLimit(1).help(label) }
+        if ["codex", "claude", "antigravity", "cursor", "kimi", "codebuddy", "deepseek-harness", "grok", "zcode", "qoder", "qoder-cn", "opencode", "pi", "omp", "workbuddy"].contains(provider) { Button(label, action: open).disabled(sources.isEmpty || recordsOnly).font(AppFont.secondary).lineLimit(1).help(label) }
     }
 }
 private struct MachineSessionHooksView: View {
@@ -666,7 +668,7 @@ struct AccountDevicesView: View {
                     DisclosureGroup(L("查询与提醒"), isExpanded: $queryExpanded) {
                     Picker(L("优先查询位置"), selection: Binding(get: { account.quotaSourceId ?? "" }, set: { value in account.quotaSourceId = value.isEmpty ? nil : value; save { $0.quotaSourceId = value.isEmpty ? nil : value } })) {
                         Text(L("自动 · 优先本机")).tag("")
-                        ForEach(model.settings.sources.filter { current.uses($0) }) { source in Text(model.machineName(source.hostId ?? "local") + " · " + source.displayLocation + (model.settings.sourceEnabled(source) ? "" : L(" · 已暂停"))).tag(source.id) }
+                        ForEach(model.settings.sources.filter { current.uses($0) }) { source in Text(model.machineName(source.hostId ?? "local") + " · " + source.displayLocation + (model.settings.sourceEnabled(source, forQuota: true) ? "" : L(" · 已暂停"))).tag(source.id) }
                     }
                     if model.settings.supports(account.provider, "quotaReset") && !(account.provider == "grok" && model.settings.sources.contains { current.uses($0) && $0.subscription?.mode == "api" }) {
                         AccountResetNotificationPicker(title: L("提前重置提醒"), value: account.quotaResetNotifications?.unexpected, inherited: model.settings.quotaResetNotifications?.unexpected ?? true) { value in
@@ -712,18 +714,18 @@ struct AccountDevicesView: View {
                                 if account.provider == "antigravity" {
                                     if source.agyHomeId != nil {
                                         if status?.current == true { Text(L("正在使用")).foregroundStyle(.secondary) }
-                                        else if status?.credential == true { Button(L("切换账户")) { openLogin(source, intent: "switch") }.disabled(!model.settings.sourceEnabled(source)) }
+                                        else if status?.credential == true { Button(L("切换账户")) { openSwitch(source) }.disabled(!model.settings.sourceEnabled(source)) }
                                         else { Button(L("登录")) { openLogin(source, intent: "login") }.disabled(!model.settings.sourceEnabled(source)) }
                                     } else if source.accountId == account.id {
                                         Button(L("登录 / 检查")) { agySource = source }.disabled(!model.settings.sourceEnabled(source))
-                                        Button(L("切换账户")) { openLogin(source, intent: "switch") }.disabled(!model.settings.sourceEnabled(source))
+                                        Button(L("切换账户")) { openSwitch(source) }.disabled(!model.settings.sourceEnabled(source))
                                     } else {
                                         Button(L("登录")) { openLogin(source, intent: "login") }.disabled(!model.settings.sourceEnabled(source))
                                     }
                                 }
                                 if account.provider == "codex" {
                                     if status?.current == true { Text(L("正在使用")).foregroundStyle(.secondary) }
-                                    else if status?.credential == true { Button(L("切换账户")) { openLogin(source, intent: "switch") }.disabled(!model.settings.sourceEnabled(source)) }
+                                    else if status?.credential == true { Button(L("切换账户")) { openSwitch(source) }.disabled(!model.settings.sourceEnabled(source)) }
                                     else { Button(L("登录")) { openLogin(source, intent: "login") }.disabled(!model.settings.sourceEnabled(source)) }
                                 }
                             }
@@ -771,6 +773,11 @@ struct AccountDevicesView: View {
         focusedField = nil
         guard saveEditedText(force: error != nil) else { return }
         Task { await saveTask?.value; if error == nil { authIntent = intent; loginSource = source } }
+    }
+    private func openSwitch(_ source: AgentSource) {
+        focusedField = nil
+        guard saveEditedText(force: error != nil) else { return }
+        Task { await saveTask?.value; if error == nil { model.showAccountSwitch?(AccountSwitchRequest(provider: account.provider, accountKey: account.key, sourceID: source.id)) } }
     }
     @discardableResult
     private func saveEditedText(force: Bool = false) -> Bool {

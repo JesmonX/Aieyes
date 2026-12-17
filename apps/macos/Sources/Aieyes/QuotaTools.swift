@@ -207,6 +207,7 @@ private struct RollingEstimateChart: View {
             }
             .frame(height: 144)
             .focusable()
+            .focusEffectDisabled()
             .onKeyPress(.leftArrow) { move(-1, from: selected, in: points); return .handled }
             .onKeyPress(.rightArrow) { move(1, from: selected, in: points); return .handled }
             .accessibilityLabel(L("滚动估值历史"))

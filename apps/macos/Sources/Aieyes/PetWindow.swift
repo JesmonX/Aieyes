@@ -1747,7 +1747,7 @@ struct PetLibraryView: View {
                 HelpNote(title: L("桌宠资源"), text: L("支持 ZIP、pet.json、桌宠链接、npx 命令和 npm 包名。导入后立即使用，已有桌宠保留。"))
                 if model.petImportBusy || (model.petLibraryBusy && model.petLibrary.isEmpty) { ProgressView().controlSize(.small) }
             }
-        }.focusable().focused($libraryFocused).accessibilityLabel(L("我的桌宠"))
+        }.focusable().focusEffectDisabled().focused($libraryFocused).accessibilityLabel(L("我的桌宠"))
         .task(id: model.petSettingsTarget) {
             guard let target = model.petSettingsTarget, target == "pet-library" || target == "pet-import" else { return }
             await Task.yield()

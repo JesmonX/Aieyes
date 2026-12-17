@@ -18,6 +18,12 @@ function fixture(){
     if(method==='accounts.status.get')return statusRows();
     if(method==='accounts.status.refresh'){const row=statusRows().find(r=>r.accountKey===params.accountKey&&r.sourceId===params.sourceId);if(t.holdStatus)await new Promise(resolve=>t.releaseStatus=resolve);return row;}
     if(method==='accounts.targets')return (t.onlyRemote?rows().filter(r=>r.sourceId==='remote'):rows()).filter(r=>!params.accountKey||r.accountKey===params.accountKey);
+    if(method==='codexAuth.inspect'){
+      if(params.sourceId==='offline')throw new Error('离线，可重试');
+      if(params.sourceId==='remote'&&t.linked)return {storageMode:'file',processes:[],profiles:[{id:'a',name:'个人',current:true,identity:{key:'k-a',email:'a@example.test',plan:'plus',workspace:'w'}},{id:'b',name:'工作',current:false,identity:{key:'k-b',email:'b@example.test',plan:'pro',workspace:'w'}}]};
+      return {storageMode:'file',processes:[],profiles:[]};
+    }
+    if(method==='codexAuth.switch.prepare')return {operationId:'prep-'+params.profileId,profileId:params.profileId,status:'prepared',processes:[]};
     if(method==='codexAuth.reconcile'){
       if(params.sourceId==='offline'){
         if(t.holdOffline)await new Promise(resolve=>t.releaseOffline=()=>{t.holdOffline=false;resolve();});
@@ -65,11 +71,14 @@ function fixture(){
 
     await page.evaluate(()=>{AieyesCodexAuth.open=(a,b,c,done)=>{targetsTest.opened=[a,b,c];targetsTest.completed=done;};AieyesCodexAuth.html=()=>'<p>登录或切换确认</p>';AieyesCodexAuth.bind=()=>{};});
     await page.locator('[data-switch-account="codex:b"]').click();
-    const remote=page.locator('#account-targets .list-row').filter({hasText:'144 服务器'});
-    await remote.getByRole('button',{name:'切换',exact:true}).waitFor();
-    assert.equal(await remote.getByRole('button').isEnabled(),true,'offline machine does not block a ready machine');
-    await remote.getByRole('button').click();assert.deepEqual(await page.evaluate(()=>targetsTest.opened),['b','remote','switch']);
-    await page.locator('#target-back').click();
+    const remoteTile=page.locator('#account-targets [data-switch-source="remote"]');
+    const workTile=page.locator('#account-targets [data-switch-account-item="codex:b"]');
+    await remoteTile.waitFor({state:'visible'});
+    await workTile.waitFor({state:'visible'});
+    await page.waitForFunction(()=>document.querySelector('#account-targets [data-switch-source="remote"]')?.getAttribute('aria-pressed')==='true');
+    assert.equal(await workTile.getAttribute('aria-pressed'),'true','clicked account card is preselected');
+    await page.locator('#account-targets [data-switch-action="commit"]:not([disabled])').waitFor();
+    assert.equal(await page.locator('#account-targets [data-switch-action="commit"]').isEnabled(),true,'offline machine does not block a ready machine');
     await page.evaluate(()=>targetsTest.releaseOffline());
     await page.locator('#target-refresh:not([disabled])').waitFor();
     await page.evaluate(()=>targetsTest.reconcileIssue=true);
@@ -77,8 +86,10 @@ function fixture(){
     await page.locator('#target-refresh:not([disabled])').waitFor();
     assert.match(await page.locator('#account-targets .error').allTextContents().then(v=>v.join('\n')),/本机：未找到 Codex CLI <fixture>/);
     assert.match(await page.locator('#account-targets .error').allTextContents().then(v=>v.join('\n')),/离线服务器：离线，可重试/);
-    await page.locator('#account-targets .list-row').filter({hasText:'本机'}).getByRole('button',{name:'登录',exact:true}).click();
+    await page.locator('#account-targets [data-switch-source="local"]').click();
+    await page.locator('#account-targets [data-switch-action="login"]').click();
     assert.deepEqual(await page.evaluate(()=>targetsTest.opened),['b','local','login']);
+    await page.locator('#target-back').click();
     await page.locator('#target-close').click();
     await page.evaluate(()=>{state.page='settings';state.settingsTab='accounts';renderSettings();});
     // Settings account rows show one tag per machine instead of the a/b counts.
@@ -101,18 +112,19 @@ function fixture(){
     const saved=await page.evaluate(()=>targetsTest.calls.find(c=>c.method==='wakeups.save').params.task);
     assert.equal(saved.sourceId,'remote');assert.equal(saved.codexProfileId,'h2:b');
     await page.evaluate(()=>{targetsTest.linked=false;targetsTest.failRemote=true;AieyesAccountTargets.open('codex:a');});
-    const unbound=page.locator('#account-targets .list-row').filter({hasText:'144 服务器'});
-    await unbound.getByRole('button',{name:'完成关联',exact:true}).waitFor();
+    await page.locator('#account-targets [data-switch-source="remote"]').click();
+    await page.locator('#account-targets [data-switch-action="login"]').getByText('完成关联',{exact:true}).waitFor();
     await page.locator('#target-refresh:not([disabled])').waitFor();
-    assert.match(await unbound.innerText(),/正在使用/);
-    assert.match(await unbound.innerText(),/请先将账户档案关联到账户/);
+    assert.match(await page.locator('#account-targets .switch-preflight').innerText(),/正在使用/);
+    assert.match(await page.locator('#account-targets .switch-preflight').innerText(),/请先将账户档案关联到账户/);
     await page.screenshot({path:path.resolve(__dirname,'../.local/ui-previews/codex-target-unbound.png')});
-    await unbound.getByRole('button',{name:'完成关联',exact:true}).click();
+    await page.locator('#account-targets [data-switch-action="login"]').click();
     assert.deepEqual(await page.evaluate(()=>targetsTest.opened),['a','remote','login']);
     await page.locator('#target-close').click();
-    // One confirmed directory skips the chooser, without committing a switch.
-    await page.evaluate(()=>{targetsTest.onlyRemote=true;targetsTest.linked=true;targetsTest.failRemote=false;targetsTest.reconcileIssue=false;targetsTest.opened=null;AieyesAccountTargets.open('codex:b');});
-    await page.waitForFunction(()=>targetsTest.opened?.[2]==='switch');
+    // Stale completion callback from an earlier embedded login must not close a new switcher.
+    await page.evaluate(()=>{targetsTest.onlyRemote=false;targetsTest.linked=false;targetsTest.failRemote=false;targetsTest.reconcileIssue=false;targetsTest.opened=null;AieyesAccountTargets.open('codex:b');});
+    await page.locator('#account-targets [data-switch-source="local"]').click();
+    await page.locator('#account-targets [data-switch-action="login"]').click();
     assert.equal(await page.locator('#target-back').count(),1);
     await page.evaluate(()=>{targetsTest.oldCompletion=targetsTest.completed;return true;});
     await page.locator('#target-close').click();
@@ -121,14 +133,15 @@ function fixture(){
     assert(await page.locator('#account-targets').evaluate(el=>el.open),'stale completion must not close a new chooser');
     await page.locator('#target-close').click();
     // Returning from association preserves the entire wakeup editor, including unsaved text.
-    await page.evaluate(()=>{targetsTest.onlyRemote=false;state.page='settings';state.settingsTab='wakeups';renderSettings();});
+    await page.evaluate(()=>{targetsTest.onlyRemote=false;targetsTest.linked=false;state.page='settings';state.settingsTab='wakeups';renderSettings();});
     await page.locator('#wake-add:not([disabled])').click();
     await page.locator('#wake-account').selectOption('codex:b');
     await page.locator('#wake-source').selectOption('remote');
     await page.locator('#wake-model').fill('keep-model');
     await page.locator('[name=prompt]').fill('keep unsaved prompt');
     await page.locator('#wake-manage-account').click();
-    await page.locator('#account-targets .list-row').filter({hasText:'144 服务器'}).getByRole('button').click();
+    await page.locator('#account-targets [data-switch-source="local"]').click();
+    await page.locator('#account-targets [data-switch-action="login"]').click();
     await page.evaluate(()=>targetsTest.completed({kind:'bind'}));
     await page.waitForFunction(()=>!document.querySelector('#account-targets').open);
     assert(await page.locator('#editor').evaluate(el=>el.open));

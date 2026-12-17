@@ -191,9 +191,7 @@ extension AppModel {
                 next.serverAlerts = settingsDraft.serverAlerts
                 next.webhooks = settingsDraft.webhooks
                 next.quotaAutoResume = settingsDraft.quotaAutoResume
-                #if DEBUG
                 next.codexFailureAutoResume = settingsDraft.codexFailureAutoResume
-                #endif
                 next.historyShowDeletedAccounts = settingsDraft.historyShowDeletedAccounts
                 next.preciseCounting = settingsDraft.preciseCounting
                 next.hideFreeQuotaCards = settingsDraft.hideFreeQuotaCards
@@ -250,8 +248,7 @@ extension AppModel {
     }
     func setDeviceEnabled(_ id: String, enabled: Bool) async {
         var next = settings
-        if id == "local" { next.localDeviceEnabled = enabled }
-        else if let index = next.hosts.firstIndex(where: { $0.id == id }) { next.hosts[index].enabled = enabled }
+        next.setCollection(id, enabled: enabled)
         do { try await persistConfiguration(next) } catch { settingsMessage = error.localizedDescription }
     }
     func removeConfiguration(_ request: RemovalRequest) async {

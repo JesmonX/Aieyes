@@ -137,7 +137,8 @@ const settle=page=>page.evaluate(async()=>{
     // dashboard data must not replace an open standalone choice either.
     await page.setViewportSize({width:1294,height:840});
     await page.evaluate(()=>{state.page='settings';state.settingsTab='hosts';render();});await settle(page);
-    assert.deepEqual(await page.locator('.machine-row').first().locator('label').allTextContents(),['资源监控','Agent 采集']);
+    assert.deepEqual(await page.locator('.machine-row').first().locator('label').allTextContents(),['资源监控','额度监测']);
+    assert.deepEqual(await page.locator('.machine-row').first().locator('select[data-device-collection] option').allTextContents(),['仅保留历史','仅采集记录','采集记录并监控会话']);
     assert.equal(await page.evaluate(()=>Object.hasOwn(choiceSource,'value')),false,'removed controls release property hooks and listeners');
     await page.locator('[data-edit=host1]').click();
     await page.locator('#field-authMode-choice').click();await page.keyboard.press('ArrowDown');await page.keyboard.press('Escape');

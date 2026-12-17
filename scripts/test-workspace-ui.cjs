@@ -226,11 +226,9 @@ async function checkScopedViews(page) {
     const more=page.locator('.model-legend > details');
     assert.equal(await more.evaluate(el=>el.open),false);
     await more.locator('summary').click();
-    const yearTable=await page.locator('.heat-table').count();if(yearTable)await page.locator('.heat-table > summary').first().click();
     await page.evaluate(()=>{render();state.cost=true;render();});
     assert.equal((await topModels())[0],'legend-0');
     assert.equal(await more.evaluate(el=>el.open),true,'The remaining legend stays open across renders and metric changes');
-    if(yearTable)assert.equal(await page.locator('.heat-table').first().evaluate(el=>el.open),true,'Year table stays open');
     await page.evaluate(()=>{state.cost=!state.cost;render();});
     assert.match(await page.evaluate(()=>exactUsage({total:1234567,cost:1.234567,tokens:{}})),/1\.234567 USD/,'Exact details retain their precision');
     await page.evaluate(()=>changeFilters({model:'fixture',days:30}));
