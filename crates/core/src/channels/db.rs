@@ -167,10 +167,8 @@ fn channel_session_needs_write(
             return Ok(false);
         }
     }
-    if !changed && !process_changed && existing.as_ref().is_some_and(|e| observed_at - e.2 < 5) {
-        return Ok(false);
-    }
-    Ok(true)
+    let observed_recently = existing.as_ref().is_some_and(|e| observed_at - e.2 < 5);
+    Ok(changed || process_changed || !observed_recently)
 }
 
 pub(super) fn observe(store: &Store, snapshot: &Snapshot) -> Result<()> {

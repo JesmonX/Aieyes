@@ -284,15 +284,10 @@ fn session_needs_observe_write(db: &Connection, s: &LiveSession, observed_at: i6
             return Ok(false);
         }
     }
-    if !changed
-        && !process_changed
-        && existing
-            .as_ref()
-            .is_some_and(|(_, old_at, _)| observed_at - *old_at < 5)
-    {
-        return Ok(false);
-    }
-    Ok(true)
+    let observed_recently = existing
+        .as_ref()
+        .is_some_and(|(_, old_at, _)| observed_at - *old_at < 5);
+    Ok(changed || process_changed || !observed_recently)
 }
 
 /// Called by the session monitor lane. Stores metadata-only control identity; never reads prompts.
