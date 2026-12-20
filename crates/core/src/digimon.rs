@@ -2337,7 +2337,12 @@ mod tests {
                 assert_eq!(manifest.row_durations_ms[row].len(), 8);
             }
             assert_eq!(stage.working_extras.len(), 3);
-            assert!(stage.working_extras.iter().all(|(label, _)| *label != stage.tool));
+            assert!(
+                stage
+                    .working_extras
+                    .iter()
+                    .all(|(label, _)| *label != stage.tool)
+            );
             for row in [11, 12] {
                 assert_eq!(manifest.row_frames[row], 4);
                 assert_eq!(manifest.row_durations_ms[row].iter().sum::<u64>(), 1020);
