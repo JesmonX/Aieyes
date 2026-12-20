@@ -30,7 +30,7 @@ dependencies = [
 
 [[package]]
 name = "aieyes-core"
-version = "0.2.32"
+version = "0.2.33"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -70,7 +70,7 @@ dependencies = [
 
 [[package]]
 name = "aieyes-desktop"
-version = "0.2.32"
+version = "0.2.33"
 dependencies = [
  "aieyes-core",
  "base64 0.22.1",
