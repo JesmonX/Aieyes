@@ -92,6 +92,19 @@ class Queue:
 
 
 class NativeDatabaseTests(unittest.TestCase):
+    def test_optional_zcode_clocks_are_numeric_and_exclude_raw_usage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path=pathlib.Path(directory)/'db.sqlite'
+            create(path,'zcode')
+            with write_database(path) as db:
+                add(db,'zcode',1)
+                db.executescript("ALTER TABLE model_usage ADD COLUMN time_to_first_token_ms INTEGER; ALTER TABLE model_usage ADD COLUMN duration_ms INTEGER; ALTER TABLE model_usage ADD COLUMN raw_usage_json TEXT; UPDATE model_usage SET time_to_first_token_ms=300,duration_ms=1200,raw_usage_json='PRIVATE';")
+            queue=Queue()
+            queue.scan(path,'zcode')
+            row=queue.frames[0]['nativeRows'][0]['data']
+            self.assertEqual((row['ttft'],row['duration']),(300,1200))
+            self.assertNotIn('PRIVATE',json.dumps(queue.frames))
+
     def test_v2_fork_boundaries_preserve_new_requests_and_delegation(self):
         for boundary in ('before', 'through'):
             with self.subTest(boundary=boundary), tempfile.TemporaryDirectory() as directory:

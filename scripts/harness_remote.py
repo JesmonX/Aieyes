@@ -344,8 +344,14 @@ async function main(){
    }
    if(v.type!=='assistant/message')return;
    const source=d.message?.source||{},u=d.usage||{},usage={};
+   let streamBounds;
+   for(const part of Array.isArray(d.stream)?d.stream:[]){
+    if(!['text-chunks','tool-call-chunks','reasoning-chunks'].includes(part?.type))continue;
+    if(!Number.isSafeInteger(part.time0)||part.time0<(streamBounds?.[1]??0)||!Array.isArray(part.dt)||!part.dt.every(n=>Number.isSafeInteger(n)&&n>=0)){streamBounds=undefined;break;}
+    streamBounds=[streamBounds?.[0]??part.time0,part.dt.reduce((t,n)=>t+n,part.time0)];
+   }
    for(const k of ['inputTokens','outputTokens','cacheReadTokens','cacheWriteTokens','reasoningTokens','totalTokens']){const n=number(u[k]);if(n!==undefined)usage[k]=n;}
-   await emit({type:v.type,_aieyesInherited:seeded||(version===0&&number(v.seq)<legacySeed),harnessVersion:version,seq:number(v.seq),time:number(v.time),data:{turn:number(d.turn),step:number(d.step),message:{source:{kind:text(source.kind),provider:text(source.provider),model:text(source.model)}},usage}});return;
+   await emit({type:v.type,_aieyesInherited:seeded||(version===0&&number(v.seq)<legacySeed),harnessVersion:version,seq:number(v.seq),time:number(v.time),data:{streamBounds,turn:number(d.turn),step:number(d.step),message:{source:{kind:text(source.kind),provider:text(source.provider),model:text(source.model)}},usage}});return;
   }
   if(seeded)return;
   let kind={'turn/start':'start','step/start':'thinking','tool/call':'tool','tool/result':'output'}[v.type];

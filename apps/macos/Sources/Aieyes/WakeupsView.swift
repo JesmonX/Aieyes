@@ -3,6 +3,7 @@ import SwiftUI
 struct WakeupsView: View {
     @SurfaceModel var model: AppModel
     @StateObject private var store = WakeupsStore()
+    @State private var quickWake = false
     @State private var editing: WakeTask?
     @State private var removal: WakeRecord?
     @State private var runConfirm: WakeRecord?
@@ -16,6 +17,7 @@ struct WakeupsView: View {
                 }
                 HStack {
                     Button(L("新建任务")) { editing = WakeTask() }.buttonStyle(.aieyesTinted)
+                    Button(L("立即唤醒")) { quickWake = true }
                     Button(L("刷新列表")) { Task { await store.load() } }.disabled(store.loading)
                     if store.loading { ProgressView().controlSize(.small) }
                 }
@@ -27,6 +29,7 @@ struct WakeupsView: View {
             ForEach(store.records) { record in Section { taskCard(record) } }
         }.formStyle(AdaptiveGroupedFormStyle()).background(OverlayScrollStyle()).font(AppFont.body).disabled(model.installingUpdate).task { await store.load() }
         .updateOperation(L("定时唤醒任务"), active: !store.operating.isEmpty)
+        .sheet(isPresented: $quickWake) { QuickWakeView() }
         .sheet(item: $removal) { record in
             DangerConfirmation(title: record.deployment == nil ? L("删除任务草稿？") : L("移除自动任务？"), explanation: record.deployment == nil ? L("删除「") + record.task.name + L("」的任务草稿。") : L("将从目标机器移除「") + record.task.name + L("」的定时部署，后续自动唤醒会停止。运行历史保留。"), affected: [], confirmLabel: L("确认移除"), cancel: { removal = nil }, confirm: { removal = nil; store.perform(record.deployment == nil ? "delete" : "remove", record.id) })
         }
@@ -95,6 +98,103 @@ struct WakeupsView: View {
     }
 }
 
+private struct QuickWakeView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var groups: [[AccountTarget]] = []
+    @State private var locations: [String: String] = [:]
+    @State private var selected = Set<String>()
+    @State private var results: [String: String] = [:]
+    @State private var loading = true
+    @State private var running = false
+    @State private var error: String?
+    private let engine = EngineClient(configurationOnly: true, idleTimeout: 60)
+    private struct Response: Decodable { let model: String }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(L("立即唤醒")).font(AppFont.title)
+            Text(L("可跨 Agent 多选。每个账户自动选用模型发送一次短请求，可能消耗额度，不会创建定时任务。"))
+                .font(AppFont.secondary).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if loading { ProgressView().controlSize(.small) }
+            else if let error { ErrorNotice(message: error) }
+            else if groups.isEmpty { Text(L("暂无可唤醒账户，请检查登录和目录关联。")) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(groups.indices, id: \.self) { index in
+                        accountRow(groups[index])
+                        Divider()
+                    }
+                }
+            }
+            HStack {
+                if running { ProgressView().controlSize(.small) }
+                Spacer()
+                Button(L("关闭")) { dismiss() }.disabled(running)
+                Button(L("确认唤醒（{0}）", selected.count)) { run() }
+                    .buttonStyle(.aieyesTinted).disabled(running || selected.isEmpty)
+            }
+        }.padding(22).frame(width: 520, height: 460)
+        .interactiveDismissDisabled(running)
+        .updateOperation(L("立即唤醒"), active: running)
+        .task {
+            defer { loading = false }
+            do {
+                let rows: [AccountTarget] = try await engine.call("accounts.targets")
+                let eligible = rows.filter { $0.canWake && $0.canDraft != false && $0.nativeConnectionId == nil }
+                groups = Dictionary(grouping: eligible, by: \.accountKey).values.map { targets in
+                    targets.sorted { $0.machineId == "local" && $1.machineId != "local" }
+                }.sorted { $0[0].accountKey < $1[0].accountKey }
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func accountRow(_ rows: [AccountTarget]) -> some View {
+        let first = rows[0], key = first.accountKey
+        return VStack(alignment: .leading, spacing: 6) {
+            Toggle(isOn: Binding(get: { selected.contains(key) }, set: { checked in
+                if checked { selected.insert(key) } else { selected.remove(key) }
+            })) {
+                HStack {
+                    ProviderMark(provider: first.provider, size: 16)
+                    Text(Format.provider(first.provider) + " · " + first.accountName)
+                }
+            }.toggleStyle(.checkbox)
+            if rows.count > 1 {
+                Picker(L("运行位置"), selection: Binding(get: { locations[key] ?? first.id }, set: {
+                    locations[key] = $0
+                    results[key] = nil
+                })) {
+                    ForEach(rows) { Text($0.wakeupLocationLabel).tag($0.id) }
+                }
+            } else {
+                Text(first.wakeupLocationLabel).font(AppFont.secondary).foregroundStyle(.secondary)
+            }
+            if let result = results[key] { Text(result).font(AppFont.secondary).textSelection(.enabled) }
+        }.disabled(running)
+    }
+
+    private func run() {
+        running = true
+        let batch = groups.filter { selected.contains($0[0].accountKey) }
+        for rows in batch { results[rows[0].accountKey] = nil }
+        Task { @MainActor in
+            defer { running = false }
+            for rows in batch {
+                let key = rows[0].accountKey
+                let target = rows.first { $0.id == locations[key] } ?? rows[0]
+                var params: [String: Any] = ["accountKey": key, "sourceId": target.sourceId]
+                if let profile = target.profileId { params["profileId"] = profile }
+                results[key] = L("运行中")
+                do {
+                    let result: Response = try await engine.call("wakeups.runNow", params: params)
+                    results[key] = L("已完成") + " · " + result.model
+                    selected.remove(key)
+                } catch { results[key] = error.localizedDescription }
+            }
+        }
+    }
+}
+
 struct WakeEditor: View {
     @ObservedObject var model: AppModel
     @State var task: WakeTask
@@ -116,7 +216,7 @@ struct WakeEditor: View {
     @State private var error: String?
     private let engine = EngineClient(configurationOnly: true, idleTimeout: 60)
     private var sources: [AgentSource] { model.settings.sources.filter { !$0.unbound && (!$0.accountId.isEmpty || $0.managedHomeId != nil) && CoreContract.wakeupProviders.contains($0.provider) } }
-    private var efforts: [String] { capabilities?.models.first { $0.id == task.model }?.efforts ?? capabilities?.efforts ?? ["low","medium","high","xhigh","max","ultra"] }
+    private var efforts: [String] { capabilities?.models.first { $0.id == task.model }?.efforts ?? capabilities?.efforts ?? (selectedProvider == "antigravity" ? ["none","low","medium","high","xhigh","max"] : ["low","medium","high","xhigh","max","ultra"]) }
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
         let _ = interfaceLanguage;

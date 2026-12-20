@@ -413,7 +413,7 @@ def parse_agy_models(output):
         if not re.fullmatch('[a-zA-Z0-9._/-]+', identifier):
             continue
         suffix = identifier.rsplit('-', 1)[-1]
-        efforts = [suffix] if suffix in ('low', 'medium', 'high', 'xhigh', 'max') else []
+        efforts = [suffix] if suffix in ('none', 'low', 'medium', 'high', 'xhigh', 'max') and '-' in identifier else []
         models.append({'id': identifier, 'efforts': efforts, 'defaultEffort': efforts[0] if efforts else None})
     return models
 
@@ -451,6 +451,26 @@ def auth(m):
             raise ValueError('目标 agy CLI 未提供订阅额度')
 
 
+def agy_native_id(models, model, effort):
+    def split(identifier):
+        base, _, suffix = identifier.rpartition('-')
+        if base and not base.endswith('/') and not identifier.startswith('antigravity-unknown-') and suffix in ('none','low','medium','high','xhigh','max'):
+            return base, suffix
+        return identifier, None
+    base, suffix = split(model)
+    target = effort or suffix
+    fallback = None
+    for row in models:
+        name, level = split(row['id'])
+        if name != base:
+            continue
+        if level == target:
+            return row['id']
+        if not target and not fallback:
+            fallback = row['id']
+    return fallback
+
+
 def probe(m):
     m = resolve(m)
     help_text = call(m, ['--help'], include_stderr=True)
@@ -474,7 +494,10 @@ def probe(m):
         else:
             output = call(m, ['models'])
         models = parse_agy_models(output)
-    if m.get('model') and models:
+    if m.get('model') and models and m['provider'] in ('agy','antigravity'):
+        if not agy_native_id(models, m['model'], m.get('effort')):
+            raise ValueError('所选模型或 effort 当前不可用')
+    elif m.get('model') and models:
         selected = next((r for r in models if r['id'] == m['model']), None)
         if not selected or (m.get('effort') and m['effort'] not in selected['efforts']):
             raise ValueError('所选模型或 effort 当前不可用')
@@ -536,7 +559,7 @@ def identity_evidence(m, output='', complete=False):
     return dict(sourceId=m.get('sourceId', ''), provider=m.get('provider', ''), configPath=m.get('configPath', ''), sessionIds=sorted(ids), complete=complete or bool(ids))
 
 
-def tick(root, manual=None):
+def tick(root, manual=None, immediate=None):
     private_dir(root)
     db = sqlite3.connect(str(root / 'runner.sqlite'), timeout=3)
     db.executescript('CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY,task TEXT,occurrence TEXT UNIQUE,started INTEGER,ended INTEGER,status TEXT,model TEXT,effort TEXT); CREATE TABLE IF NOT EXISTS leases(account TEXT PRIMARY KEY,expires INTEGER); CREATE TABLE IF NOT EXISTS run_diagnostics(run_id INTEGER PRIMARY KEY,stage TEXT,code TEXT,message TEXT);')
@@ -544,8 +567,8 @@ def tick(root, manual=None):
     local = datetime.datetime.now()
     slot = local.strftime('%H:%M')
     jobs = []
-    for path in sorted((root / 'tasks').glob('*.json')):
-        m = json.loads(path.read_text())
+    manifests = [immediate] if immediate else (json.loads(path.read_text()) for path in sorted((root / 'tasks').glob('*.json')))
+    for m in manifests:
         if manual and m['id'] != manual:
             continue
         if not manual and (not m['enabled'] or slot not in m['times'] or datetime.datetime.now().strftime('%H:%M') != slot):
@@ -618,6 +641,11 @@ def tick(root, manual=None):
         finally:
             db.close()
 
+        if immediate and detail:
+            raise ValueError(detail[1])
+
+    if immediate and not jobs:
+        raise ValueError('同账户任务运行中，已跳过')
     if jobs:
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(jobs)) as pool:
             list(pool.map(execute, jobs))
@@ -772,15 +800,25 @@ def manage(request):
     if action == 'probe':
         return probe(request['manifest'])
     base = pathlib.Path.home() / '.local/share/aieyes-wakeups'
-    if action == 'deploy':
+    if action in ('deploy', 'runNow'):
         namespace = request['namespace']
         if not re.fullmatch('[a-f0-9]{20}', namespace):
             raise ValueError('部署 ID 无效')
+        if action == 'runNow':
+            m = resolve(request['manifest'])
+            if not re.fullmatch('wake-[a-f0-9]{20}', m['id']):
+                raise ValueError('任务 ID 无效')
+            tick(base / namespace, m['id'], immediate=m)
+            return {'model': m['model']}
         if sys.platform != 'linux':
             raise ValueError('SSH 自动部署当前支持 Linux 服务器')
         root = base / namespace
         m = resolve(request['manifest'])
-        probe(m)
+        info = probe(m)
+        if m['provider'] in ('agy','antigravity') and info['models']:
+            native = agy_native_id(info['models'], m['model'], m.get('effort'))
+            index = len(m['args']) - m['args'][::-1].index('--model')
+            m['args'][index] = native
         with scheduler_lock(base):
             return install(root, m, request)
     root = pathlib.Path(os.path.expanduser(request['root']))

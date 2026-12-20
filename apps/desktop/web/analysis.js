@@ -98,6 +98,7 @@ function heatTooltipNode() {
   return heatTooltipEl;
 }
 function hideHeatTooltip(immediate = false) {
+  document.querySelectorAll('.health-grid [data-guide]').forEach(line => line.setAttribute('visibility','hidden'));
   clearTimeout(heatTooltipHideTimer);
   if (!heatTooltipEl || heatTooltipEl.hidden) return;
   if (immediate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
@@ -143,17 +144,22 @@ function heatTooltipContent(day, level) {
 }
 function showHeatTooltip(cell, day) {
   if (!day || !cell?.isConnected) {hideHeatTooltip(true);return;}
+  showAnalysisTooltip(cell.getBoundingClientRect(), heatTooltipContent(day, Number(cell.dataset.heatLevel || 0)));
+}
+function showAnalysisTooltip(box, html, health = false) {
   clearTimeout(heatTooltipHideTimer);
   const tip = heatTooltipNode();
-  tip.innerHTML = heatTooltipContent(day, Number(cell.dataset.heatLevel || 0));
+  tip.classList.toggle('health-tip', health);
+  tip.innerHTML = html;
   tip.hidden = false;
   if (typeof tip.showPopover === 'function' && !tip.matches(':popover-open')) tip.showPopover();
-  const box = cell.getBoundingClientRect(), rect = tip.getBoundingClientRect(), edge = 10, gap = 10;
+  const rect = tip.getBoundingClientRect(), edge = 10, gap = 10;
   const above = box.top - gap - rect.height >= edge;
   const top = above ? box.top - gap - rect.height : Math.min(window.innerHeight - rect.height - edge, box.bottom + gap);
-  const left = Math.min(Math.max(edge, box.left + box.width / 2 - rect.width / 2), window.innerWidth - rect.width - edge);
+  const anchor = health ? (box.left > window.innerWidth / 2 ? box.left - rect.width - gap : box.left + gap) : box.left + box.width / 2 - rect.width / 2;
+  const left = Math.min(Math.max(edge, anchor), window.innerWidth - rect.width - edge);
   tip.style.left = `${Math.round(left)}px`;
-  tip.style.top = `${Math.round(Math.max(edge, top))}px`;
+  tip.style.top = `${Math.round(Math.max(edge, health ? Math.min(box.top - rect.height / 2, window.innerHeight - rect.height - edge) : top))}px`;
   tip.dataset.side = above ? 'top' : 'bottom';
   tip.dataset.show = 'true';
 }
@@ -284,4 +290,162 @@ function showUsageDay(day, dayIndex = -1, metricCost = state.cost) {
   dialog.querySelectorAll('[data-day-metric]').forEach((btn) => {
     btn.onclick = () => showUsageDay(day, idx, btn.dataset.dayMetric === 'true');
   });
+}
+
+// Independent of the usage date range. Empty agent rows pool the raw observations.
+const healthView = { active: false, agent: '', model: null };
+function analysisSwitch() {
+  return `<div class="metric-picker" role="group" aria-label="${AieyesI18n.t("用量分析")}"><button data-health="off" aria-pressed="${!healthView.active}">${AieyesI18n.t("使用概览")}</button><button data-health="on" aria-pressed="${healthView.active}">${AieyesI18n.t("模型状况")}</button></div>`;
+}
+function bindAnalysisSwitch() {
+  document.querySelectorAll('[data-health]').forEach(button => button.onclick = () => {
+    healthView.active = button.dataset.health === 'on';
+    renderAnalysis();
+  });
+}
+function healthCalculating() {
+  return Boolean(state.dashboardPending || state.refreshState.scan?.busy);
+}
+function updateHealthStatus() {
+  const status = $('#health-calculating');
+  if (!status) return;
+  const busy = healthCalculating();
+  status.hidden = !busy;
+  document.querySelectorAll('[data-health-empty]').forEach(node => node.hidden = busy);
+}
+function renderModelHealth(report = {}) {
+  hideHeatTooltip(true);
+  const {days = [], rows = []} = report;
+  const agents = [...new Set(rows.map(r => r.agent).filter(Boolean))];
+  if (healthView.agent && !agents.includes(healthView.agent)) { healthView.agent = ''; healthView.model = null; }
+  const data = rows.filter(r => r.agent === healthView.agent);
+  const models = [...new Set(data.map(r => r.model))].sort();
+  if (healthView.model && !models.includes(healthView.model)) healthView.model = null;
+  const selectedModel = healthView.model ?? report.defaultModels?.[healthView.agent]
+    ?? models.find(m => m.toLowerCase() !== 'codex-auto-review') ?? '';
+  const visible = data.filter(r => !selectedModel || r.model === selectedModel);
+  $('#content').innerHTML = `<div class="filters">${analysisSwitch()}
+    <select id="health-agent" aria-label="Agent">${option('', AieyesI18n.t("全部 Agent"), healthView.agent)}${agents.map(a => option(a, providers[a] ?? a, healthView.agent)).join('')}</select>
+    <select id="health-model" aria-label="${AieyesI18n.t("模型")}">${option('', AieyesI18n.t("全部模型"), selectedModel)}${models.map(m => option(m, modelName(m), selectedModel)).join('')}</select>
+    <span class="muted">${AieyesI18n.t("最近 30 天")}</span>
+    <span id="health-calculating" role="status" hidden>${AieyesI18n.t("计算中…")}</span></div>
+    <div class="card actions" role="alert" id="analysis-query-error" hidden></div>
+    <div class="model-key">${models.filter(m => !selectedModel || selectedModel === m).map(m => `<span><i style="background:${color(m)}"></i> ${escapeHTML(modelName(m))}</span>`).join('')}</div>
+    <div class="health-legend muted tiny">
+      <span><i class="median"></i>P50</span>
+      <span><i class="mean"></i>${AieyesI18n.t("平均值")}</span>
+      <span><i class="inner-band"></i>${AieyesI18n.t("P25–P75（纵轴范围）")}</span>
+      <span><i class="outer-band"></i>P10–P90</span>
+      <span><b aria-hidden="true">▲▼</b>${AieyesI18n.t("越界均值")}</span>
+      <span><i class="gap"></i>${AieyesI18n.t("无样本日期")}</span>
+    </div>
+    <div class="card"><h2>${AieyesI18n.t("输出速度")} · tok/s</h2><div id="health-speed"></div></div>
+    <div class="card"><h2>${AieyesI18n.t("首个 Token 等待时间")} · TTFT (s)</h2><div id="health-ttft"></div></div>
+    ${visible.some(r => r.throughput) ? `<div class="card"><h2>${AieyesI18n.t("含等待速度")} · tok/s</h2><div id="health-throughput"></div></div>` : ''}`;
+  bindAnalysisSwitch();
+  $('#health-agent').onchange = e => {healthView.agent = e.target.value; healthView.model = null; renderAnalysis();};
+  $('#health-model').onchange = e => {healthView.model = e.target.value; renderAnalysis();};
+  for (const metric of ['speed','ttft']) healthPlot($('#health-' + metric), days, visible, metric);
+  if ($('#health-throughput')) healthPlot($('#health-throughput'), days, visible, 'throughput');
+  updateHealthStatus();
+  window.AieyesMotion?.didRender('analysis');
+}
+function healthPlot(root, days, rows, metric) {
+  const series = new Map();
+  let bottom = Infinity, top = 0, selected = 0;
+  for (const row of rows) {
+    const s = row[metric], index = days.indexOf(row.day);
+    if (!s || index < 0) continue;
+    if (!series.has(row.model)) series.set(row.model, []);
+    series.get(row.model).push({index, s});
+    selected = Math.max(selected, index);
+    bottom = Math.min(bottom, s.p25);
+    top = Math.max(top, s.p75);
+  }
+  const empty = AieyesI18n.t("暂无有效计时样本");
+  if (!series.size) {root.innerHTML = `<p class="muted" data-health-empty>${empty}</p>`; return;}
+  if (top === bottom) {
+    const pad = Math.max(metric === 'ttft' ? 20 : .2, bottom * .05);
+    bottom = Math.max(0, bottom - pad);
+    top += pad;
+  }
+  const span = top - bottom;
+  const tick = f => bottom + span * f;
+  const tickDigits = Math.min(6, Math.max(metric === 'ttft' ? 2 : 1, Math.ceil(-Math.log10(span / 4 / (metric === 'ttft' ? 1000 : 1)))));
+  const overflow = v => v > top ? 1 : v < bottom ? -1 : 0;
+  const fmt = (raw, axis = false) => {
+    const value = metric === 'ttft' ? raw / 1000 : raw;
+    const digits = axis ? tickDigits : metric === 'ttft' && value < 1 ? 2 : 1;
+    return value.toLocaleString(AieyesI18n.locale, {minimumFractionDigits: digits, maximumFractionDigits: digits});
+  };
+  const x = i => i * 1000 / (days.length - 1), y = v => 192 - 184 * ((Math.max(bottom, Math.min(v,top)) - bottom) / span);
+  const line = (a,b,key) => `<line x1="${x(a.index)}" x2="${x(b.index)}" y1="${y(a.s[key])}" y2="${y(b.s[key])}" data-stat="${key}" stroke="currentColor" stroke-opacity="${key === 'mean' ? 0.64 : 1}" stroke-width="${key === 'p50' ? 2.6 : 1}" ${b.index-a.index>1 ? 'stroke-dasharray="4 4"' : ''}/>`;
+  let svg = '';
+  for (const [model, points] of series) {
+    points.sort((a,b) => a.index-b.index);
+    svg += `<g style="color:${color(model)}" fill="currentColor">`;
+    for (const [i,b] of points.entries()) {
+      const a = points[i-1];
+      if (a) {
+        if (b.index === a.index+1) {
+          for (const [lo,hi,opacity] of [['p10','p90',.09],['p25','p75',.17]]) {
+            svg += `<polygon opacity="${opacity}" points="${x(a.index)},${y(a.s[lo])} ${x(a.index)},${y(a.s[hi])} ${x(b.index)},${y(b.s[hi])} ${x(b.index)},${y(b.s[lo])}"/>`;
+          }
+        }
+        if (overflow(a.s.mean) * overflow(b.s.mean) <= 0) svg += line(a,b,'mean');
+        svg += line(a,b,'p50');
+      }
+      const direction = overflow(b.s.mean);
+      svg += direction
+        ? `<path data-overflow="${direction}" transform="translate(${x(b.index)} ${y(b.s.mean)}) scale(1 ${direction})" d="M-6,-1 L0,-8 L6,-1 Z"/>`
+        : `<circle cx="${x(b.index)}" cy="${y(b.s.mean)}" r="2" opacity=".64"/>`;
+      svg += `<circle cx="${x(b.index)}" cy="${y(b.s.p50)}" r="3"/>`;
+    }
+    svg += '</g>';
+  }
+  root.innerHTML = `<div class="health-grid"><div class="health-scale">${[1,.75,.5,.25,0].map(f => `<span>${fmt(tick(f),true)}</span>`).join('')}</div>
+    <div><svg tabindex="0" aria-label="${metric === 'ttft' ? 'TTFT (s)' : 'tok/s'}" viewBox="0 0 1000 200" preserveAspectRatio="none">${[0,.25,.5,.75,1].map(f => `<line x2="1000" y1="${y(tick(f))}" y2="${y(tick(f))}" stroke="var(--border)"/>`).join('')}${svg}<line data-guide visibility="hidden" y2="200" stroke="var(--muted)"/></svg>
+    <div class="health-axis">${[0,6,12,18,24,29].map(i => `<span style="left:${x(i)/10}%">${days[i].slice(5)}</span>`).join('')}</div></div></div>`;
+  const plot = root.querySelector('svg'), guide = root.querySelector('[data-guide]');
+  function show(i, pointerY) {
+    selected = Math.min(days.length-1, Math.max(0, i));
+    const box = plot.getBoundingClientRect();
+    const left = box.left + x(selected) * box.width / 1000;
+    const topY = pointerY ?? box.top + box.height / 2;
+    guide.setAttribute('visibility', 'visible');
+    guide.setAttribute('x1', x(selected)); guide.setAttribute('x2', x(selected));
+    const active = [];
+    for (const [model, points] of series) {
+      const s = points.find(p => p.index === selected)?.s;
+      if (!s) continue;
+      const distance = Math.min(...[s.mean,s.p50].map(v => Math.abs(box.top + y(v) * box.height / 200 - topY)));
+      active.push({model,s,distance});
+    }
+    active.sort((a,b) => a.distance - b.distance);
+    const details = active.slice(0,3).map(({model,s},index) => {
+      const figures = ['min','p10','p25','p75','p90','p95','p99','max'].map(k =>
+        `<div><span>${k.toUpperCase()}</span><strong>${fmt(s[k])}</strong></div>`).join('');
+      return `<div class="heat-tip-models">
+        <div class="heat-tip-model"><i style="background:${color(model)}"></i><span>${escapeHTML(modelName(model))}</span><b>n=${s.n}</b></div>
+        <div class="health-means"><b>P50 ${fmt(s.p50)}</b><span class="muted">${s.mean > top ? '▲ ' : s.mean < bottom ? '▼ ' : ''}${AieyesI18n.t("平均值")} ${fmt(s.mean)}</span></div>
+        ${index ? '' : `<div class="heat-tip-kpi">${figures}</div>`}</div>`;
+    }).join('');
+    const day = days[selected];
+    const extra = active.length > 3 ? `<div class="heat-tip-more">${AieyesI18n.t("另有 {0} 个模型",active.length-3)}</div>` : '';
+    const html = `<div class="heat-tip-head"><strong>${escapeHTML(day)} <small>${escapeHTML(heatWeekdayShort(day))}</small></strong>
+      <span>${metric === 'ttft' ? 'TTFT (s)' : 'tok/s'}</span></div>${details || (healthCalculating() ? AieyesI18n.t("计算中…") : empty)}${extra}`;
+    showAnalysisTooltip({left, top: topY, bottom: topY, width: 0}, html, true);
+    plot.setAttribute('aria-describedby','heat-tooltip');
+  }
+  plot.onpointermove = plot.onclick = e => {
+    const box = plot.getBoundingClientRect();
+    show(Math.round((e.clientX-box.left)/box.width*(days.length-1)), e.clientY);
+  };
+  plot.onpointerleave = plot.onblur = () => {
+    plot.removeAttribute('aria-describedby');
+    hideHeatTooltip(true);
+  };
+  plot.onkeydown = e => {
+    if (['ArrowLeft','ArrowRight'].includes(e.key)) {e.preventDefault(); show(selected + (e.key === 'ArrowLeft' ? -1 : 1));}
+  };
 }

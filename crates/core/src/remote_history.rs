@@ -363,6 +363,9 @@ fn apply_batch(
             state.inherited_usage = row["_aieyesInherited"] == true;
         }
         let parsed = usage::parse(source, &mut state, row);
+        if source.provider == "codex" {
+            crate::model_health::observe(&store.db, &mut state, row)?;
+        }
         store.record_codex_history(source, &state, row, parsed.as_ref())?;
         if state.first_inherited_count && row["inheritedHistory"].is_object() {
             crate::codex_history::seed(
@@ -378,6 +381,8 @@ fn apply_batch(
                 crate::harness_history::put(store, &event, row, prices, settings)?
             } else if matches!(source.provider.as_str(), "pi" | "omp") {
                 crate::pi_history::put(store, &event, &state, prices, settings)?
+            } else if matches!(source.provider.as_str(), "codex" | "copilot") {
+                store.put_event_inner(&event, prices, settings, None, Some((&mut state, row)))?
             } else {
                 store.put_event(&event, prices, settings)?
             }

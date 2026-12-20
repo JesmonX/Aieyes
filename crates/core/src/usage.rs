@@ -4,26 +4,29 @@ use serde_json::Value;
 
 pub const PARSER_VERSION: u32 = 7;
 pub fn parser_version(provider: &str) -> u32 {
+    if matches!(provider, "custom" | "zcode") {
+        return 8;
+    }
     if provider == "codex" {
-        return 12;
+        return 13;
     }
     if provider == "codebuddy" {
         return 12;
     }
     if provider == "copilot" {
-        return 8; // Replay local and SSH cursors for legacy shutdown counters.
+        return 10; // Replay native TTFT, duration and inter-token latency.
     }
     if provider == "kimi" {
         return 10;
     }
     if crate::opencode::family(provider) {
-        return 9;
+        return 10;
     }
     if crate::qoder_family::is_qoder(provider) {
-        return 14;
+        return 15;
     }
     if provider == "deepseek-harness" {
-        return 11;
+        return 12;
     }
     if matches!(provider, "pi" | "omp") {
         return 9;
@@ -32,13 +35,13 @@ pub fn parser_version(provider: &str) -> u32 {
         return 9;
     }
     if provider == "antigravity" {
-        return 9;
+        return 11;
     }
     if provider == "workbuddy" {
         return 9;
     }
     if provider == "grok" {
-        9
+        10
     } else {
         PARSER_VERSION
     }
@@ -201,6 +204,7 @@ pub(crate) fn request_timing(
         duration_ms,
         evidence: evidence.into(),
         request_id,
+        ..Default::default()
     })
 }
 
@@ -469,6 +473,32 @@ fn parse_claude(source: &Source, state: &mut ParseState, v: &Value) -> Option<Us
         return None;
     }
     if crate::qoder_family::is_qoder(&source.provider) {
+        // Qoder writes several assistant blocks per response, with usage only
+        // on the last. Follow the explicit parent chain within one message ID.
+        if let (Some(session), Some(uuid)) = (
+            v["sessionId"].as_str().filter(|s| !s.is_empty()),
+            v["uuid"].as_str().filter(|s| !s.is_empty()),
+        ) {
+            if v["type"] == "user"
+                && let Some(ms) = precise_millis(&v["timestamp"])
+            {
+                remember_request(state, format!("input:{session}:{uuid}"), ms);
+            } else if v["type"] == "assistant"
+                && v["isApiErrorMessage"] != true
+                && let (Some(parent), Some(msg)) =
+                    (v["parentUuid"].as_str(), v["message"]["id"].as_str())
+                && let Some(&ms) = state
+                    .request_starts
+                    .get(&format!("input:{session}:{parent}"))
+                    .or_else(|| {
+                        state
+                            .request_starts
+                            .get(&format!("block:{session}:{msg}:{parent}"))
+                    })
+            {
+                remember_request(state, format!("block:{session}:{msg}:{uuid}"), ms);
+            }
+        }
         // Qoder CLI 1.1.83–1.1.90 echoes the gateway's `"auto"` in assistant
         // `message.model` even for explicitly selected models. Track the
         // concrete model key written on `runtime-config` and `user` turns;
@@ -632,6 +662,18 @@ fn parse_claude(source: &Source, state: &mut ParseState, v: &Value) -> Option<Us
     });
     if crate::qoder_family::is_qoder(&source.provider) {
         parsed.raw_tokens = Some(raw_tokens);
+        if let (Some(uuid), Some(end)) = (v["uuid"].as_str(), precise_millis(&v["timestamp"]))
+            && let Some(&start) = state
+                .request_starts
+                .get(&format!("block:{}:{id}:{uuid}", state.session_id))
+        {
+            parsed.output_timing = request_timing(
+                start,
+                end,
+                "qoder-input-response-v1",
+                format!("{}:{id}", state.session_id),
+            );
+        }
     }
     Some(parsed)
 }
@@ -685,6 +727,24 @@ pub(crate) fn parse_normalized(
         parsed.output_timing = serde_json::from_value::<OutputTiming>(v["requestTiming"].clone())
             .ok()
             .filter(|t| t.duration_ms > 0 && t.evidence == "antigravity-request-v1");
+    }
+    // Explicit per-request measurements in standard JSONL exports. Bind
+    // identity to this row rather than trusting an arbitrary request label.
+    if v["requestTiming"]["evidence"] == "native-stream-v1" {
+        let t = &v["requestTiming"];
+        let elapsed = t["durationMs"].as_u64().unwrap_or(0);
+        let valid = |n: &u64| elapsed == 0 || *n <= elapsed;
+        let wait = t["ttftMs"].as_u64().filter(valid);
+        let stream = t["streamMs"].as_u64().filter(valid).filter(|n| *n > 0);
+        if wait.is_some() || stream.is_some() || elapsed > 0 {
+            parsed.output_timing = Some(OutputTiming {
+                duration_ms: elapsed,
+                request_id: parsed.id.clone(),
+                evidence: "native-stream-v1".into(),
+                ttft_ms: wait,
+                stream_ms: stream,
+            });
+        }
     }
     parsed.interval_start = timestamp(&v["intervalStart"]);
     parsed.interval_evidence = v["intervalEvidence"].as_str().unwrap_or("").into();

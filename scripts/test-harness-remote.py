@@ -62,9 +62,11 @@ class HarnessProjection(unittest.TestCase):
             rows=[json.loads(line) for line in FIXTURE.read_text().splitlines()]
             for row in rows:row.update(content='PRIVATE_PROMPT',headers={'Authorization':'PRIVATE_KEY'})
             rows[3]['data']['message']['content']=[dict(type='text',text='PRIVATE_RESPONSE')]
+            rows[3]['data']['stream']=[dict(type='text-chunks',time0=100,dt=[20,30],texts=['PRIVATE_OUTPUT'])]
             data=[(json.dumps(row)+'\n').encode() for row in rows];plain.write_bytes(b''.join(data));packed.write_bytes(b''.join(compressed(line) for line in data))
             before=packed.read_bytes();one=list(h.project(plain,'history'));two=list(h.project(packed,'history'))
             self.assertEqual(one,two);self.assertNotIn('PRIVATE_',json.dumps(two));self.assertEqual(packed.read_bytes(),before)
+            self.assertEqual(next(r for r in two if r.get('type') == 'assistant/message')['data']['streamBounds'],[100,150])
             self.assertEqual(next(r for r in two if r.get('type') == 'assistant/message')['data']['usage']['inputTokens'],5621)
             self.assertTrue(any(r.get('type') == 'step/start' for r in two), 'History retains request-start timing without content')
             self.assertEqual([r['kind'] for r in h.session(packed,{})['events']],['identity','start','thinking','complete'])

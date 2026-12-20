@@ -5340,5 +5340,20 @@ globalThis.AieyesMessages = {
   "额度监测": "Quota monitoring",
   "额度监测 · {0}": "Quota monitoring · {0}",
   "仅采集记录时同步日志，不监控会话。额度监测、资源监控和定时唤醒独立运行。": "Records only syncs logs without monitoring live sessions. Quota monitoring, resource monitoring and scheduled wakeups run independently.",
-  "关联账户并开启对应机器的额度监测": "Link the account and enable quota monitoring on its machine"
+  "关联账户并开启对应机器的额度监测": "Link the account and enable quota monitoring on its machine",
+  "立即唤醒": "Wake now",
+  "确认唤醒（{0}）": "Wake selected ({0})",
+  "暂无可唤醒账户，请检查登录和目录关联。": "No eligible accounts. Check sign-ins and linked directories.",
+  "可跨 Agent 多选。每个账户自动选用模型发送一次短请求，可能消耗额度，不会创建定时任务。": "Select accounts across agents. Each account sends one short request using an automatically selected model. This may use quota. No schedule will be created.",
+  "未找到可用的唤醒模型": "No model is available for wake-up.",
+  "模型状况": "Model performance",
+  "输出速度": "Output speed",
+  "首个 Token 等待时间": "Time to first token",
+  "暂无有效计时样本": "No valid timing samples",
+  "含等待速度": "Throughput including wait",
+  "平均值": "Mean",
+  "计算中…": "Calculating…",
+  "P25–P75（纵轴范围）": "P25–P75 (axis range)",
+  "越界均值": "Off-scale mean",
+  "无样本日期": "Missing days"
 };

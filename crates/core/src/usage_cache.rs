@@ -62,6 +62,18 @@ impl Memory {
 }
 
 pub(crate) fn setup(db: &Connection) -> Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    db.create_scalar_function(
+        "usage_model",
+        2,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            Ok(
+                crate::providers::model_key(ctx.get_raw(0).as_str()?, ctx.get_raw(1).as_str()?)
+                    .to_owned(),
+            )
+        },
+    )?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS usage_day_revision(bucket INTEGER PRIMARY KEY,revision INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS usage_day_cache(cache_key TEXT PRIMARY KEY,start INTEGER NOT NULL,end INTEGER NOT NULL,version TEXT NOT NULL,valid_until INTEGER NOT NULL,payload TEXT NOT NULL,bytes INTEGER NOT NULL,accessed INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS usage_cache_access ON usage_day_cache(accessed);")?;
@@ -232,7 +244,7 @@ pub(crate) fn date_bounds(store: &Store, f: &Filter, summary: bool) -> Result<Da
                     .map(|s| &s.id)
                     .collect::<Vec<_>>(),
             )?;
-            let first: Option<i64> = store.db.query_row("SELECT MIN(stamp) FROM events e WHERE stamp<=?1 AND (?2 IS NULL OR (CASE WHEN provider='codex' AND json_extract(payload,'$.agent')='chatgpt-work' THEN 'chatgpt-work' ELSE provider END)=?2 OR provider=?7) AND (?3 IS NULL OR (?3='' AND EXISTS(SELECT 1 FROM event_sources es WHERE es.event_id=e.id AND es.source_id IN (SELECT value FROM json_each(?6)))) OR (account_id=?3 AND NOT EXISTS(SELECT 1 FROM event_sources es WHERE es.event_id=e.id AND es.source_id IN (SELECT value FROM json_each(?6))))) AND (?4 IS NULL OR EXISTS(SELECT 1 FROM event_sources es WHERE es.event_id=e.id AND es.source_id=?4)) AND (?5 IS NULL OR model=?5)", params![now(), f.provider, f.account_id, f.source_id, f.model, shared, f.usage_provider_alias()], |r| r.get(0))?;
+            let first: Option<i64> = store.db.query_row("SELECT MIN(stamp) FROM events e WHERE stamp<=?1 AND (?2 IS NULL OR (CASE WHEN provider='codex' AND json_extract(payload,'$.agent')='chatgpt-work' THEN 'chatgpt-work' ELSE provider END)=?2 OR provider=?7) AND (?3 IS NULL OR (?3='' AND EXISTS(SELECT 1 FROM event_sources es WHERE es.event_id=e.id AND es.source_id IN (SELECT value FROM json_each(?6)))) OR (account_id=?3 AND NOT EXISTS(SELECT 1 FROM event_sources es WHERE es.event_id=e.id AND es.source_id IN (SELECT value FROM json_each(?6))))) AND (?4 IS NULL OR EXISTS(SELECT 1 FROM event_sources es WHERE es.event_id=e.id AND es.source_id=?4)) AND (?5 IS NULL OR usage_model(provider,model)=?5)", params![now(), f.provider, f.account_id, f.source_id, f.model_key(), shared, f.usage_provider_alias()], |r| r.get(0))?;
             (
                 first
                     .and_then(|stamp| Local.timestamp_opt(stamp, 0).single())
@@ -290,7 +302,7 @@ pub(crate) fn read(store: &Store, f: &Filter, summary: bool) -> Result<(Dashboar
     shared.sort();
     let shared_json = serde_json::to_string(&shared)?;
     let scope = hash(&serde_json::to_string(&(
-        "usage-v6-agy-pricing-gaps",
+        "usage-v7-agy-model-identity",
         &f.provider,
         &f.account_id,
         &f.source_id,
@@ -394,10 +406,11 @@ pub(crate) fn read(store: &Store, f: &Filter, summary: bool) -> Result<(Dashboar
                 }
                 let cost: f64 = row.get(1)?;
                 let covered: u64 = row.get(2)?;
-                let entry = data.entry(e.model.clone()).or_default();
+                let model = crate::providers::model_key(&e.provider, &e.model);
+                let entry = data.entry(model.to_owned()).or_default();
                 let a = &mut entry.usage;
                 a.add_native_credits(&e);
-                a.key = e.model;
+                a.key = model.to_owned();
                 a.tokens.add(&e.tokens);
                 a.total = a.tokens.total();
                 a.cost += cost;
@@ -456,7 +469,7 @@ pub(crate) fn read(store: &Store, f: &Filter, summary: bool) -> Result<(Dashboar
             if date >= trend_start {
                 options.insert(model.clone());
             }
-            if f.model.as_ref().is_some_and(|m| m != model) {
+            if f.model_key().is_some_and(|m| m != model) {
                 continue;
             }
             let a = &entry.usage;
@@ -675,6 +688,130 @@ mod tests {
         assert!(
             read(store, filter, false).unwrap().1.is_empty(),
             "second read must use cache, not fallback"
+        );
+    }
+    #[test]
+    fn health_defaults_rank_recent_distinct_requests_without_auto_review() {
+        let (_root, store, mut settings) = fixture();
+        settings.sources[0].provider = "codex".into();
+        store.save_settings(&settings).unwrap();
+        let since = boundary(Local::now().date_naive() - chrono::Duration::days(6));
+        for (i, (model, request, at)) in [
+            ("recent", "a", since),
+            ("recent", "b", since + 1),
+            ("fragmented", "c", since + 2),
+            ("fragmented", "c", since + 3),
+            ("fragmented", "d", since - 1),
+            ("fragmented", "e", since - 2),
+            ("codex-auto-review", "f", since + 4),
+            ("codex-auto-review", "g", since + 5),
+            ("codex-auto-review", "h", since + 6),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut e = event(&settings.sources[1], &i.to_string(), at);
+            e.source_id = settings.sources[0].id.clone();
+            e.provider = "codex".into();
+            e.model = model.into();
+            e.output_timing = Some(OutputTiming {
+                duration_ms: 2000,
+                stream_ms: Some(1000),
+                ttft_ms: None,
+                request_id: request.into(),
+                evidence: "codex-request-v1".into(),
+            });
+            store.put_event(&e, &[], &settings).unwrap();
+        }
+        let health = serde_json::to_value(crate::model_health::report(&store.db).unwrap()).unwrap();
+        assert_eq!(health["defaultModels"]["codex"], "recent");
+        assert_eq!(health["defaultModels"][""], "recent");
+        assert!(
+            health["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["model"] == "codex-auto-review")
+        );
+    }
+    #[test]
+    fn agy_effort_is_one_model_across_filters_days_prices_and_health() {
+        let (_root, store, mut settings) = fixture();
+        settings.sources[0].provider = "antigravity".into();
+        store.save_settings(&settings).unwrap();
+        let at = now() - 1;
+        for (i, model) in [
+            "gemini-demo-high",
+            "gemini-demo-xhigh",
+            "gemini-demo",
+            "gemini-demo-trial",
+            "gemini-demo-high",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let source = &settings.sources[usize::from(i == 4)];
+            let mut e = event(source, &i.to_string(), at);
+            e.model = model.to_string();
+            e.output_timing = Some(OutputTiming {
+                duration_ms: 2000,
+                ttft_ms: Some([100, 200, 600, 900, 800][i]),
+                stream_ms: Some(1000),
+                request_id: i.to_string(),
+                evidence: format!("{}-request-v1", source.provider),
+            });
+            store.put_event(&e, &[], &settings).unwrap();
+        }
+        let all = Filter {
+            date_range: Some(DateRange::All),
+            ..Default::default()
+        };
+        parity(&store, &all);
+        let d = store.dashboard(&all).unwrap();
+        assert_eq!(
+            d.model_options,
+            ["gemini-demo", "gemini-demo-high", "gemini-demo-trial"]
+        );
+        assert_eq!(d.summary.total, 600);
+        let health = serde_json::to_value(d.model_health).unwrap();
+        assert_eq!(health["defaultModels"]["antigravity"], "gemini-demo");
+        let rows = health["rows"].as_array().unwrap();
+        for agent in ["", "antigravity"] {
+            let r = rows
+                .iter()
+                .find(|r| r["agent"] == agent && r["model"] == "gemini-demo")
+                .unwrap();
+            assert_eq!(r["speed"]["n"], 3);
+            assert_eq!(r["ttft"]["p50"], 200.);
+            assert_eq!(r["ttft"]["mean"], 300.);
+            assert_eq!(r["throughput"]["n"], 3);
+        }
+        for model in ["gemini-demo", "gemini-demo-low"] {
+            let f = Filter {
+                provider: Some("antigravity".into()),
+                model: Some(model.into()),
+                ..all.clone()
+            };
+            parity(&store, &f);
+            let d = store.dashboard(&f).unwrap();
+            assert_eq!(d.summary.total, 360);
+            assert_eq!(d.models.len(), 1);
+            assert_eq!(d.day_models.len(), 1);
+            assert_eq!(d.heatmap_day_models.len(), 1);
+            assert_eq!(d.pricing_gaps.len(), 1);
+            assert_eq!(d.pricing_gaps[0].model, "gemini-demo");
+            assert_eq!(store.dashboard_summary(&f).unwrap().summary.total, 360);
+        }
+        assert_eq!(
+            store
+                .dashboard(&Filter {
+                    model: Some("gemini-demo-high".into()),
+                    ..all
+                })
+                .unwrap()
+                .summary
+                .total,
+            120
         );
     }
     #[test]

@@ -505,7 +505,22 @@ struct RootView: View, Equatable {
     private func agentButton(_ provider: String, title: String) -> some View {
         Button(title) { filters.provider = provider }.buttonStyle(.chip(selected: filters.provider == provider, tint: Palette.category(provider), in: agentChips)).id(provider)
     }
+    @State private var showingHealth = false
     @ViewBuilder private var analysisContent: some View {
+        if !compact {
+            Picker(L("用量分析"), selection: $showingHealth) {
+                Text(L("使用概览")).tag(false)
+                Text(L("模型状况")).tag(true)
+            }.pickerStyle(.segmented).labelsHidden().frame(width: 240)
+        }
+        if showingHealth && !compact {
+            AnalysisQueryNotice(model: model)
+            ModelHealthView(appModel: model)
+        } else {
+            usageContent
+        }
+    }
+    @ViewBuilder private var usageContent: some View {
         if model.settings.sources.isEmpty { connectionGuide }
         FlowLayout(spacing: 8) {
             Picker("Agent", selection: filterBinding(\.provider)) {

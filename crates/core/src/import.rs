@@ -656,6 +656,9 @@ fn scan_file(
                     }
                     let baseline = history.as_deref_mut().and_then(|r| r.metadata(&v));
                     let parsed = usage::parse(source, &mut state, &v);
+                    if source.provider == "codex" {
+                        crate::model_health::observe(&store.db, &mut state, &v)?;
+                    }
                     store.record_codex_history(source, &state, &v, parsed.as_ref())?;
                     if state.first_inherited_count
                         && let Some(baseline) = baseline
@@ -668,6 +671,14 @@ fn scan_file(
                     } else if let Some(e) = parsed {
                         if matches!(source.provider.as_str(), "pi" | "omp") {
                             crate::pi_history::put(store, &e, &state, prices, settings)?
+                        } else if matches!(source.provider.as_str(), "codex" | "copilot") {
+                            store.put_event_inner(
+                                &e,
+                                prices,
+                                settings,
+                                None,
+                                Some((&mut state, &v)),
+                            )?
                         } else {
                             store.put_event(&e, prices, settings)?
                         }

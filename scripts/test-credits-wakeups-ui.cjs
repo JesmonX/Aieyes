@@ -25,6 +25,7 @@ function fixture(){
   if(method==='wakeups.remove'){if(f.failRemoval){f.tasks[0].deployment.state='pending-removal';throw Error('服务器不可达，自动任务尚未确认移除');}f.tasks[0].deployment=null;return f.tasks[0];}
   if(method==='wakeups.disable'||method==='wakeups.enable'){f.tasks[0].deployment.enabled=method.endsWith('.enable');return f.tasks[0];}
   if(method==='wakeups.status')return f.wakeStatus??{installed:true,enabled:true,timezone:'CST +0800',nextRunAt:now+1000,history:[{startedAt:now,endedAt:now+1,status:'success',model:'cheap-model',effort:'low'}]};
+  if(method==='wakeups.runNow'){if(params.accountKey==='codex:a')throw Error('test failure');return {model:'haiku'};}
   if(method==='wakeups.run')return {started:true};
   return {};
  }}};
@@ -122,7 +123,18 @@ function fixture(){
      state.settings.accounts.push({id:'c',provider:'claude',name:'Claude account',quotaEnabled:true});
      testFeature.targets.push({accountKey:'claude:c',accountName:'Claude account',provider:'claude',sourceId:'claude-source',machineId:'local',machineName:'本机',path:'/claude',profileId:null,canWake:true});
      state.page='settings';state.settingsTab='wakeups';renderSettings();
-   });await page.locator('#wake-add:not([disabled])').waitFor();await page.locator('#wake-add').click();
+   });await page.locator('#wake-add:not([disabled])').waitFor();await page.click('#wake-now');
+   await page.locator('[data-wake-check="0"]').waitFor();
+   assert(await page.isDisabled('#wake-confirm'));
+   await page.check('[data-wake-check="0"]');await page.check('[data-wake-check="1"]');
+   await page.click('#wake-confirm');
+   await page.locator('#wake-quick').getByText(/haiku/).waitFor();
+   assert.deepEqual(await page.evaluate(()=>testFeature.calls.filter(c=>c.method==='wakeups.runNow').map(c=>c.params.accountKey)),['codex:a','claude:c']);
+   assert(await page.isChecked('[data-wake-check="0"]'));
+   assert(!await page.isChecked('[data-wake-check="1"]'));
+   assert.equal(await page.evaluate(()=>testFeature.tasks.length),0);
+   await page.click('#wake-close');
+   await page.locator('#wake-add').click();
    assert(await page.evaluate(()=>Boolean(document.querySelector('#wake-agent').compareDocumentPosition(document.querySelector('#wake-account'))&Node.DOCUMENT_POSITION_FOLLOWING)),'Agent is chosen before account');
    assert.equal(await page.locator('#wake-agent').inputValue(),'codex');
    assert.deepEqual(await page.locator('#wake-account option').evaluateAll(es=>es.map(e=>e.value)),['codex:a']);

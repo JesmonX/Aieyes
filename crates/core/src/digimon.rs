@@ -18,6 +18,7 @@ use std::{
 
 const CONFIG_KEY: &str = "pet.digimon.v1";
 const INTRO_SEEN_KEY: &str = "pet.digimon.intro_seen.v1";
+const BUNDLED_OMEGAMON: &[u8] = include_bytes!("../assets/digimon-omegamon.zip");
 const BUNDLED_AGUMON: &[u8] = include_bytes!("../assets/digimon-agumon.zip");
 const BUNDLED_TAILMON: &[u8] = include_bytes!("../assets/digimon-tailmon.zip");
 const BUNDLED_GABUMON: &[u8] = include_bytes!("../assets/digimon-gabumon.zip");
@@ -114,8 +115,8 @@ impl DigimonConfig {
         let mut target = self.line_id.clone();
         for (id, progress) in &self.other_lines {
             balances.insert(id.clone(), tokens_since(store, Some(progress.started_at))?);
-            if self.evolved_stage == Some(FINAL_STAGE)
-                && progress.evolved_stage < FINAL_STAGE
+            if self.evolved_stage == Some(final_stage(&self.line_id))
+                && progress.evolved_stage < final_stage(id)
                 && stages_for_line(id).is_ok()
             {
                 target.clone_from(id);
@@ -169,15 +170,32 @@ impl DigimonConfig {
                 .map(|progress| progress.evolved_stage)
         };
         match stage {
-            Some(stage) if stage >= FINAL_STAGE => DigimonLineState::Completed,
+            Some(stage) if stage >= final_stage(line_id) => DigimonLineState::Completed,
             Some(_) => DigimonLineState::InProgress,
             // Only unstarted lines may bypass the challenge gate in a debug build.
             None if dev_mode => DigimonLineState::Available,
-            None if self.evolved_stage.unwrap_or(0) >= MEGA_STAGE
+            None if line_id == "omegamon" => {
+                let ready = ["agumon", "gabumon"].iter().all(|&id| {
+                    let confirmed = if self.line_id == id {
+                        self.evolved_stage
+                    } else {
+                        self.other_lines.get(id).map(|p| p.evolved_stage)
+                    };
+                    confirmed.is_some_and(|stage| stage >= MEGA_STAGE)
+                });
+                if ready {
+                    DigimonLineState::Available
+                } else {
+                    DigimonLineState::Locked
+                }
+            }
+            // The fusion line starts at Mega and never blocks a regular challenge.
+            None if (self.line_id == "omegamon"
+                || self.evolved_stage.unwrap_or(0) >= MEGA_STAGE)
                 && self
                     .other_lines
                     .iter()
-                    .filter(|(id, _)| stages_for_line(id).is_ok())
+                    .filter(|(id, _)| id.as_str() != "omegamon" && stages_for_line(id).is_ok())
                     .all(|(_, progress)| progress.evolved_stage >= MEGA_STAGE) =>
             {
                 DigimonLineState::Available
@@ -430,6 +448,73 @@ impl StageSpec {
 
 /// Cumulative token thresholds shared by every evolution line.
 ///   0 -> 150M -> 500M -> 1.25B -> 2.75B -> 5B -> 7.5B
+const OMEGAMON_STAGES: &[StageSpec] = &[
+    StageSpec {
+        index: 0,
+        dir: "0-omegamon",
+        stage_id: "omegamon",
+        name: "奥米加兽",
+        name_en: "Omnimon",
+        level: "究极体",
+        level_en: "Mega",
+        threshold: 0,
+        accent_hex: "#E5A421",
+        working: "暴龙剑",
+        working_en: "Grey Sword",
+        working_extras: &[
+            ("加鲁鲁炮", "Garuru Cannon"),
+            ("勇气之盾突击", "Brave Shield Rush"),
+            ("狼臂导弹齐射", "Wolf Arm Salvo"),
+        ],
+        tool: "勇气之盾格挡",
+        tool_en: "Brave Shield Guard",
+    },
+    StageSpec {
+        index: 1,
+        dir: "1-omegamon-alter-s",
+        stage_id: "omegamon-alter-s",
+        name: "奥米加兽 AS",
+        name_en: "Omnimon Alter-S",
+        level: "究极体",
+        level_en: "Mega",
+        threshold: 1_000_000_000,
+        accent_hex: "#DE3347",
+        working: "加鲁鲁剑",
+        working_en: "Garuru Sword",
+        working_extras: &[
+            ("暴龙炮", "Grey Cannon"),
+            ("加鲁鲁剑·升龙斩", "Garuru Sword · Rising Slash"),
+            ("暴龙炮·俯冲", "Grey Cannon · Dive"),
+        ],
+        tool: "剑炮连击",
+        tool_en: "Cannon and Blade",
+    },
+    StageSpec {
+        index: 2,
+        dir: "2-omegamon-merciful",
+        stage_id: "omegamon-merciful",
+        name: "奥米加兽：慈悲形态",
+        name_en: "Omnimon Merciful Mode",
+        level: "究极体",
+        level_en: "Mega",
+        threshold: 2_000_000_000,
+        accent_hex: "#38BDF8",
+        working: "虞玲刀",
+        working_en: "Grey Tou",
+        working_extras: &[
+            ("雅琉琉炮", "Garuru Hou"),
+            ("光子扩散", "Photon Spread"),
+            ("虞玲刀·惜别一刀", "Grey Tou · Parting Stroke"),
+        ],
+        tool: "雅琉琉炮·三重齐射",
+        tool_en: "Garuru Hou · Triple Volley",
+    },
+];
+
+fn final_stage(id: &str) -> u8 {
+    stages_for_line(id).map_or(FINAL_STAGE, |stages| (stages.len() - 1) as u8)
+}
+
 const AGUMON_STAGES: &[StageSpec] = &[
     StageSpec {
         index: 0,
@@ -900,6 +985,7 @@ fn normalize_line_id(line_id: &str) -> &str {
 
 fn stages_for_line(line_id: &str) -> Result<&'static [StageSpec]> {
     match normalize_line_id(line_id) {
+        "omegamon" => Ok(OMEGAMON_STAGES),
         "agumon" => Ok(AGUMON_STAGES),
         "tailmon" => Ok(TAILMON_STAGES),
         "gabumon" => Ok(GABUMON_STAGES),
@@ -909,6 +995,7 @@ fn stages_for_line(line_id: &str) -> Result<&'static [StageSpec]> {
 
 fn archive_for_line(line_id: &str) -> Result<&'static [u8]> {
     match normalize_line_id(line_id) {
+        "omegamon" => Ok(BUNDLED_OMEGAMON),
         "agumon" => Ok(BUNDLED_AGUMON),
         "tailmon" => Ok(BUNDLED_TAILMON),
         "gabumon" => Ok(BUNDLED_GABUMON),
@@ -918,6 +1005,7 @@ fn archive_for_line(line_id: &str) -> Result<&'static [u8]> {
 
 fn line_display(line_id: &str) -> (&'static str, &'static str) {
     match normalize_line_id(line_id) {
+        "omegamon" => ("奥米加兽进化系", "Omnimon Line"),
         "tailmon" => ("迪路兽进化系", "Gatomon Line"),
         "gabumon" => ("加布兽进化系", "Gabumon Line"),
         _ => ("亚古兽进化系", "Agumon Line"),
@@ -950,12 +1038,22 @@ fn available_lines(config: &DigimonConfig, dev_mode: bool) -> Vec<DigimonLineSum
             description_en: "Punimon → Gabumon → MetalGarurumon (X Antibody)".into(),
             state: config.line_state("gabumon", dev_mode),
         },
+        DigimonLineSummary {
+            id: "omegamon".into(), name: "奥米加兽".into(), name_en: "Omnimon".into(),
+            description: "亚古兽、加布兽均达到究极体后可开启奥米加兽，无需 X 抗体。单独培养至 1B 解锁 AS，2B 解锁慈悲形态。".into(),
+            description_en: "Reach Mega with both Agumon and Gabumon. No X Antibody required. Train Omnimon to 1B for Alter-S and 2B for Merciful Mode.".into(),
+            state: config.line_state("omegamon", dev_mode),
+        },
     ]
 }
 
 pub fn stage_index_for_tokens(tokens: u64) -> u8 {
+    reachable_stage(AGUMON_STAGES, tokens)
+}
+
+fn reachable_stage(stages: &[StageSpec], tokens: u64) -> u8 {
     let mut index = 0u8;
-    for stage in AGUMON_STAGES {
+    for stage in stages {
         if tokens >= stage.threshold {
             index = stage.index;
         }
@@ -1151,14 +1249,14 @@ pub fn load_config(store: &Store) -> Result<DigimonConfig> {
         }
     }
     if let Some(stage) = config.preview_stage
-        && usize::from(stage) >= STAGE_COUNT
+        && stage > final_stage(&config.line_id)
     {
         config.preview_stage = None;
     }
     if let Some(stage) = config.evolved_stage
-        && usize::from(stage) >= STAGE_COUNT
+        && stage > final_stage(&config.line_id)
     {
-        config.evolved_stage = Some((STAGE_COUNT - 1) as u8);
+        config.evolved_stage = Some(final_stage(&config.line_id));
     }
     Ok(config)
 }
@@ -1166,10 +1264,10 @@ pub fn load_config(store: &Store) -> Result<DigimonConfig> {
 fn save_config(conn: &Connection, config: &DigimonConfig) -> Result<()> {
     stages_for_line(&config.line_id)?;
     if let Some(stage) = config.preview_stage {
-        ensure!(usize::from(stage) < STAGE_COUNT, "无效的进化阶段索引");
+        ensure!(stage <= final_stage(&config.line_id), "无效的进化阶段索引");
     }
     if let Some(stage) = config.evolved_stage {
-        ensure!(usize::from(stage) < STAGE_COUNT, "无效的进化阶段索引");
+        ensure!(stage <= final_stage(&config.line_id), "无效的进化阶段索引");
     }
     conn.execute(
         "INSERT INTO kv(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -1202,7 +1300,7 @@ fn initialize_progress(store: &Store, config: &mut DigimonConfig) -> Result<bool
     } else if config.enabled && config.evolved_stage.is_none() {
         // Legacy v0.2.24 Digimon users who already accumulated tokens keep their reached stage.
         let tokens = tokens_since(store, config.started_at)?;
-        config.evolved_stage = Some(stage_index_for_tokens(tokens));
+        config.evolved_stage = Some(reachable_stage(stages_for_line(&config.line_id)?, tokens));
         return Ok(true);
     }
     if config.enabled && config.training.is_none() && !config.other_lines.is_empty() {
@@ -1257,7 +1355,7 @@ fn build_status_with_dev(
 ) -> Result<DigimonStatus> {
     let stages = stages_for_line(&config.line_id)?;
     let max_idx = (stages.len() - 1) as u8;
-    let reachable_index = stage_index_for_tokens(tokens).min(max_idx);
+    let reachable_index = reachable_stage(stages, tokens);
     let evolved_index = config.evolved_stage.unwrap_or(0).min(max_idx);
     let natural_index = evolved_index;
     let preview_stage = config
@@ -1528,7 +1626,8 @@ fn status_with_assets(
     {
         st.training_tokens = training.total(store)?;
         st.training_can_evolve =
-            stage_index_for_tokens(st.training_tokens) > progress.evolved_stage;
+            reachable_stage(stages_for_line(&training.line_id)?, st.training_tokens)
+                > progress.evolved_stage;
     }
     if st.enabled {
         if st.line_id == DEFAULT_LINE_ID
@@ -1958,7 +2057,7 @@ fn configure_with_dev(store: &Store, params: &Value, dev_mode: bool) -> Result<V
             config.preview_stage = None;
         } else if let Some(idx) = preview.as_u64() {
             let idx = u8::try_from(idx).context("无效的进化阶段索引")?;
-            ensure!(usize::from(idx) < STAGE_COUNT, "无效的进化阶段索引");
+            ensure!(idx <= final_stage(&config.line_id), "无效的进化阶段索引");
             let max_unlocked = config.evolved_stage.unwrap_or(0);
             if !dev_mode {
                 ensure!(idx <= max_unlocked, "该进化阶段尚未解锁");
@@ -2003,7 +2102,7 @@ fn evolve_with_dev(store: &Store, params: &Value, dev_mode: bool) -> Result<Valu
     let tokens = config.displayed_tokens(store)?;
     let stages = stages_for_line(&config.line_id)?;
     let max_idx = (stages.len() - 1) as u8;
-    let reachable = stage_index_for_tokens(tokens).min(max_idx);
+    let reachable = reachable_stage(stages, tokens);
     let evolved = config.evolved_stage.unwrap_or(0).min(max_idx);
     let active_before = config
         .preview_stage
@@ -2225,6 +2324,109 @@ mod tests {
     }
 
     #[test]
+    fn omegamon_bundles_complete_animation_rows_for_each_form() {
+        for stage in OMEGAMON_STAGES {
+            let (manifest, image) = read_stage_from_archive("omegamon", stage).unwrap();
+            assert_eq!(manifest.stage_id, stage.stage_id);
+            assert_eq!((manifest.columns, manifest.rows), (8, 15));
+            let idle = &manifest.row_durations_ms[0];
+            assert_eq!(idle[4], 110);
+            assert!((3500..=4130).contains(&(idle.iter().sum::<u64>() - idle[4])));
+            for row in [0, 1, 2, 7, 9, 10] {
+                assert_eq!(manifest.row_frames[row], 8);
+                assert_eq!(manifest.row_durations_ms[row].len(), 8);
+            }
+            assert_eq!(stage.working_extras.len(), 3);
+            assert!(stage.working_extras.iter().all(|(label, _)| *label != stage.tool));
+            for row in [11, 12] {
+                assert_eq!(manifest.row_frames[row], 4);
+                assert_eq!(manifest.row_durations_ms[row].iter().sum::<u64>(), 1020);
+            }
+            assert_eq!(manifest.drag_animation().unwrap().row, 11);
+            assert_eq!(manifest.alternate_drag_animation().unwrap().row, 12);
+            assert_eq!(manifest.work_transition(true).unwrap().row, 13);
+            assert_eq!(manifest.work_transition(false).unwrap().row, 14);
+            let dimensions = image::ImageReader::with_format(Cursor::new(image), ImageFormat::WebP)
+                .into_dimensions()
+                .unwrap();
+            assert_eq!(dimensions, (8 * 528, 15 * 256));
+        }
+    }
+
+    #[test]
+    fn omegamon_requires_both_confirmed_megas_and_trains_separately() {
+        use DigimonLineState::{Available, Completed, Locked};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let since = crate::models::now() - 900;
+        let mut config = DigimonConfig {
+            enabled: true,
+            started_at: Some(since),
+            evolved_stage: Some(5),
+            ..Default::default()
+        };
+        let progress = |stage| DigimonLineProgress {
+            started_at: since,
+            evolved_stage: stage,
+            preview_stage: Some(6),
+        };
+        let configure = |params| configure_with_dev(&store, &params, false);
+        assert_eq!(config.line_state("omegamon", false), Locked);
+        config.other_lines.insert("gabumon".into(), progress(4));
+        save_config(&store.db, &config).unwrap();
+        assert!(configure(json!({"trainingLineId":"omegamon"})).is_err());
+        assert!(configure(json!({"startLineId":"omegamon"})).is_err());
+        config.other_lines.insert("gabumon".into(), progress(5));
+        config.evolved_stage = Some(4);
+        assert_eq!(config.line_state("omegamon", false), Locked);
+        config.evolved_stage = Some(5);
+        assert_eq!(config.line_state("omegamon", false), Available);
+        config.show_line("tailmon", progress(1)).unwrap();
+        assert_eq!(config.line_state("omegamon", false), Available);
+        save_config(&store.db, &config).unwrap();
+        let usage = |id: &str, input: u64| {
+            let event = usage::parse(
+                &Source {
+                    id: "src".into(),
+                    provider: "custom".into(),
+                    account_id: "acct".into(),
+                    ..Default::default()
+                },
+                &mut ParseState::default(),
+                &json!({"id": id, "sessionId":"s1","timestamp":since+1,"model":"gpt-5",
+                    "tokens":{"input":input,"output":0,"cacheRead":0,"cacheWrite":0}}),
+            )
+            .unwrap();
+            store.put_event(&event, &[], &Settings::default()).unwrap();
+        };
+        usage("old", 10_000_000_000);
+        let start = configure(json!({"trainingLineId":"omegamon"})).unwrap();
+        assert_eq!(start["digimon"]["trainingTokens"], 0);
+        usage("almost", 999_999_999);
+        assert!(!status(&store).unwrap().training_can_evolve);
+        usage("first", 1);
+        assert!(status(&store).unwrap().training_can_evolve);
+        let shown = configure(json!({"lineId":"omegamon"})).unwrap();
+        assert_eq!(shown["digimon"]["stageId"], "omegamon");
+        assert_eq!(shown["digimon"]["pendingEvolutions"], 1);
+        assert!(configure_with_dev(&store, &json!({"previewStage":3}), true).is_err());
+        let evolve = || evolve_with_dev(&store, &json!({}), false);
+        assert_eq!(evolve().unwrap()["digimon"]["stageId"], "omegamon-alter-s");
+        usage("second-almost", 999_999_999);
+        assert!(evolve().is_err());
+        usage("second", 1);
+        assert_eq!(evolve().unwrap()["digimon"]["stageId"], "omegamon-merciful");
+        assert!(evolve().is_err());
+        let mut saved = load_config(&store).unwrap();
+        assert_eq!(saved.line_state("omegamon", false), Completed);
+        assert_eq!(saved.other_lines["gabumon"].evolved_stage, 5);
+        assert_eq!(saved.other_lines["agumon"].evolved_stage, 5);
+        saved.other_lines.remove("tailmon");
+        saved.evolved_stage = Some(0);
+        assert_eq!(saved.line_state("tailmon", false), Available);
+    }
+
+    #[test]
     fn digimon_challenges_unlock_one_chosen_line_at_a_time() {
         use DigimonLineState::{Available, Completed, InProgress, Locked};
         let dir = tempfile::tempdir().unwrap();
@@ -2264,21 +2466,21 @@ mod tests {
         add_usage("agumon", now - 1, 16_000_000_000);
         let ready = status(&store).unwrap();
         assert!(ready.can_evolve);
-        assert_eq!(states(ready), [InProgress, Locked, Locked]);
+        assert_eq!(states(ready), [InProgress, Locked, Locked, Locked]);
         assert!(configure(json!({"startLineId": "gabumon"})).is_err());
         assert!(configure(json!({"lineId": "tailmon"})).is_err());
         let simulated = evolve_with_dev(&store, &json!({"devSimulate": true}), true).unwrap();
         assert_eq!(simulated["digimon"]["stageId"], "wargreymon");
         assert_eq!(
             states(status(&store).unwrap()),
-            [InProgress, Locked, Locked]
+            [InProgress, Locked, Locked, Locked]
         );
 
         assert!(configure(json!({"trainingLineId":"tailmon"})).is_err());
         evolve(&store, &json!({})).unwrap();
         assert_eq!(
             states(status(&store).unwrap()),
-            [InProgress, Available, Available]
+            [InProgress, Available, Available, Locked]
         );
         let trained = configure(json!({"trainingLineId":"tailmon"})).unwrap();
         assert_eq!(trained["digimon"]["stageId"], "wargreymon");
@@ -2295,7 +2497,7 @@ mod tests {
         evolve(&store, &json!({})).unwrap();
         assert_eq!(
             states(status(&store).unwrap()),
-            [Completed, InProgress, Locked]
+            [Completed, InProgress, Locked, Locked]
         );
         assert!(configure(json!({"lineId": "gabumon"})).is_err());
         let started = configure(json!({"lineId": "tailmon"})).unwrap();
@@ -2306,7 +2508,7 @@ mod tests {
         assert_eq!(started["digimon"]["lifetimeTokens"], 150_000_000);
         assert_eq!(
             states(status(&store).unwrap()),
-            [Completed, InProgress, Locked]
+            [Completed, InProgress, Locked, Locked]
         );
         assert!(configure(json!({"startLineId": "gabumon"})).is_err());
         let tailmon_started_at = started["digimon"]["startedAt"].as_i64().unwrap();
@@ -2318,7 +2520,7 @@ mod tests {
         let reopened = Store::open(dir.path()).unwrap();
         assert_eq!(
             states(status(&reopened).unwrap()),
-            [Completed, InProgress, Locked]
+            [Completed, InProgress, Locked, Locked]
         );
         add_usage("tailmon", tailmon_started_at, 7_350_000_000);
         let resumed = configure(json!({"lineId": "tailmon"})).unwrap();
@@ -2331,7 +2533,7 @@ mod tests {
         }
         assert_eq!(
             states(status(&store).unwrap()),
-            [Completed, Completed, Available]
+            [Completed, Completed, Available, Locked]
         );
         let third = configure(json!({"startLineId":"gabumon"})).unwrap();
         assert_eq!(third["digimon"]["stageId"], "punimon");
@@ -2906,7 +3108,7 @@ mod tests {
         let st = status_with_dev(&store, false).unwrap();
         assert_eq!(st.line_id, DEFAULT_LINE_ID);
         assert_eq!(st.line_name, "亚古兽进化系");
-        assert_eq!(st.available_lines.len(), 3);
+        assert_eq!(st.available_lines.len(), 4);
         assert_eq!(st.available_lines[0].id, DEFAULT_LINE_ID);
         assert_eq!(st.started_at, Some(started_at));
         assert!(st.vfx_sprite_path.is_none());

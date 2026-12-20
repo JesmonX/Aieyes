@@ -39,7 +39,9 @@ def schema(db, provider, history, selected=None):
             return 'turn_usage', "rowid,session_id,turn_id,started_at,COALESCE(NULLIF(completed_at,0),started_at),json_object('status',status)"
         columns = {row[1] for row in db.execute('PRAGMA table_info(model_usage)')}
         turn = 'turn_id' if 'turn_id' in columns else 'NULL'
-        return 'model_usage', "rowid,id,json_object('id',id,'session',session_id,'turn',%s,'status',status,'model',model_id,'completed',completed_at,'input',input_tokens,'output',output_tokens,'read',cache_read_input_tokens,'write',cache_creation_input_tokens,'reasoning',reasoning_tokens,'providerTotal',provider_total_tokens,'computedTotal',computed_total_tokens)" % turn
+        clocks = ','.join("'%s',%s" % (label,key if key in columns else 'NULL') for label,key in (
+            ('started','started_at'), ('first','first_token_at'), ('duration','duration_ms'), ('ttft','time_to_first_token_ms')))
+        return 'model_usage', "rowid,id,json_object('id',id,'session',session_id,'turn',%s,'status',status,'model',model_id,'completed',completed_at,'input',input_tokens,'output',output_tokens,'read',cache_read_input_tokens,'write',cache_creation_input_tokens,'reasoning',reasoning_tokens,'providerTotal',provider_total_tokens,'computedTotal',computed_total_tokens,%s)" % (turn,clocks)
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('message','session_message')")}
     if not tables:
         raise ValueError('Unsupported OpenCode database schema')
@@ -53,10 +55,13 @@ def schema(db, provider, history, selected=None):
     # Whitelist every token field: unknown nested fields may contain payloads.
     tokens = "CASE WHEN json_type(data,'$.tokens')='object' THEN json_object('input',json_extract(data,'$.tokens.input'),'output',json_extract(data,'$.tokens.output'),'reasoning',json_extract(data,'$.tokens.reasoning'),'cache',json_object('read',json_extract(data,'$.tokens.cache.read'),'write',json_extract(data,'$.tokens.cache.write'))) ELSE NULL END"
     completed="CASE WHEN type='compaction' AND json_extract(data,'$.status') IN ('completed','failed') THEN COALESCE(json_extract(data,'$.time.completed'),json_extract(data,'$.time.created')) ELSE json_extract(data,'$.time.completed') END" if v2 else "json_extract(data,'$.time.completed')"
+    first = "CASE WHEN json_extract(data,'$.content[0].type') IN ('text','reasoning') THEN json_extract(data,'$.content[0].time.created') END" if v2 else "NULL"
+    if not v2 and {'message_id','data'}.issubset({r[1] for r in db.execute('PRAGMA table_info(part)')}):
+        first = "(SELECT min(json_extract(p.data,'$.time.start')) FROM part p WHERE p.message_id=message.id AND CASE WHEN json_valid(p.data) THEN json_extract(p.data,'$.type') IN ('text','reasoning') END)"
     inherited='0'
     if v2 and {'fork_session_id','fork_boundary'}.issubset({row[1] for row in db.execute('PRAGMA table_info(session_v2)')}):
         inherited="EXISTS(SELECT 1 FROM session_v2 f JOIN session_message b ON b.session_id=f.fork_session_id WHERE f.id=session_message.session_id AND CASE WHEN json_valid(f.fork_boundary) THEN b.id=json_extract(f.fork_boundary,'$.messageID') AND ((json_extract(f.fork_boundary,'$.type')='before' AND session_message.seq<b.seq) OR (json_extract(f.fork_boundary,'$.type')='through' AND session_message.seq<=b.seq)) ELSE 0 END)"
-    return table, "rowid,id,CASE WHEN json_valid(data) THEN json_object('session',session_id,'role',%s,'status',json_extract(data,'$.status'),'tokens',%s,'completed',%s,'model',json_extract(data,'%s'),'provider',json_extract(data,'%s'),'inherited',%s) ELSE '{}' END" % (role,tokens,completed,model,provider_key,inherited)
+    return table, "rowid,id,CASE WHEN json_valid(data) THEN json_object('session',session_id,'role',%s,'status',json_extract(data,'$.status'),'tokens',%s,'finish',json_extract(data,'$.finish'),'firstOutput',%s,'created',json_extract(data,'$.time.created'),'streamed',json_extract(data,'$.time.streamed'),'completed',%s,'model',json_extract(data,'%s'),'provider',json_extract(data,'%s'),'inherited',%s) ELSE '{}' END" % (role,tokens,first,completed,model,provider_key,inherited)
 
 
 def tables(db,provider):

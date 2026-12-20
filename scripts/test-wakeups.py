@@ -20,6 +20,22 @@ from script_loader import load_script
 wake = load_script('wake', 'remote_wakeup.py')
 
 class WakeTests(unittest.TestCase):
+    def test_run_now_without_deployment(self):
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {'HOME': home, 'USERPROFILE': home}):
+            root = pathlib.Path(home) / '.local/share/aieyes-wakeups' / ('a' * 20)
+            manifest = dict(id='wake-' + 'b' * 20, accountKey='codex:a', sourceId='source',
+                            binary=sys.executable, provider='codex', configPath=home, model='fixture', effort='', args=[])
+            request = dict(action='runNow', namespace='a' * 20, manifest=manifest)
+            with patch.object(wake, 'call', return_value='{"type":"turn.completed"}') as call:
+                self.assertEqual(wake.manage(request), {'model': 'fixture'})
+                self.assertEqual(call.call_count, 1)
+            with patch.object(wake, 'call', return_value='{}'), self.assertRaisesRegex(ValueError, '成功完成事件'):
+                wake.manage(request)
+            self.assertFalse((root / 'tasks').exists())
+            with closing(sqlite3.connect(root / 'runner.sqlite')) as db:
+                self.assertEqual(db.execute('SELECT status FROM runs ORDER BY id').fetchall(), [('success',), ('failed',)])
+
+
     def test_runs_report_every_aieyes_run_since_a_time_and_the_zone(self):
         with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {'HOME': home, 'USERPROFILE': home, 'TZ': 'Europe/Berlin'}):
             root = pathlib.Path(home) / '.local/share/aieyes-wakeups' / ('a' * 20)
@@ -377,6 +393,10 @@ sys.exit(1)
             with patch.object(wake.pathlib.Path, 'home', return_value=home):
                 result = wake.probe(m)
             self.assertEqual([row['id'] for row in result['models']], ['gemini-4-neon-low', 'claude-sonnet-5-5-high'])
+            self.assertEqual(wake.agy_native_id(result['models'], 'gemini-4-neon', 'low'), 'gemini-4-neon-low')
+            self.assertIsNone(wake.agy_native_id(result['models'], 'gemini-4-neon', 'high'))
+            self.assertEqual(wake.agy_native_id([{'id':'m-none'}], 'm', 'none'), 'm-none')
+            self.assertIsNone(wake.agy_native_id([{'id':'m-trial'}], 'm', ''))
             self.assertEqual(result['models'][0]['efforts'], ['low'])
             self.assertEqual(result['models'][1]['efforts'], ['high'])
             self.assertEqual(result['efforts'], ['low', 'medium', 'high', 'xhigh', 'max'])

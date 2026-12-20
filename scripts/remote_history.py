@@ -44,7 +44,7 @@ def _history_action(provider, path, key):
             if key in ('item', 'info'): return 'filter'
             if key in ('type', 'turn_id', 'id', 'session_id', 'timestamp', 'model_provider',
                        'originator', 'creator_user_id', 'creator_account_id', 'creator_identity_key',
-                       'history_base', 'model', 'role', 'completed_at_ms', 'rate_limits'):
+                       'history_base', 'model', 'role', 'started_at_ms', 'content_token_count', 'time_to_first_token_ms', 'completed_at_ms', 'rate_limits'):
                 return 'keep'
             return 'skip'
         if path == ('payload', 'item'): return 'keep' if key == 'type' else 'skip'
@@ -55,7 +55,7 @@ def _history_action(provider, path, key):
             if key == 'message': return 'filter'
             if provider in ('qoder', 'qoder-cn') and key == 'businessIdentity': return 'filter'
             if provider in ('qoder', 'qoder-cn') and key == 'businessModelKey': return 'keep'
-            if key in ('type', 'isApiErrorMessage', 'isSidechain', 'modelSource', 'uuid', 'requestId', 'requestRef') or key in _NORMALIZED_ROOT:
+            if key in ('type', 'isApiErrorMessage', 'isSidechain', 'modelSource', 'uuid', 'parentUuid', 'requestId', 'requestRef') or key in _NORMALIZED_ROOT:
                 return 'keep'
             return 'skip'
         if path == ('message',): return 'keep' if key in ('id', 'model', 'usage') else 'skip'
@@ -693,7 +693,15 @@ def _agy_unique_identity(names):
     if not names:
         return None
     longest = max(names, key=len)
-    return longest if all(longest.startswith(name) for name in names) else None
+    if all(longest.startswith(name) for name in names):
+        return longest
+    def base(name):
+        prefix, _, effort = name.rpartition('-')
+        if prefix and not prefix.endswith('/') and not name.startswith('antigravity-unknown-') and effort in ('none','low','medium','high','xhigh','max'):
+            return prefix
+        return name
+    bases = {base(name) for name in names}
+    return bases.pop() if len(bases)==1 else None
 
 def _agy_iter(path):
     import pathlib
@@ -726,9 +734,19 @@ def _agy_iter(path):
                     exec_by_index[index] = name
         models = {}
         identities = {}
+        clocks = {}
         for (raw,) in db.execute('SELECT data FROM gen_metadata'):
             row = _agy_fields(raw)
             chat = _agy_message(row, 1)
+            try:
+                usage = _agy_message(chat, 4)
+                request = _agy_text(usage, 7) or _agy_text(usage, 11)
+                if request:
+                    clocks[request] = {name: _agy_stamp_ms(chat, field)
+                        for name, field in [('ttftMs',11), ('streamMs',12)]
+                        if field in chat and _agy_message(chat,field).get(2,[0])[0] < 1000000000}
+            except (ValueError, TypeError, IndexError, UnicodeDecodeError):
+                pass
             alias = _agy_text(chat, 19) or _agy_text(_agy_message(row, 3), 28)
             full = exec_by_id.get(_agy_text(row, 4))
             model = full if (full and (not alias or full.startswith(alias))) else alias
@@ -789,6 +807,8 @@ def _agy_iter(path):
                 identity = request or 'step:' + str(index)
                 duration_ms = max(_agy_stamp_ms(row, 8), _agy_stamp_ms(row, 7)) - _agy_stamp_ms(row, 1)
                 timing = dict(durationMs=duration_ms, evidence='antigravity-request-v1', requestId=f'{session}:{identity}') if duration_ms > 0 else None
+                if timing and request in clocks:
+                    timing.update(clocks[request])
                 yield {'event': dict(id=identity, sessionId=session, timestamp=end, timestampMs=max(_agy_stamp_ms(row, 8), _agy_stamp_ms(row, 7)), intervalStart=start,
                                    intervalEvidence='antigravity-step-v1', requestTiming=timing, model=model, tokens=tokens,
                                    inheritance=dict(origin=f'request:{request}:{start}:{end}',inherited=False) if request else None)}
@@ -1080,6 +1100,8 @@ def _usage_problem(value,provider):
 def _project(value, provider):
     if provider in ('kimi','codebuddy','workbuddy','grok','qoder','qoder-cn','pi','omp') and isinstance(value.get('tokens'),dict):
         event={k:value.get(k) for k in ('id','sessionId','timestamp','model','tokens','billing','intervalStart','intervalEvidence')}
+        if isinstance(value.get('requestTiming'),dict) and value['requestTiming'].get('evidence')=='native-stream-v1':
+            event['requestTiming']={k:value['requestTiming'].get(k) for k in ('durationMs','evidence','ttftMs','streamMs')}
         if isinstance(value.get('inheritance'),dict):
             event['inheritance']={k:value['inheritance'].get(k) for k in ('origin','inherited')}
         if provider in ('qoder','qoder-cn','codebuddy','workbuddy') and isinstance(value.get('nativeCredits'),dict):
@@ -1104,6 +1126,11 @@ def _project(value, provider):
             event = {"type": kind, "timestamp": value.get("timestamp"), "payload": {"type": payload["type"]}}
             if isinstance(payload.get("turn_id"), str) and payload["turn_id"]:
                 event["payload"]["turn_id"] = payload["turn_id"]
+            if payload["type"] == "task_complete" and isinstance(payload.get("time_to_first_token_ms"), (int, float)):
+                event["payload"]["time_to_first_token_ms"] = payload["time_to_first_token_ms"]
+        elif kind == "event_msg" and payload.get("type") == "item_completed" and (payload.get("item") or {}).get("type") == "AgentMessage":
+            fields = {k: payload.get(k) for k in ("type", "turn_id", "started_at_ms", "completed_at_ms", "content_token_count")}
+            event = {"type": kind, "timestamp": value.get("timestamp"), "payload": dict(fields, item={"type": "AgentMessage"})}
         elif kind == "event_msg" and payload.get("type") == "token_count":
             event = {"type": kind, "timestamp": value.get("timestamp"), "payload": {
                 "type": "token_count", "info": payload.get("info"), "rate_limits": payload.get("rate_limits")}}
@@ -1121,7 +1148,7 @@ def _project(value, provider):
     elif provider == 'copilot':
         if value.get('type') == 'session.usage_record':
             usage = (value.get('data') or {}).get('usage') or {}
-            fields = {k: usage[k] for k in ('model', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens', 'apiCallId') if k in usage}
+            fields = {k: usage[k] for k in ('model', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens', 'apiCallId', 'duration', 'timeToFirstTokenMs', 'interTokenLatencyMs') if k in usage}
             if isinstance(usage.get('accounting'), dict) and 'usageId' in usage['accounting']:
                 fields['accounting'] = {'usageId': usage['accounting']['usageId']}
             event = {'type': 'session.usage_record', 'id': value.get('id'), 'timestamp': value.get('timestamp'), 'data': {'usage': fields}}
@@ -1166,7 +1193,7 @@ def _project(value, provider):
         p=value.get('params') or {}; update=p.get('update') or {}; meta=p.get('_meta') or {}
         if value.get('method')=='_x.ai/session/update' and update.get('sessionUpdate')=='turn_completed':
             models=(update.get('usage') or {}).get('modelUsage') or {}
-            usage={model:{k:counts.get(k) for k in ('inputTokens','outputTokens','cachedReadTokens','cacheCreationTokens','reasoningTokens','totalTokens')} for model,counts in models.items() if isinstance(counts,dict)}
+            usage={model:{k:counts.get(k) for k in ('inputTokens','outputTokens','cachedReadTokens','cacheCreationTokens','reasoningTokens','totalTokens','modelCalls','apiDurationMs')} for model,counts in models.items() if isinstance(counts,dict)}
             event=dict(method=value['method'],params=dict(sessionId=p.get('sessionId'),update=dict(sessionUpdate='turn_completed',prompt_id=update.get('prompt_id'),usage=dict(modelUsage=usage)),_meta={k:meta.get(k) for k in ('eventId','agentTimestampMs')}))
     elif provider in ("claude","qoder","qoder-cn"):
         message = value.get("message") or {}
@@ -1178,8 +1205,8 @@ def _project(value, provider):
             bmk = value.get('businessModelKey') if isinstance(value.get('businessModelKey'), str) else None
             bid = value.get('businessIdentity') if isinstance(value.get('businessIdentity'), dict) else {}
             mk = bid.get('model_key') if isinstance(bid.get('model_key'), str) else None
-            if bmk is not None or mk is not None:
-                event = {k: value[k] for k in ('type', 'sessionId') if k in value}
+            if bmk is not None or mk is not None or (value.get('uuid') and value.get('timestamp')):
+                event = {k: value[k] for k in ('type', 'sessionId','uuid','timestamp') if k in value}
                 if bmk is not None:
                     event['businessModelKey'] = bmk
                 if mk is not None:
@@ -1189,6 +1216,7 @@ def _project(value, provider):
             usage=message.get('usage') or {}
             keys=['input_tokens','output_tokens','cache_read_input_tokens','cache_creation_input_tokens']
             if provider in ('qoder','qoder-cn'):
+                if 'parentUuid' in value: event['parentUuid']=value['parentUuid']
                 keys+=['credits','original_credits','billable']
                 event['modelSource']=value.get('modelSource')
                 event['isSidechain']=value.get('isSidechain') is True
@@ -1197,7 +1225,7 @@ def _project(value, provider):
     elif "tokens" in value:
         event = {k: value.get(k) for k in ("id", "sessionId", "timestamp", "timestampMs", "model", "tokens", "billing", "intervalStart", "intervalEvidence")}
         if isinstance(value.get('requestTiming'),dict):
-            event['requestTiming']={k:value['requestTiming'].get(k) for k in ('durationMs','evidence','requestId')}
+            event['requestTiming']={k:value['requestTiming'].get(k) for k in ('durationMs','evidence','requestId','ttftMs','streamMs')}
         if isinstance(value.get('inheritance'),dict):
             event['inheritance']={k:value['inheritance'].get(k) for k in ('origin','inherited')}
     return event

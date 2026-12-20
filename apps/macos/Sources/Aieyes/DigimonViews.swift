@@ -981,7 +981,7 @@ struct DigimonSettingsSection: View {
     @State private var stageWidth: CGFloat = 640
     private static let portraits: [String: NSImage] = {
         var images: [String: NSImage] = [:]
-        for id in ["agumon", "tailmon", "gabumon"] {
+        for id in ["agumon", "tailmon", "gabumon", "omegamon"] {
             if let url = Bundle.main.url(forResource: "rookie-\(id)", withExtension: "png") {
                 guard let image = NSImage(contentsOf: url) else { continue }
                 images[id] = image
@@ -1314,6 +1314,11 @@ struct DigimonSettingsSection: View {
                     .disabled(line.state == .locked || model.digimonBusy || model.live.digimonEvolutionSequence != nil)
                 }
             }
+            if let fusion = lines.first(where: { $0.id == "omegamon" }) {
+                Text(fusion.localizedDescription(language))
+                    .font(AppFont.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if candidates.count > 1 {
                 Picker(L("Token 培养对象"), selection: Binding(
                     get: { target },
@@ -1329,7 +1334,7 @@ struct DigimonSettingsSection: View {
                 .disabled(model.digimonBusy || model.live.digimonEvolutionSequence != nil)
                 Text(L("新增 Token 只计入所选数码兽，切换外观不影响培养对象。"))
                     .font(AppFont.caption).foregroundStyle(.secondary)
-            } else if lines.contains(where: { $0.state == .locked }) {
+            } else if lines.contains(where: { $0.id != "omegamon" && $0.state == .locked }) {
                 Text(L("进化到究极体后才能开启下一条进化线"))
                     .font(AppFont.caption).foregroundStyle(.secondary)
             }

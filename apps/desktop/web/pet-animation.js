@@ -11,7 +11,9 @@ window.AieyesPetAnimation=(()=>{
   }
   function rowDurations(row,frames,supplied,frameMs,cols){
     const count=Math.max(1,Math.min(cols,Math.trunc(Number(frames))||1));
-    const blink=row===0&&count===2&&supplied?.[0]>=3000;
+    // Keep a long resting pose intact even if a breeze shares the blink cycle.
+    const blink=row===0&&((count===2&&supplied?.[0]>=3000)||
+      (count>2&&Array.isArray(supplied)&&supplied[0]>=2000&&supplied.includes(110)));
     if(uniform&&!blink)return Array(count).fill(100);
     const values=supplied==null||Array.isArray(supplied)&&!supplied.length?window.AieyesContract.petFrameDurations?.[row]:supplied;
     if(Array.isArray(values)&&values.length===count&&values.every(ms=>Number.isFinite(ms)&&ms>0)&&Number.isFinite(values.reduce((sum,ms)=>sum+ms,0)))return values;

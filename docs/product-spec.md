@@ -57,6 +57,21 @@ Agent 面板顺序：
 
 输入 Token 为零时，缓存命中率显示「—」。来源未提供的字段不推算成 0。
 
+### 模型状况
+
+用量分析中的「模型状况」独立显示含今天在内的 30 个本地自然日。可选 Agent 和该 Agent 下有计时样本的模型。初次打开和切换 Agent 时，默认选中含今天在内近 7 个本地自然日调用次数最多的可用模型，排除 `codex-auto-review`。同一请求的分段只计一次，同频优先最近使用的模型，近 7 天无调用时回退到最近有计时样本的模型。仍可手动查看全部模型或自动审查。全部 Agent 按模型合并原始样本，同一模型每天分别计算算术平均和 P50，分位数使用线性插值。粗线为 P50，细线为平均值，两层阴影为 P25–P75 和 P10–P90。跨缺失日期仅画虚线，不补零、不插入样本。
+
+每张图的纵轴取可见样本组中最低的 P25 和最高的 P75，仅在两者相等时向两侧留出刻度空间。P10–P90 阴影裁到边界。越界均值在上沿标 ▲、下沿标 ▼，悬浮卡片保留真实数值，优先展开距离指针最近的模型。纵轴按刻度间距调整精度。悬浮卡片中 tok/s 固定一位小数，TTFT 按秒显示，低于一秒保留两位小数，其余保留一位。同步或计算期间显示「计算中…」并保留已有结果。
+
+- Codex 和 ChatGPT Work 使用每条 AgentMessage 的 `content_token_count` 除以该消息从 `started_at_ms` 到 `completed_at_ms` 的正时长（秒）。TTFT 取同一轮 `task_complete.time_to_first_token_ms`，归入该轮首个可匹配输出事件的日期和模型，每轮只计一次。
+- Copilot 每次调用以 `1000 / interTokenLatencyMs` 计算 tok/s，TTFT 取 `timeToFirstTokenMs`。两项指标独立计数。缺少有效输出计时的来源不以请求、会话或工具耗时代替。
+- Antigravity 按响应 ID 关联生成记录与用量，读取原生首 Token 延迟和流式时长。DeepSeek Harness 按轮次和步骤匹配请求，以首个推理、文本或工具参数块的起点及最后一个块的增量时间计算。OpenCode 和 Kilo 以首个推理或文本块的创建时间估算首 Token 到达时间，流结束取 streamed，只有 stop 或 length 才回退到 completed。工具结束时间不参与计算。
+- ZCode 读取 model_usage 的 TTFT 或首 Token 与开始时间之差，以请求耗时扣除 TTFT 计算流式时长。Copilot 的 duration 和 Grok 单次模型调用的 apiDurationMs 仅用于含等待速度。
+- 新接入的流式计时窗口不足 100 毫秒时跳过输出速度，避免缓冲后集中交付造成极高读数。TTFT 独立保留。各客户端的缓冲、推理和网络时延会影响结果。
+- 「含等待速度」单独按输出 Token 除以含等待的请求秒数计算，同一请求的多条输出共享一次耗时。支持已有请求计时的 Codex 系、Claude、Antigravity、DeepSeek Harness、Kimi、Pi、OMP，以及有请求终点的 OpenCode 和 Kilo。Qoder 和 Qoder CN 仅沿同一会话内明确的父消息链，估算用户输入或工具返回到回复的速度。该估值不计入实时会话速度。
+- 标准 JSONL 用量导入可在每条请求记录中提供 `"requestTiming":{"evidence":"native-stream-v1","durationMs":2000,"ttftMs":500,"streamMs":1500}`。三项均为毫秒，可独立缺省。原生格式未提供对应数据时不会从整轮耗时反推。
+- 计时表关联已有用量事件，启动时清理过期样本，查询时始终限制为最近 30 天。
+
 ## 限额与 Codex Bank Reset
 
 以来源返回的窗口长度、百分比、模型池和重置时间为准。Codex/CC 的 5h、7d 作为目标展示项；Antigravity 的窗口与模型池需核实实际数据后接入，不预设所有账号都有相同窗口。

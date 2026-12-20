@@ -179,7 +179,18 @@ fn aggregate(provider: &str, session: &LiveSession, rows: &[(i64, Row)]) -> Opti
     let expected = format!("{provider}-request-v1");
     let supported = matches!(
         provider,
-        "codex" | "claude" | "antigravity" | "deepseek-harness" | "pi" | "omp" | "kimi"
+        "codex"
+            | "claude"
+            | "antigravity"
+            | "deepseek-harness"
+            | "pi"
+            | "omp"
+            | "kimi"
+            | "opencode"
+            | "kilo"
+            | "grok"
+            | "zcode"
+            | "copilot"
     );
     let verified = |r: &&Row| {
         supported
@@ -541,6 +552,7 @@ mod tests {
                     duration_ms,
                     evidence: "codex-request-v1".into(),
                     request_id: String::new(),
+                    ..Default::default()
                 }),
                 ..Default::default()
             },
@@ -609,6 +621,11 @@ mod tests {
             "omp",
             "kimi",
             "opencode",
+            "kilo",
+            "grok",
+            "zcode",
+            "copilot",
+            "unknown",
         ] {
             let mut rows = vec![row(20, "t", 40, Some(1000)), row(21, "t", 60, Some(2000))];
             for (_, row) in &mut rows {
@@ -619,7 +636,7 @@ mod tests {
             let usage = aggregate(provider, &live("t", 1, None), &rows).unwrap();
             assert_eq!(
                 usage.output_tokens_per_second,
-                (provider != "opencode").then_some(50.0)
+                (provider != "unknown").then_some(50.0)
             );
             rows[1].1.output_timing = None;
             assert_eq!(

@@ -35,6 +35,16 @@ fn sqlite_v1_v2_are_readonly_idempotent_and_ignore_unfinished_text() {
         ))
         .unwrap();
         let mut data = json!({"role":"assistant","modelID":"glm-5","providerID":"opencode-go","model":{"id":"glm-5","providerID":"opencode-go"},"time":{"completed":1700000000000i64},"tokens":{"input":100,"output":20,"reasoning":5,"cache":{"read":50,"write":10}},"content":"private conversation"});
+        data["time"]["created"] = json!(1699999997000i64);
+        if v2 {
+            data["time"]["streamed"] = json!(1699999999000i64);
+            data["content"] = json!([{"type":"reasoning","time":{"created":1699999997500i64},"text":"private conversation"}]);
+        } else {
+            db.execute_batch(
+                "CREATE TABLE part(data TEXT); INSERT INTO part VALUES('private conversation');",
+            )
+            .unwrap();
+        }
         db.execute(
             &format!("INSERT INTO {table} VALUES('one','session','assistant',?1)"),
             params![data.to_string()],
@@ -75,6 +85,16 @@ fn sqlite_v1_v2_are_readonly_idempotent_and_ignore_unfinished_text() {
             .db
             .query_row("SELECT payload FROM events", [], |r| r.get(0))
             .unwrap();
+        let event: UsageEvent = serde_json::from_str(&payload).unwrap();
+        if v2 {
+            let t = event.output_timing.unwrap();
+            assert_eq!(
+                (t.duration_ms, t.ttft_ms, t.stream_ms),
+                (2000, Some(500), Some(1500))
+            );
+        } else {
+            assert!(event.output_timing.is_none());
+        }
         assert!(!payload.contains("private conversation"));
         assert_eq!(before, std::fs::read(&path).unwrap());
     }

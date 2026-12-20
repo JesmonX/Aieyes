@@ -35,6 +35,7 @@ pub(crate) mod jsonl;
 mod kimi_work;
 pub mod localization;
 pub mod metrics;
+mod model_health;
 pub mod models;
 pub mod monitoring;
 pub mod native_agents;

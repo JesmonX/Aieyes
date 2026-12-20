@@ -100,7 +100,8 @@ window.AieyesDigimonSettings = (() => {
           </div>
           <div class="muted tiny">${AieyesI18n.t("新增 Token 只计入所选数码兽，切换外观不影响培养对象。")}</div>
         </div>`
-      : lines.some(line => line.state === 'locked') ? `<div class="muted tiny">${AieyesI18n.t("进化到究极体后才能开启下一条进化线")}</div>` : '';
+      : lines.some(line => line.id !== 'omegamon' && line.state === 'locked') ? `<div class="muted tiny">${AieyesI18n.t("进化到究极体后才能开启下一条进化线")}</div>` : '';
+    const fusion = lines.find(line => line.id === 'omegamon');
     const lineSwitchHTML = status.enabled && lines.length > 1
       ? `<div class="setting-item">
           <div class="pet-line-selection">
@@ -113,6 +114,7 @@ window.AieyesDigimonSettings = (() => {
                 : lineStateLabels[line.state];
               return `<button type="button" class="digimon-auto-btn" data-digimon-line="${esc(line.id)}" data-line-state="${esc(line.state)}" data-active="${active}" ${line.state === 'available' ? '' : `aria-pressed="${active}"`} ${busy || line.state === 'locked' ? 'disabled' : ''}><img width="60" height="60" src="rookie-${esc(line.id)}.png" alt=""><span>${esc(AieyesI18n.t("{0}进化路线", localized(line.nameEn, line.name)))}</span>${label ? `<span class="muted tiny">${label}</span>` : ''}</button>`;
             }).join('')}</div>
+            ${fusion ? `<div class="muted tiny">${esc(localized(fusion.descriptionEn, fusion.description))}</div>` : ''}
           </div>
         </div>`
       : '';

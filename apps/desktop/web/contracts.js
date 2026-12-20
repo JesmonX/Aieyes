@@ -1411,6 +1411,15 @@
       "refreshKey": null,
       "updateBehavior": "finish"
     },
+    "wakeups.runNow": {
+      "lane": "wakeups",
+      "invalidates": [
+        "data"
+      ],
+      "invalidateOnFailure": true,
+      "refreshKey": null,
+      "updateBehavior": "finish"
+    },
     "wakeups.save": {
       "lane": "wakeups",
       "invalidates": [
@@ -2002,7 +2011,7 @@
       "monochrome": false
     }
   },
-  "contractHash": "6812006674db677795e11532ae9a9306435ed3a1393cc1f3130f21ca1a913bae",
+  "contractHash": "5310e765f30b12b998e4a9f4b9487e7a1befac57b42d288eb1ac19f837543388",
   "petFrameDurations": [
     [
       280,

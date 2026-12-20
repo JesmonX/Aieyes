@@ -24,9 +24,9 @@ function digimonFixture(data) {
     const lineStages = line?.stages ?? stages;
     const st = lineStages[active];
     const next = lineStages[stageIdx + 1] || null;
-    const isMax = stageIdx === 6;
+    const isMax = !next;
     const lineProgress = { ...previousProgress, [lineId]: stageIdx };
-    const canStartLine = Object.values(lineProgress).every((stage) => stage >= 5);
+    const canStartLine = Object.entries(lineProgress).every(([id, stage]) => id === 'omegamon' || stage >= 5);
     return {
       enabled,
       lineId,
@@ -37,8 +37,8 @@ function digimonFixture(data) {
       availableLines: data.lines.tailmon.availableLines.map((line) => ({
         ...line,
         state: Object.hasOwn(lineProgress, line.id)
-          ? (lineProgress[line.id] === 6 ? 'completed' : 'inProgress')
-          : (canStartLine ? 'available' : 'locked'),
+          ? (lineProgress[line.id] === (line.id === 'omegamon' ? 2 : 6) ? 'completed' : 'inProgress')
+          : ((line.id === 'omegamon' ? lineProgress.agumon >= 5 && lineProgress.gabumon >= 5 : canStartLine) ? 'available' : 'locked'),
       })),
       alwaysShowProgress,
       previewStage,
@@ -186,6 +186,7 @@ function digimonFixture(data) {
     assert.equal(data.devStatus.devMode, true);
     assert.equal(data.devStatus.evolvedStageIndex, 0);
     data.lines = { tailmon: callCore('pets.digimon.configure', { startLineId: 'tailmon' }).digimon };
+    data.lines.omegamon = callCore('pets.digimon.configure', { startLineId: 'omegamon' }).digimon;
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
@@ -377,13 +378,15 @@ function digimonFixture(data) {
     assert(await settingsPage.locator('#pet-library').isVisible());
     await enableBox.click();
     await settingsPage.waitForSelector('#digimon-always-progress');
-    assert.equal(await settingsPage.locator('[data-digimon-line]').count(), 3);
+    assert.equal(await settingsPage.locator('[data-digimon-line]').count(), 4);
     assert(await settingsPage.locator('#pet-library').isHidden());
     await settingsPage.waitForFunction(() => [...document.querySelectorAll('[data-digimon-line] img')].every(img => img.naturalWidth > 0));
     assert.equal(await settingsPage.locator('[data-line-state="locked"] img').first().evaluate(el => getComputedStyle(el).filter), 'brightness(0)');
     assert.equal(await settingsPage.locator('#digimon-line-heading').textContent(), '数码兽选择');
     assert.deepEqual(await settingsPage.locator('[data-digimon-line] > span:first-of-type').allTextContents(),
-      ['亚古兽进化路线', '迪路兽进化路线', '加布兽进化路线']);
+      ['亚古兽进化路线', '迪路兽进化路线', '加布兽进化路线', '奥米加兽进化路线']);
+    assert(await settingsPage.locator('[data-digimon-line="omegamon"]').isDisabled());
+    assert.match(await settingsPage.locator('#digimon-settings').textContent(), /1B 解锁 AS，2B 解锁慈悲形态/);
     const agumon = settingsPage.locator('[data-digimon-line="agumon"]');
     const tailmon = settingsPage.locator('[data-digimon-line="tailmon"]');
     const gabumon = settingsPage.locator('[data-digimon-line="gabumon"]');
@@ -444,6 +447,19 @@ function digimonFixture(data) {
     await tailmon.click();
     await settingsPage.waitForSelector('[data-digimon-line="tailmon"][data-active="true"][data-line-state="inProgress"]');
     assert.match(await settingsPage.locator('.digimon-progress-card').textContent(), /雪球兽/);
+
+    const fusion = settingsPage.locator('[data-digimon-line="omegamon"]');
+    assert(await fusion.isDisabled());
+    await settingsPage.evaluate(() => {
+      const both = digimonTest.makeStatus(true, true, null, 5, 'agumon', { gabumon: 5 });
+      digimonTest.setDigimon(both);
+      window.AieyesDigimonSettings.update(both);
+    });
+    await fusion.click();
+    await settingsPage.waitForSelector('[data-digimon-line="omegamon"][data-active="true"]');
+    assert.match(await settingsPage.locator('.digimon-progress-card').textContent(), /奥米加兽/);
+    assert.equal(await settingsPage.locator('#digimon-settings .digimon-stage-pill').count(), 1);
+    assert(await tailmon.isEnabled());
 
     // Use the real debug core response before the first evolution.
     await settingsPage.evaluate((status) => {

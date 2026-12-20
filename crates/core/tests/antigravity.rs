@@ -78,7 +78,20 @@ fn partial_databases_keep_tokens_retry_and_repair_model_without_duplicates() {
     };
     db.execute(
         "INSERT INTO gen_metadata VALUES(?1)",
-        [[bytes(1, &bytes(19, b"known")), number(2, 0)].concat()],
+        [[
+            bytes(
+                1,
+                &[
+                    bytes(19, b"known"),
+                    bytes(4, &bytes(7, b"known")),
+                    bytes(11, &number(2, 250_000_000)),
+                    bytes(12, &number(1, 2)),
+                ]
+                .concat(),
+            ),
+            number(2, 0),
+        ]
+        .concat()],
     )
     .unwrap();
     for (index, id, numeric) in [(0, "known", 10), (1, "recoverable", 10), (2, "unknown", 99)] {
@@ -93,6 +106,9 @@ fn partial_databases_keep_tokens_retry_and_repair_model_without_duplicates() {
     std::fs::write(dir.join("broken.db"), b"not sqlite").unwrap();
     let read = antigravity::read_database_detailed(&path).unwrap();
     assert_eq!(read.events.len(), 3);
+    assert_eq!(read.events[0]["requestTiming"]["ttftMs"], 250);
+    assert_eq!(read.events[0]["requestTiming"]["streamMs"], 2000);
+    assert!(read.events[1]["requestTiming"]["ttftMs"].is_null());
     assert_eq!(read.events[1]["model"], "known");
     assert_eq!(read.events[2]["model"], "antigravity-unknown-99");
     assert_eq!(read.issues.len(), 2);
@@ -852,7 +868,7 @@ fn executor_uuid_join_resolves_checkpoints_without_polluting_or_guessing() {
         (25, 1050, b"exec-high"),      // auxiliary model sharing turn UUID -> must stay unknown
         (30, 1999, b"exec-conflict-a"),
         (31, 1999, b"exec-conflict-b"),
-        (32, 1999, b"exec-conflict-a"), // checkpoint with conflicting identities -> unknown
+        (32, 1999, b"exec-conflict-a"), // same model, different effort
     ] {
         let record = [
             bytes(1, &number(1, stamp)),
@@ -886,9 +902,9 @@ fn executor_uuid_join_resolves_checkpoints_without_polluting_or_guessing() {
             "antigravity-unknown-1050",
             "gemini-4-neon-high",
             "gemini-4-neon-xhigh",
-            "antigravity-unknown-1999",
+            "gemini-4-neon",
         ]
     );
-    assert_eq!(read.issues.len(), 2);
+    assert_eq!(read.issues.len(), 1);
     assert!(read.issues.iter().all(|i| i["code"] == "unknownModel"));
 }

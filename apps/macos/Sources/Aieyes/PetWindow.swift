@@ -479,7 +479,11 @@ private struct PetSpriteView: View {
         }
         if let cols = asset?.columns, cols > 0 { value.columns = cols }
         // Uniform motion must not turn a long resting pose into a 5 Hz blink.
-        let blink = value.row == 0 && value.frames == 2 && (value.primaryDurations.first ?? 0) >= 3000
+        let hold = value.primaryDurations.first ?? 0
+        let blink = value.row == 0 && (
+            (value.frames == 2 && hold >= 3000) ||
+            (value.frames > 2 && hold >= 2000 && value.primaryDurations.contains(110))
+        )
         if uniformTiming && !blink && !value.isWorkTransition {
             value.frameDurationsMs = Array(repeating: 100, count: value.frames)
         }

@@ -238,6 +238,31 @@ pub fn scan_dsh(
     Ok(result)
 }
 
+// Compressed stream chunks carry absolute time0 and inter-chunk deltas.
+// Do not persist the text arrays or treat block-start headers as output.
+fn harness_stream(data: &Value) -> Option<(u64, u64)> {
+    let mut first = None;
+    let mut last = 0;
+    for part in data["stream"].as_array()? {
+        if !matches!(
+            part["type"].as_str(),
+            Some("text-chunks" | "tool-call-chunks" | "reasoning-chunks")
+        ) {
+            continue;
+        }
+        let begin = part["time0"].as_u64()?;
+        if begin < last {
+            return None;
+        }
+        first.get_or_insert(begin);
+        last = part["dt"]
+            .as_array()?
+            .iter()
+            .try_fold(begin, |time, dt| time.checked_add(dt.as_u64()?))?;
+    }
+    Some((first?, last))
+}
+
 fn scan_dsh_file(
     store: &crate::store::Store,
     settings: &Settings,
@@ -320,8 +345,11 @@ fn scan_dsh_file(
                     json!({"type":"session","id":row["id"],"harnessVersion":row["harnessVersion"],"isSeeded":row["isSeeded"]})
                 }
                 Some("session/end-seed") => json!({"type":"session/end-seed"}),
+                Some("step/start") => {
+                    json!({"type":"step/start","time":row["time"],"_aieyesInherited":row["_aieyesInherited"],"data":{"turn":row["data"]["turn"],"step":row["data"]["step"]}})
+                }
                 Some("assistant/message") => {
-                    json!({"type":"assistant/message","_aieyesInherited":row["_aieyesInherited"],"harnessVersion":row["harnessVersion"],"seq":row["seq"],"time":row["time"],"data":{"turn":row["data"]["turn"],"step":row["data"]["step"],"message":{"source":{"model":row["data"]["message"]["source"]["model"]}},"usage":{"inputTokens":row["data"]["usage"]["inputTokens"],"outputTokens":row["data"]["usage"]["outputTokens"],"cacheReadTokens":row["data"]["usage"]["cacheReadTokens"],"cacheWriteTokens":row["data"]["usage"]["cacheWriteTokens"],"reasoningTokens":row["data"]["usage"]["reasoningTokens"]}}})
+                    json!({"type":"assistant/message","_aieyesInherited":row["_aieyesInherited"],"harnessVersion":row["harnessVersion"],"seq":row["seq"],"time":row["time"],"data":{"streamBounds":harness_stream(&row["data"]),"turn":row["data"]["turn"],"step":row["data"]["step"],"message":{"source":{"model":row["data"]["message"]["source"]["model"]}},"usage":{"inputTokens":row["data"]["usage"]["inputTokens"],"outputTokens":row["data"]["usage"]["outputTokens"],"cacheReadTokens":row["data"]["usage"]["cacheReadTokens"],"cacheWriteTokens":row["data"]["usage"]["cacheWriteTokens"],"reasoningTokens":row["data"]["usage"]["reasoningTokens"]}}})
                 }
                 _ => return Ok(()),
             };
@@ -472,6 +500,16 @@ pub fn parse_dsh(source: &Source, state: &mut ParseState, row: &Value) -> Option
                     "deepseek-harness-request-v1",
                     format!("{}:{turn}:{step}", state.session_id),
                 );
+                if let Some(t) = event.output_timing.as_mut()
+                    && let Some((first, last)) = harness_stream(data)
+                        .or_else(|| serde_json::from_value(data["streamBounds"].clone()).ok())
+                    && *start <= first
+                    && first <= last
+                    && last <= end
+                {
+                    t.ttft_ms = Some(first - *start);
+                    t.stream_ms = Some(last - first);
+                }
             }
             Some(event)
         }
@@ -682,7 +720,10 @@ pub fn copilot(source: &Source, state: &mut ParseState, row: &Value) -> Option<U
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())?
         .timestamp();
     let model = u["model"].as_str().filter(|m| !m.is_empty())?;
-    let event = normalized(source, state, format!("call:{id}"), stamp, model, tokens)?;
+    let mut event = normalized(source, state, format!("call:{id}"), stamp, model, tokens)?;
+    if let Some(ms) = u["duration"].as_u64() {
+        event.output_timing = usage::request_timing(0, ms, "copilot-request-v1", event.id.clone());
+    }
     state.copilot_call_models.insert(model.to_owned());
     Some(event)
 }
@@ -839,6 +880,14 @@ pub fn grok_events(source: &Source, row: &Value) -> Vec<UsageEvent> {
                 model,
                 tokens,
             )?;
+            // Grok records per-model totals. Only a single call has a
+            // denominator comparable to an individual model request.
+            if u["modelCalls"] == 1
+                && let Some(ms) = u["apiDurationMs"].as_u64()
+            {
+                event.output_timing =
+                    usage::request_timing(0, ms, "grok-request-v1", event.id.clone());
+            }
             event.inheritance = Some(UsageInheritance {
                 origin: format!("event:{id}:{model}:{}", p["_meta"]["agentTimestampMs"]),
                 inherited: false,
@@ -1171,6 +1220,12 @@ mod request_timing_tests {
                 .duration_ms,
             2000
         );
+        row["data"]["stream"] = json!([{"type":"chunk","time":1700000000010u64},{"type":"reasoning-chunks","time0":1700000000300u64,"dt":[20,40]},{"type":"text-chunks","time0":1700000001000u64,"dt":[10,90]}]);
+        let t = parse_dsh(&source, &mut state, &row)
+            .unwrap()
+            .output_timing
+            .unwrap();
+        assert_eq!((t.ttft_ms, t.stream_ms), (Some(300), Some(800)));
         row["data"]["turn"] = json!(2);
         assert!(
             parse_dsh(&source, &mut state, &row)

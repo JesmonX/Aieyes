@@ -40,6 +40,26 @@ def native_rows(frames):
 
 
 class PiHistoryTests(unittest.TestCase):
+    def test_timing_fields_survive_projection_without_bodies(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / 'session.jsonl'
+            user = dict(type='user', sessionId='s', uuid='u', timestamp='2026-12-01T00:00:00.000Z', message=dict(content='PRIVATE'))
+            block = dict(type='assistant',sessionId='s',uuid='b',parentUuid='u',timestamp='2026-12-01T00:00:01.000Z',message=dict(id='r',model='m',content='PRIVATE'))
+            path.write_text(json.dumps(user)+'\n'+json.dumps(block)+'\n')
+            for provider in ('qoder','qoder-cn'):
+                rows = events(collect(path,provider))
+                self.assertEqual(rows[0]['uuid'],rows[1]['parentUuid'])
+                self.assertEqual(rows[0]['timestamp'],user['timestamp'])
+                self.assertNotIn('PRIVATE',json.dumps(rows))
+            row = json.loads(record(2))
+            timing = dict(evidence='native-stream-v1',durationMs=2000,ttftMs=300,streamMs=1700)
+            row['requestTiming'] = dict(timing,body='PRIVATE')
+            path.write_text(json.dumps(row)+'\n')
+            projected = events(collect(path,'custom'))[0]
+            self.assertNotIn('PRIVATE',json.dumps(projected))
+            for key,value in timing.items():
+                self.assertEqual(projected['requestTiming'][key],value)
+
     def test_request_timing_projection_preserves_identifiers_and_times_without_content(self):
         fixtures = SCRIPT.parents[1] / 'crates/core/tests/fixtures/native-agents'
         for provider in ('pi', 'omp', 'kimi'):
@@ -301,6 +321,19 @@ class IncrementalHistory(unittest.TestCase):
                 second=collect(root,provider,cursors(first))
                 self.assertEqual(events(second),[])
 
+    def test_codex_model_timing_excludes_content(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / 'rollout-test.jsonl'
+            payloads = [
+                dict(type='item_completed', turn_id='t', item=dict(type='AgentMessage', text='PRIVATE'), content_token_count=25, started_at_ms=1000, completed_at_ms=1500),
+                dict(type='task_complete', turn_id='t', time_to_first_token_ms=321, last_agent_message='PRIVATE'),
+            ]
+            path.write_text(''.join(json.dumps(dict(type='event_msg', payload=p))+'\n' for p in payloads))
+            rows = events(collect(path, 'codex'))
+            self.assertNotIn('PRIVATE', json.dumps(rows))
+            self.assertEqual(rows[0]['payload']['content_token_count'], 25)
+            self.assertEqual(rows[1]['payload']['time_to_first_token_ms'], 321)
+
     def test_copilot_session_state_projects_calls_and_run_boundaries(self):
         fixture=SCRIPT.parents[1]/'crates/core/tests/fixtures/native-agents/copilot-events.jsonl'
         rows=[json.loads(line) for line in fixture.read_text().splitlines()]
@@ -318,6 +351,8 @@ class IncrementalHistory(unittest.TestCase):
             self.assertEqual([e['type'] for e in projected],['session.usage_record', 'session.shutdown'])
             usage=projected[0]['data']['usage']
             self.assertEqual((usage['model'],usage['inputTokens'],usage['outputTokens']),('Qwen3.8-27B',13654,32))
+            self.assertEqual(usage['timeToFirstTokenMs'], 1308.101299)
+            self.assertEqual(usage['interTokenLatencyMs'], 13.4021547)
             self.assertEqual(usage['accounting'],{'usageId':'chatcmpl-ba19d2686638f3c6'})
             self.assertNotIn('PRIVATE_',json.dumps(first))
             self.assertEqual(events(collect(root,'copilot',cursors(first))),[])

@@ -134,6 +134,14 @@ function fixture(data){
     });
     assert.deepEqual(boundaries,[56,57,16,16,8,16,64,65,0,56,40,8],'random skills may repeat without replaying entry or exit');
     assert.deepEqual(await page.evaluate(()=>{AieyesPetAnimation.setUniform(true);const result=AieyesPetAnimation.durations(AieyesPetAnimation.idle());AieyesPetAnimation.setUniform(false);return result;}),Array(6).fill(100),'Uniform debug clock uses 100ms frames');
+    assert.deepEqual(await page.evaluate(()=>{
+      const clock=AieyesPetAnimation;
+      const idle={row:0,frames:8,frameDurationsMs:[2780,195,155,170,110,165,175,210]};
+      clock.setUniform(true);
+      const frames=[2779,2780,3299,3300,3409,3410,3959,3960].map(ms=>clock.frame(idle,ms));
+      clock.setUniform(false);
+      return frames;
+    }),[0,1,3,4,4,5,7,0],'A breeze shares the idle clock without accelerating the blink');
     assert.deepEqual(await page.evaluate(()=>AieyesPetAnimation.idle().frameDurationsMs),frameDurations[0],'library idle and the live player share the generated timing');
     assert.equal(await page.evaluate(()=>AieyesPet.frame({row:2,frames:8,frameDurationsMs:[120,120,120,120,120,120,120,220]},1059)),23,'running-left uses its eight-frame row');
     assert.equal(await page.evaluate(()=>AieyesPet.frame({row:2,frames:8,frameDurationsMs:[120,120,120,120,120,120,120,220]},1060)),16);

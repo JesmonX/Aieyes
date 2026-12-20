@@ -126,6 +126,7 @@ impl Store {
         CREATE TABLE IF NOT EXISTS capacity_samples(account_key TEXT NOT NULL,stamp INTEGER NOT NULL,five REAL NOT NULL,week REAL NOT NULL,PRIMARY KEY(account_key,stamp));
         ")?;
         crate::usage_cache::setup(&db)?;
+        crate::model_health::setup(&db)?;
         crate::native_credits::setup(&db)?;
         crate::quota_notifications::setup(&db)?;
         crate::webhooks::setup(&db)?;
@@ -912,7 +913,7 @@ impl Store {
         prices: &[ModelPrice],
         settings: &Settings,
     ) -> Result<bool> {
-        self.put_event_inner(e, prices, settings, None)
+        self.put_event_inner(e, prices, settings, None, None)
     }
     pub(crate) fn put_counter_correction(
         &self,
@@ -928,14 +929,16 @@ impl Store {
             prices,
             settings,
             Some(&correction.history),
+            None,
         )
     }
-    fn put_event_inner(
+    pub(crate) fn put_event_inner(
         &self,
         e: &UsageEvent,
         prices: &[ModelPrice],
         settings: &Settings,
         correction: Option<&crate::codex_history::InheritedHistory>,
+        measurement: Option<(&mut ParseState, &Value)>,
     ) -> Result<bool> {
         // Imports already own a transaction. Direct writes need the same atomicity
         // when an old identity resolves to more than one stored hash.
@@ -1036,7 +1039,11 @@ impl Store {
         if let Some(proof) = correction {
             self.save_counter_correction(&next, proof)?;
         }
+        let measurement = measurement.map(|(state, row)| (state, row, next.id.clone()));
         let inserted = self.merge_usage_event(next, &e.source_id, prices, settings)?;
+        if let Some((state, row, id)) = measurement {
+            crate::model_health::record(&self.db, state, row, e, &id)?;
+        }
         if let Some(transaction) = transaction {
             transaction.commit()?;
         }
@@ -1666,6 +1673,7 @@ impl Store {
         let settings = self.settings()?;
         let (mut d, mut pending) = crate::usage_cache::read(self, f, summary)?;
         if !summary {
+            d.model_health = Some(crate::model_health::report(&self.db)?);
             let (comparison, previous) = self.period_comparison(f, &d.summary)?;
             d.comparison = comparison;
             pending.extend(previous);
@@ -1986,13 +1994,13 @@ impl Store {
                 .map(|s| &s.id)
                 .collect::<Vec<_>>(),
         )?;
-        let mut query=self.db.prepare("SELECT payload,cost,priced_tokens,price FROM events e WHERE stamp>=?1 AND stamp<=?2 AND (?3 IS NULL OR (CASE WHEN provider='codex' AND json_extract(payload,'$.agent')='chatgpt-work' THEN 'chatgpt-work' ELSE provider END)=?3 OR provider=?8) AND (?4 IS NULL OR (?4='' AND EXISTS(SELECT 1 FROM event_sources es WHERE es.event_id=e.id AND es.source_id IN (SELECT value FROM json_each(?7)))) OR (account_id=?4 AND NOT EXISTS(SELECT 1 FROM event_sources es WHERE es.event_id=e.id AND es.source_id IN (SELECT value FROM json_each(?7))))) AND (?5 IS NULL OR model=?5) AND (?6 IS NULL OR EXISTS(SELECT 1 FROM event_sources es WHERE es.event_id=e.id AND es.source_id=?6)) ORDER BY stamp")?;
+        let mut query=self.db.prepare("SELECT payload,cost,priced_tokens,price FROM events e WHERE stamp>=?1 AND stamp<=?2 AND (?3 IS NULL OR (CASE WHEN provider='codex' AND json_extract(payload,'$.agent')='chatgpt-work' THEN 'chatgpt-work' ELSE provider END)=?3 OR provider=?8) AND (?4 IS NULL OR (?4='' AND EXISTS(SELECT 1 FROM event_sources es WHERE es.event_id=e.id AND es.source_id IN (SELECT value FROM json_each(?7)))) OR (account_id=?4 AND NOT EXISTS(SELECT 1 FROM event_sources es WHERE es.event_id=e.id AND es.source_id IN (SELECT value FROM json_each(?7))))) AND (?5 IS NULL OR usage_model(provider,model)=?5) AND (?6 IS NULL OR EXISTS(SELECT 1 FROM event_sources es WHERE es.event_id=e.id AND es.source_id=?6)) ORDER BY stamp")?;
         let mut rows = query.query(params![
             from,
             until,
             f.provider,
             f.account_id,
-            f.model,
+            f.model_key(),
             f.source_id,
             shared,
             f.usage_provider_alias()
@@ -2030,7 +2038,8 @@ impl Store {
         for raw in option_rows {
             let mut event: UsageEvent = serde_json::from_str(&raw)?;
             if crate::native_credits::prepare_view(self, &mut event, f.source_id.as_deref())? {
-                choices.insert(event.model);
+                choices
+                    .insert(crate::providers::model_key(&event.provider, &event.model).to_owned());
             }
         }
         d.model_options = choices.into_iter().collect();
@@ -2050,6 +2059,7 @@ impl Store {
             }
             let cost: f64 = row.get(1)?;
             let n: u64 = row.get(2)?;
+            e.model = crate::providers::model_key(&e.provider, &e.model).to_owned();
             let Some(date) = Local
                 .timestamp_opt(e.timestamp, 0)
                 .single()

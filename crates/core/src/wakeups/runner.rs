@@ -256,6 +256,15 @@ pub fn service(root: &Path) -> Result<()> {
     }
 }
 pub fn run(root: &Path, manual: Option<&str>) -> Result<()> {
+    run_inner(root, manual, None)
+}
+
+pub(super) fn run_now(root: &Path, manifest: Manifest) -> Result<()> {
+    let id = manifest.id.clone();
+    run_inner(root, Some(&id), Some(manifest))
+}
+
+fn run_inner(root: &Path, manual: Option<&str>, immediate: Option<Manifest>) -> Result<()> {
     private_dir(root)?;
     let mut lock = rusqlite::Connection::open(root.join("runner.sqlite"))?;
     lock.busy_timeout(Duration::from_secs(3))?;
@@ -266,11 +275,19 @@ pub fn run(root: &Path, manual: Option<&str>) -> Result<()> {
     let local = Local::now();
     let slot = format!("{:02}:{:02}", local.hour(), local.minute());
     let mut jobs = Vec::new();
-    for entry in fs::read_dir(root.join("tasks"))?.flatten() {
-        if entry.path().extension().and_then(|v| v.to_str()) != Some("json") {
-            continue;
+    // Use the same leases and history without publishing a scheduled task.
+    let one_off = immediate.is_some();
+    let mut manifests = Vec::new();
+    if let Some(m) = immediate {
+        manifests.push(m);
+    } else {
+        for entry in fs::read_dir(root.join("tasks"))?.flatten() {
+            if entry.path().extension().and_then(|v| v.to_str()) == Some("json") {
+                manifests.push(serde_json::from_slice(&fs::read(entry.path())?)?);
+            }
         }
-        let m: Manifest = serde_json::from_slice(&fs::read(entry.path())?)?;
+    }
+    for m in manifests {
         if manual.is_some_and(|id| id != m.id)
             || (manual.is_none() && (!m.enabled || !m.times.contains(&slot)))
         {
@@ -317,6 +334,7 @@ pub fn run(root: &Path, manual: Option<&str>) -> Result<()> {
         }
         jobs.push((m, row));
     }
+    ensure!(!one_off || !jobs.is_empty(), "同账户任务运行中，已跳过");
     // Reserve all due jobs before starting inference, so one slow account cannot
     // cause another account to miss this minute or bypass overlap detection.
     std::thread::scope(|scope| -> Result<()> {
@@ -402,6 +420,9 @@ pub fn run(root: &Path, manual: Option<&str>) -> Result<()> {
                         )?;
                     }
                     db.execute("DELETE FROM leases WHERE account=?1", [m.account_key])?;
+                    if one_off && let Some((_, message)) = detail {
+                        anyhow::bail!("{message}");
+                    }
                     Ok(())
                 })
             })

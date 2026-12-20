@@ -121,6 +121,7 @@ function refreshStamp(key, r) {
   return 0;
 }
 function updateHeadingIndicators() {
+  updateHealthStatus();
   const set = (el, name, value) => {if (el.dataset[name] !== value) el.dataset[name] = value;};
   const finished = new Set();
   for (const el of document.querySelectorAll('[data-refresh-status]')) {
@@ -228,6 +229,7 @@ async function navigatePage(page, context) {
   if (PANEL) window.__TAURI__.core.invoke('desktop_panel_page', { page }).catch((error) => notify(String(error), 'error'));
 }
 function openAnalysis(accountKey = state.accountKey, provider = state.provider) {
+  healthView.active = false;
   const view = { page: 'analysis', provider: provider || accountKey?.split(':')[0] || '', accountKey: '', sourceId: '', model: '' };
   if (PANEL) return window.__TAURI__.core.invoke('desktop_detail', { view }).catch((e) => notify(String(e), 'error'));
   return navigatePage('analysis', view);
@@ -1222,6 +1224,7 @@ function stat(label, value, detail, icon) {
   icon = uiIcon({ '✧': 'sparkle', '▱': 'terminal', '↗': 'trend', '$': 'money' }[icon] ?? 'sparkle');
   return `<div class="stat"><div class="stat-label"><span>${label}</span><b>${icon}</b></div><div class="stat-value">${value}</div>${detail ? `<small>${detail}</small>` : ''}</div>`;}
 function render() {
+  if ($('#health-calculating')) hideHeatTooltip(true);
   window.AieyesMotion?.captureNavigation();
   captureSettingsForms();savePanelView();
   const nextKey = viewKey(),changing = renderedViewKey !== nextKey;
@@ -1371,12 +1374,13 @@ function renderAnalysis() {
   window.AieyesMotion?.captureNavigation();
   if (PANEL) {renderAgentPanel(d);return;}
   const view = rememberView();
+  if (healthView.active) return renderModelHealth(d.modelHealth);
   const s = d.summary,t = s.tokens,models = d.models.filter(row => row.total > 0);
   const account = historicalAccounts().find((a) => a.provider + ':' + a.id === state.accountKey);
   const sources = state.settings.sources.filter((src) => {const ids = d.sources.find((s) => s.id === src.id)?.accountIds ?? [src.accountId];return (!state.provider || AieyesUI.sameAgent(src.provider, state.provider)) && (!state.accountKey || (state.accountKey === 'none' ? ids.includes('') : src.provider === account?.provider && ids.includes(account?.id)));});
   const trendModels = [...new Set(d.dayModels.filter(r => r.usage.total > 0).map((r) => r.model))].sort();
   $('#title').textContent = AieyesI18n.t("用量分析");
-  $('#content').innerHTML = `${state.settings.sources.length ? '' : onboarding()}<div class="filters"><select id="provider" aria-label="Agent">${option('', AieyesI18n.t("全部 Agent"), state.provider)}${AieyesUI.usageProviders().map((k) => option(k, providers[k], state.provider)).join('')}</select><select id="source" aria-label="${AieyesI18n.t("数据源")}">${option('', AieyesI18n.t("全部数据源"), state.sourceId)}${sources.map((s) => option(s.id, AieyesUI.sourceLabel(s, state.settings.hosts), state.sourceId)).join('')}</select><select id="model" aria-label="${AieyesI18n.t("模型")}">${option('', AieyesI18n.t("全部模型"), state.model)}${[...new Set([...(d.modelOptions ?? trendModels), ...(state.model ? [state.model] : [])])].map((m) => option(m, modelName(m), state.model)).join('')}</select>${rangeSelectHTML()}</div><div class="card actions" role="alert" id="analysis-query-error" hidden></div>
+  $('#content').innerHTML = `${state.settings.sources.length ? '' : onboarding()}<div class="filters">${analysisSwitch()}<select id="provider" aria-label="Agent">${option('', AieyesI18n.t("全部 Agent"), state.provider)}${AieyesUI.usageProviders().map((k) => option(k, providers[k], state.provider)).join('')}</select><select id="source" aria-label="${AieyesI18n.t("数据源")}">${option('', AieyesI18n.t("全部数据源"), state.sourceId)}${sources.map((s) => option(s.id, AieyesUI.sourceLabel(s, state.settings.hosts), state.sourceId)).join('')}</select><select id="model" aria-label="${AieyesI18n.t("模型")}">${option('', AieyesI18n.t("全部模型"), state.model)}${[...new Set([...(d.modelOptions ?? trendModels), ...(state.model ? [state.model] : [])])].map((m) => option(m, modelName(m), state.model)).join('')}</select>${rangeSelectHTML()}</div><div class="card actions" role="alert" id="analysis-query-error" hidden></div>
   ${s.total > 0 && s.pricedTokens < s.total ? attention(AieyesI18n.t("计价未完成：部分 Token 缺少价格"), AieyesI18n.t("补充价格"), 'pricing-attention') : ''}
   <div class="section-head overview-heading"><h2>${!state.dateRange && state.days === 1 ? AieyesI18n.t("今日概览") : AieyesI18n.t("使用概览")} ${refreshIndicator('scan')}</h2></div>
   <div class="stats">${stat(AieyesI18n.t("总 Token"), compact(s.total), periodDetail(d, 'tokens'), '✧')}${stat(AieyesI18n.t("API 等价成本") + (s.total > 0 && s.pricedTokens < s.total ? ` <button id="repair-pricing" class="pricing-alert" aria-label="${AieyesI18n.t("计价未完成，设置模型价格")}" title="${AieyesI18n.t("部分 Token 尚未计价")}">!</button>` : ''), equivalentCostAvailable(s) ? money(s.cost) : '—', periodDetail(d, 'cost'), '$')}</div>${cacheCard(t)}
@@ -1386,6 +1390,7 @@ function renderAnalysis() {
   <div class="card"><h2>${state.dateRange ? AieyesI18n.t("所选日期用量") : AieyesI18n.t("过去 365 天")}</h2>${state.dateRange ? yearlyHeatmapHTML(d.heatmap) : heatmapHTML(d.heatmap)}</div>
   `;
   bindSetup();
+  bindAnalysisSwitch();
   $('#provider').onchange = async (e) => {state.provider = e.target.value;state.accountKey = '';state.sourceId = '';state.model = '';await changeFilters();};
   $('#source').onchange = async (e) => {state.sourceId = e.target.value;await changeFilters();};
   $('#model').onchange = async (e) => {state.model = e.target.value;await changeFilters();};

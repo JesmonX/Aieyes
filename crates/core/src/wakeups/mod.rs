@@ -547,10 +547,7 @@ fn agy_models(output: &str) -> Vec<Value> {
             {
                 return None;
             }
-            let effort = id
-                .rsplit_once('-')
-                .map(|(_, e)| e)
-                .filter(|e| ["low", "medium", "high", "xhigh", "max"].contains(e));
+            let effort = crate::antigravity::split_effort(id).1;
             Some(json!({
                 "id": id,
                 "efforts": effort.into_iter().collect::<Vec<_>>(),
@@ -558,6 +555,68 @@ fn agy_models(output: &str) -> Vec<Value> {
             }))
         })
         .collect()
+}
+
+// Probe transports return native IDs. Present the same grouped catalogue for
+// both transports, preserving the advertised default ID for one-shot runs.
+fn agy_catalog(rows: &[Value]) -> Vec<Value> {
+    let mut models: Vec<Value> = Vec::new();
+    for raw in rows.iter().filter_map(|v| v["id"].as_str()) {
+        let (base, effort) = crate::antigravity::split_effort(raw);
+        let idx = models
+            .iter()
+            .position(|v| v["id"] == base)
+            .unwrap_or_else(|| {
+                models.push(json!({"id":base,"nativeId":raw,"efforts":[],"defaultEffort":effort}));
+                models.len() - 1
+            });
+        let row = &mut models[idx];
+        if let Some(level) = effort {
+            let levels = row["efforts"].as_array_mut().unwrap();
+            if !levels.iter().any(|v| v == level) {
+                levels.push(json!(level));
+            }
+        } else {
+            row["nativeId"] = json!(raw);
+            row["defaultEffort"] = Value::Null;
+        }
+    }
+    models
+}
+
+fn agy_native_id<'a>(rows: &'a [Value], model: &str, effort: &str) -> Option<&'a str> {
+    let (base, suffix) = crate::antigravity::split_effort(model);
+    let target = if effort.is_empty() {
+        suffix
+    } else {
+        Some(effort)
+    };
+    let mut fallback = None;
+    for raw in rows.iter().filter_map(|v| v["id"].as_str()) {
+        let (name, level) = crate::antigravity::split_effort(raw);
+        if name != base {
+            continue;
+        }
+        if level == target {
+            return Some(raw);
+        }
+        if target.is_none() {
+            fallback.get_or_insert(raw);
+        }
+    }
+    fallback
+}
+
+fn agy_display(row: &mut Value) {
+    if let Some(model) = row["model"].as_str()
+        && let (base, Some(level)) = crate::antigravity::split_effort(model)
+    {
+        let (base, level) = (json!(base), json!(level));
+        row["model"] = base;
+        if row["effort"].as_str().is_none_or(str::is_empty) {
+            row["effort"] = level;
+        }
+    }
 }
 
 fn remote(host: &Host, mut request: Value) -> Result<Value> {
@@ -583,7 +642,11 @@ fn remote(host: &Host, mut request: Value) -> Result<Value> {
     let output = process::run(
         command,
         serde_json::to_vec(&json!({"script":script,"request":request}))?,
-        Duration::from_secs(90),
+        Duration::from_secs(if request["action"] == "runNow" {
+            210
+        } else {
+            90
+        }),
     )?;
     let v: Value = serde_json::from_slice(
         output
@@ -603,9 +666,23 @@ fn root(engine: &Engine) -> Result<PathBuf> {
         .context("数据目录不可用")?
         .join("wakeups"))
 }
-fn public_record(r: &Record) -> Value {
+fn public_record(r: &Record, settings: &Settings) -> Value {
     // Never expose copied Host/source configuration in a deployment status response.
-    json!({"task":r.task,"deployment":r.deployment.as_ref().map(|d|json!({"task":d.task,"deployedAt":d.deployed_at,"enabled":d.enabled,"state":d.state,"timezone":d.timezone,"machineId":d.host.as_ref().map(|h|h.id.as_str()).unwrap_or("local"),"target":d.host.as_ref().map(|h|h.name.as_str()).unwrap_or("本机"),"changed":d.state == "settings-pending" || serde_json::to_value(&r.task).ok()!=serde_json::to_value(&d.task).ok()}))})
+    let mut value = json!({"task":r.task,"deployment":r.deployment.as_ref().map(|d|json!({"task":d.task,"deployedAt":d.deployed_at,"enabled":d.enabled,"state":d.state,"timezone":d.timezone,"machineId":d.host.as_ref().map(|h|h.id.as_str()).unwrap_or("local"),"target":d.host.as_ref().map(|h|h.name.as_str()).unwrap_or("本机"),"changed":d.state == "settings-pending" || serde_json::to_value(&r.task).ok()!=serde_json::to_value(&d.task).ok()}))});
+    if settings
+        .sources
+        .iter()
+        .any(|s| s.id == r.task.source_id && crate::providers::antigravity(&s.provider))
+    {
+        agy_display(&mut value["task"]);
+    }
+    if r.deployment
+        .as_ref()
+        .is_some_and(|d| crate::providers::antigravity(&d.source.provider))
+    {
+        agy_display(&mut value["deployment"]["task"]);
+    }
+    value
 }
 impl Engine {
     pub fn wakeup_call(&mut self, method: &str, mut p: Value) -> Result<Value> {
@@ -636,16 +713,16 @@ impl Engine {
     }
     pub(crate) fn wakeup_call_unlocked(&mut self, method: &str, p: Value) -> Result<Value> {
         let action = method.split_once('.').map(|(_, a)| a).unwrap_or("");
+        let settings = self.store.settings()?;
         if action == "list" {
             return Ok(json!(
                 self.store
                     .wakeups()?
                     .iter()
-                    .map(public_record)
+                    .map(|r| public_record(r, &settings))
                     .collect::<Vec<_>>()
             ));
         }
-        let settings = self.store.settings()?;
         if action == "save" {
             let mut task: Task =
                 serde_json::from_value(p.get("task").cloned().unwrap_or(p.clone()))?;
@@ -676,7 +753,65 @@ impl Engine {
                 deployment: old.and_then(|r| r.deployment),
             };
             self.store.save_wakeup(&r)?;
-            return Ok(public_record(&r));
+            return Ok(public_record(&r, &settings));
+        }
+        if action == "runNow" {
+            // Never accept a caller-supplied command, task id or prompt for one-off runs.
+            let mut task = Task {
+                name: "Quick wake".into(),
+                source_id: p["sourceId"].as_str().context("请选择位置")?.into(),
+                codex_profile_id: p["profileId"].as_str().map(str::to_owned),
+                effort: String::new(),
+                ..Default::default()
+            };
+            let source = source_for(&settings, &task.source_id, task.codex_profile_id.as_deref())?;
+            let account = settings
+                .accounts
+                .iter()
+                .find(|a| a.provider == source.provider && a.id == source.account_id)
+                .context("请选择关联订阅账户的来源")?;
+            ensure!(
+                p["accountKey"] == crate::accounts::key(account),
+                "唤醒档案与来源关联不匹配"
+            );
+            crate::accounts::ensure_not_deleting(&self.store, account)?;
+            let info = self.wakeup_call_unlocked("wakeups.probe", json!({"task":task}))?;
+            task.model = if source.provider == "claude" {
+                "haiku".into()
+            } else {
+                info["recommendedModel"]
+                    .as_str()
+                    .or_else(|| info["models"][0]["id"].as_str())
+                    .context("未找到可用的唤醒模型")?
+                    .into()
+            };
+            let display_model = task.model.clone();
+            if crate::providers::antigravity(&source.provider)
+                && let Some(raw) = info["models"]
+                    .as_array()
+                    .and_then(|rows| rows.iter().find(|v| v["id"] == task.model))
+                    .and_then(|v| v["nativeId"].as_str())
+            {
+                task.model = raw.into();
+            }
+            validate(&mut task)?;
+            let m = manifest(&task, &source, &settings)?;
+            let root = root(self)?;
+            if let Some(id) = &source.host_id {
+                let host = settings
+                    .hosts
+                    .iter()
+                    .find(|h| &h.id == id)
+                    .context("目标服务器已删除，请先重新关联")?;
+                let namespace = &hash(&root.to_string_lossy())[..20];
+                remote(
+                    host,
+                    json!({"action":"runNow","namespace":namespace,"manifest":m}),
+                )?;
+            } else {
+                runner::run_now(&root, m)?;
+            }
+            return Ok(json!({"model":display_model}));
         }
         if action == "probe" {
             let mut task: Task =
@@ -696,6 +831,12 @@ impl Engine {
             };
             let prices = self.store.prices()?;
             let mut rows: Vec<Value> = info["models"].as_array().cloned().unwrap_or_default();
+            if crate::providers::antigravity(&source.provider) {
+                rows = agy_catalog(&rows);
+                if info["efforts"].as_array().is_some_and(|a| !a.is_empty()) {
+                    info["efforts"] = json!(crate::antigravity::EFFORTS);
+                }
+            }
             for row in &mut rows {
                 let price = pricing::find_usage_price(
                     &source.provider,
@@ -764,7 +905,14 @@ impl Engine {
             let local_root = root(self)?;
             let namespace = &hash(&local_root.to_string_lossy())[..20];
             if host.is_none() {
-                self.local_probe(&m, &source, &settings)?;
+                let info = self.local_probe(&m, &source, &settings)?;
+                if crate::providers::antigravity(&source.provider)
+                    && let Some(rows) = info["models"].as_array()
+                    && let Some(raw) = agy_native_id(rows, &m.model, &m.effort)
+                    && let Some(i) = m.args.iter().rposition(|a| a == "--model")
+                {
+                    m.args[i + 1] = raw.into();
+                }
             }
             let intended_root = host
                 .as_ref()
@@ -842,7 +990,7 @@ impl Engine {
             });
             self.store.save_wakeup(&r)?;
             tx.commit()?;
-            return Ok(public_record(&r));
+            return Ok(public_record(&r, &settings));
         }
         if action == "run" || action == "enable" {
             let deployed = r.deployment.as_ref().context("任务尚未部署")?;
@@ -865,7 +1013,7 @@ impl Engine {
         } else {
             scheduler::control(Path::new(&d.root), id, action)
         };
-        let value = match result {
+        let mut value = match result {
             Ok(v) => v,
             Err(e) => {
                 if action == "remove" {
@@ -881,6 +1029,14 @@ impl Engine {
             }
         };
         if matches!(action, "status" | "history" | "run") {
+            if crate::providers::antigravity(&d.source.provider) {
+                if let Some(rows) = value.get_mut("history").and_then(Value::as_array_mut) {
+                    for row in rows {
+                        agy_display(row);
+                    }
+                }
+                agy_display(&mut value);
+            }
             return Ok(value);
         }
         // A concurrent settings save may have marked this deployment pending
@@ -900,7 +1056,7 @@ impl Engine {
         }
         self.store.save_wakeup(&latest)?;
         tx.commit()?;
-        Ok(public_record(&latest))
+        Ok(public_record(&latest, &settings))
     }
     /// Caller holds this task's lock. Keep a failed update pending so the next
     /// start, enable or retry cannot use the previously deployed environment.
@@ -1008,7 +1164,15 @@ impl Engine {
             };
             models = agy_models(&String::from_utf8_lossy(&output));
         }
-        if !m.model.is_empty() && !models.is_empty() {
+        if !m.model.is_empty()
+            && !models.is_empty()
+            && crate::providers::antigravity(&source.provider)
+        {
+            ensure!(
+                agy_native_id(&models, &m.model, &m.effort).is_some(),
+                "所选模型不支持该 effort"
+            );
+        } else if !m.model.is_empty() && !models.is_empty() {
             let model = models
                 .iter()
                 .find(|v| v["id"] == m.model)
@@ -1261,6 +1425,10 @@ if '--version' in sys.argv:
     print('codex-cli 0.161.0'); sys.exit(0)
 if '--help' in sys.argv:
     print('--model --ignore-user-config'); sys.exit(0)
+if 'exec' in sys.argv:
+    assert sys.argv[sys.argv.index('-m') + 1] == os.environ['AIEYES_WAKE_FIXTURE']
+    assert sys.argv[-1] == 'Hi. Reply only OK. Do not use any tools.'
+    print('{"type":"turn.completed"}'); sys.exit(0)
 for line in sys.stdin:
     request = json.loads(line)
     if 'id' not in request: continue
@@ -1353,6 +1521,20 @@ for line in sys.stdin:
                 .wakeup_call("wakeups.probe", json!({"task":task}))
                 .unwrap();
             assert_eq!(info["models"][0]["id"], expected);
+        }
+        if !managed {
+            let mut params =
+                json!({"sourceId":"source","accountKey":"codex:wrong","prompt":"ignored"});
+            assert!(
+                engine
+                    .wakeup_call("wakeups.runNow", params.clone())
+                    .is_err()
+            );
+            params["accountKey"] = json!("codex:first");
+            let response = engine.wakeup_call("wakeups.runNow", params).unwrap();
+            assert_eq!(response["model"], "legacy");
+            assert!(engine.store.wakeups().unwrap().is_empty());
+            assert!(!root.join("wakeups/tasks").exists());
         }
         assert!(!root.join(".aieyes/codex/second/query/auth.json").exists());
     }
@@ -1486,7 +1668,10 @@ for line in sys.stdin:
             manifest(&task, &source, &settings).unwrap().pre_command,
             "export ACCOUNT_PROXY=fixture"
         );
-        assert_eq!(public_record(&record)["deployment"]["changed"], true);
+        assert_eq!(
+            public_record(&record, &settings)["deployment"]["changed"],
+            true
+        );
     }
     #[test]
     fn failed_command_sync_stays_pending_before_run_or_enable_and_keeps_the_draft() {
@@ -1906,6 +2091,19 @@ exit 1
                 "claude-sonnet-5-5-medium",
             ]
         );
+        let catalog = agy_catalog(&parsed);
+        assert_eq!(catalog.len(), 3);
+        assert_eq!(catalog[0]["id"], "gemini-4-neon");
+        assert_eq!(catalog[0]["efforts"], json!(["high", "low"]));
+        assert_eq!(
+            agy_native_id(&parsed, "gemini-4-neon", "low"),
+            Some("gemini-4-neon-low")
+        );
+        assert_eq!(
+            agy_native_id(&parsed, "gemini-4-neon-high", ""),
+            Some("gemini-4-neon-high")
+        );
+        assert_eq!(agy_native_id(&parsed, "gemini-4-neon", "max"), None);
         assert_eq!(parsed[0]["efforts"], json!(["high"]));
         assert_eq!(parsed[0]["defaultEffort"], json!("high"));
         assert_eq!(parsed[2]["efforts"], json!([]));
@@ -2028,10 +2226,10 @@ sys.exit(1)
             .iter()
             .filter_map(|m| m["id"].as_str())
             .collect();
-        assert_eq!(ids, vec!["gemini-4-neon-low", "gemini-pro-orchestrator"]);
+        assert_eq!(ids, vec!["gemini-4-neon", "gemini-pro-orchestrator"]);
         assert_eq!(
             info["efforts"],
-            json!(["low", "medium", "high", "xhigh", "max"])
+            json!(["none", "low", "medium", "high", "xhigh", "max"])
         );
         let updated = crate::agy_auth::files::read_profile_credential(&agy_home, "prof-a").unwrap();
         assert_eq!(updated["token"]["access_token"], "ya29.refreshed-token");

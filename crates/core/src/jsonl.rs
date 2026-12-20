@@ -226,6 +226,9 @@ fn history_action(provider: &str, path: &[&str], key: &str) -> Action {
                 | "history_base"
                 | "model"
                 | "role"
+                | "started_at_ms"
+                | "time_to_first_token_ms"
+                | "content_token_count"
                 | "completed_at_ms"
                 | "rate_limits" => Action::KeepAll,
                 _ => Action::Skip,
@@ -263,7 +266,7 @@ fn history_action(provider: &str, path: &[&str], key: &str) -> Action {
                 "businessIdentity" if crate::qoder_family::is_qoder(provider) => Action::Filter,
                 "businessModelKey" if crate::qoder_family::is_qoder(provider) => Action::KeepAll,
                 "type" | "isApiErrorMessage" | "isSidechain" | "modelSource" | "uuid"
-                | "requestId" | "requestRef" => Action::KeepAll,
+                | "parentUuid" | "requestId" | "requestRef" => Action::KeepAll,
                 k if is_normalized_root(k) => Action::KeepAll,
                 _ => Action::Skip,
             },

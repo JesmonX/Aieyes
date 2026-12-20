@@ -83,12 +83,17 @@ pub struct UsageEvent {
     pub output_timing: Option<OutputTiming>,
 }
 
-/// Model request/response time, including first-token wait, excluding tools and user waits.
+/// Per-request clocks. Zero duration means only individual metrics are available.
+/// Qoder input-to-response estimates have separate evidence and are excluded from live rates.
 /// The wire name remains outputTiming for compatibility; evidence identifies the new basis.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OutputTiming {
     pub duration_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ttft_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream_ms: Option<u64>,
     pub evidence: String,
     /// One native request can produce several records; its duration is counted only once.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -940,6 +945,8 @@ pub struct ParseState {
     pub inherited_segment: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inherited_usage: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub health_turn: Option<crate::model_health::Turn>,
     pub task_started_at: Option<i64>,
     /// Native request clocks only; never request bodies or response content.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -1231,6 +1238,8 @@ pub struct PricingGap {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Dashboard {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_health: Option<crate::model_health::Report>,
     #[serde(default)]
     pub billing_summary: Value,
     pub generated_at: i64,
@@ -1342,6 +1351,12 @@ pub struct Filter {
 }
 
 impl Filter {
+    pub(crate) fn model_key(&self) -> Option<&str> {
+        self.model
+            .as_deref()
+            .map(|m| crate::providers::model_key(self.provider.as_deref().unwrap_or_default(), m))
+    }
+
     /// Billing adapters can share an Agent in settings while keeping distinct
     /// usage identities. Work uses Codex credentials, but never its usage filter.
     pub(crate) fn usage_provider_alias(&self) -> Option<&str> {

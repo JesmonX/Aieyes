@@ -85,6 +85,30 @@ pub fn event(source: &Source, id: &str, session: &str, data: &Value) -> Result<U
     parsed.attribution = format!("{}-local", source.provider);
     parsed.usage_version = usage::parser_version(&source.provider);
     parsed.timestamp_ms = data["completed"].as_u64();
+    // v2 streamed is the END of model output. completed can be much
+    // later if tools ran. Older tool calls have no reliable end boundary.
+    if data["role"] == "assistant"
+        && let (Some(start), Some(done)) =
+            (usage::precise_millis(&data["created"]), parsed.timestamp_ms)
+        && done > start
+    {
+        let end = data["streamed"]
+            .as_u64()
+            .or_else(|| matches!(data["finish"].as_str(), Some("stop" | "length")).then_some(done))
+            .filter(|ms| *ms > start && *ms <= done);
+        let first = data["firstOutput"]
+            .as_u64()
+            .filter(|ms| (start..=end.unwrap_or(done)).contains(ms));
+        if end.is_some() || first.is_some() {
+            parsed.output_timing = Some(OutputTiming {
+                duration_ms: end.map_or(0, |ms| ms - start),
+                ttft_ms: first.map(|ms| ms - start),
+                stream_ms: first.zip(end).map(|(a, b)| b - a),
+                evidence: format!("{}-request-v1", source.provider),
+                request_id: format!("{session}:{id}"),
+            });
+        }
+    }
     parsed.billing.evidence = data["provider"].as_str().unwrap_or("").into();
     parsed.inheritance = Some(UsageInheritance {
         origin: format!("message:{id}:{}", data["completed"]),
@@ -135,10 +159,20 @@ fn scan_mode(
                     "json_extract(data,'$.time.completed')"
                 };
                 let inherited = inheritance_column(db, v2)?;
+                let first = if v2 {
+                    "CASE WHEN json_extract(data,'$.content[0].type') IN ('text','reasoning') THEN json_extract(data,'$.content[0].time.created') END"
+                } else if db.query_row(
+                    "SELECT count(*)=2 FROM pragma_table_info('part') WHERE name IN ('message_id','data')",
+                    [],|row| row.get::<_,bool>(0)
+                )? {
+                    "(SELECT min(json_extract(p.data,'$.time.start')) FROM part p WHERE p.message_id=message.id AND CASE WHEN json_valid(p.data) THEN json_extract(p.data,'$.type') IN ('text','reasoning') END)"
+                } else {
+                    "NULL"
+                };
                 Ok(crate::native_db::Projection {
                     table,
                     columns: format!(
-                        "CASE WHEN json_valid(data) THEN json_object('session',session_id,'role',{role},'status',json_extract(data,'$.status'),'tokens',json_extract(data,'$.tokens'),'completed',{completed},'model',json_extract(data,'{model}'),'provider',json_extract(data,'{provider}'),'inherited',{inherited}) ELSE '{{}}' END"
+                        "CASE WHEN json_valid(data) THEN json_object('session',session_id,'role',{role},'status',json_extract(data,'$.status'),'tokens',json_extract(data,'$.tokens'),'finish',json_extract(data,'$.finish'),'firstOutput',{first},'created',json_extract(data,'$.time.created'),'streamed',json_extract(data,'$.time.streamed'),'completed',{completed},'model',json_extract(data,'{model}'),'provider',json_extract(data,'{provider}'),'inherited',{inherited}) ELSE '{{}}' END"
                     ),
                 })
             },

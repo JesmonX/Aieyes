@@ -182,6 +182,23 @@ pub(crate) fn parent_conversation_id(raw: &[u8]) -> Option<String> {
     text(&caller, 1).filter(|id| crate::channels::codex::valid_id(id))
 }
 
+/// AGY's --effort values. Strip only the last component, never a model
+/// variant such as -thinking, -trial or a truncated executor name.
+pub(crate) const EFFORTS: &[&str] = &["none", "low", "medium", "high", "xhigh", "max"];
+
+pub(crate) fn split_effort(model: &str) -> (&str, Option<&str>) {
+    if let Some((base, effort)) = model.rsplit_once('-')
+        && !base.ends_with('/')
+        && !base.is_empty()
+        && !unknown_model(model)
+        && EFFORTS.contains(&effort)
+    {
+        (base, Some(effort))
+    } else {
+        (model, None)
+    }
+}
+
 pub fn group_for_model(model: &str) -> Option<&'static str> {
     let name = model
         .rsplit('/')
@@ -243,6 +260,8 @@ struct ExecutorModels {
 
 #[derive(Default)]
 struct GeneratorModels {
+    // Match the generation by response ID, never by the surrounding tool step.
+    clocks: BTreeMap<String, (Option<u64>, Option<u64>)>,
     by_step: BTreeMap<u64, String>,
     identities: BTreeMap<u64, std::collections::BTreeSet<String>>,
 }
@@ -261,10 +280,16 @@ fn preferred_model_name(alias: Option<String>, full: Option<&String>) -> Option<
 /// one full executor model name). Conflicting names remain unresolved.
 fn unique_identity(names: &std::collections::BTreeSet<String>) -> Option<String> {
     let longest = names.iter().max_by_key(|name| name.len())?;
+    if names.iter().all(|name| longest.starts_with(name.as_str())) {
+        return Some(longest.clone());
+    }
+    // A checkpoint may omit the effort when one numeric ID serves multiple
+    // levels. Only infer a base if every complete identity agrees.
+    let base = split_effort(longest).0;
     names
         .iter()
-        .all(|name| longest.starts_with(name.as_str()))
-        .then(|| longest.clone())
+        .all(|name| split_effort(name).0 == base)
+        .then(|| base.to_owned())
 }
 
 fn generators(db: &Connection, executors: &ExecutorModels) -> Result<GeneratorModels> {
@@ -274,6 +299,21 @@ fn generators(db: &Connection, executors: &ExecutorModels) -> Result<GeneratorMo
         let raw = raw?;
         let f = fields(&raw)?;
         let chat = data(&f, 1).map(fields).transpose()?.unwrap_or_default();
+        if let Some(stats) = data(&chat, 4).and_then(|raw| fields(raw).ok())
+            && let Some(id) = text(&stats, 7).or_else(|| text(&stats, 11))
+        {
+            let duration = |key| {
+                let fields = fields(data(&chat, key)?).ok()?;
+                let nanos = number(&fields, 2);
+                if nanos >= 1_000_000_000 {
+                    return None;
+                }
+                number(&fields, 1)
+                    .checked_mul(1000)?
+                    .checked_add(nanos / 1_000_000)
+            };
+            result.clocks.insert(id, (duration(11), duration(12)));
+        }
         let config = data(&f, 3).map(fields).transpose()?.unwrap_or_default();
         let alias = text(&chat, 19).or_else(|| text(&config, 28));
         let full = text(&f, 4).and_then(|id| executors.by_execution_id.get(&id));
@@ -452,12 +492,18 @@ pub fn read_database_detailed(path: &Path) -> Result<DatabaseRead> {
                 inherited: false,
             });
             let id = request.unwrap_or_else(|| format!("step:{index}"));
-            let timing = crate::usage::request_timing(
+            let mut timing = crate::usage::request_timing(
                 stamp_ms(&f, 1)?,
                 stamp_ms(&f, 8)?.max(stamp_ms(&f, 7)?),
                 "antigravity-request-v1",
                 format!("{session}:{id}"),
             );
+            if let Some(t) = &mut timing
+                && let Some(&(wait, stream)) = generated.clocks.get(&id)
+            {
+                t.ttft_ms = wait;
+                t.stream_ms = stream;
+            }
             Ok(Some(
                 json!({"id":id,"sessionId":session,"timestamp":end,"timestampMs":stamp_ms(&f, 8)?.max(stamp_ms(&f, 7)?),"intervalStart":start,
                 "intervalEvidence":"antigravity-step-v1","requestTiming":timing,"model":model,"tokens":tokens,"inheritance":inheritance}),
@@ -505,7 +551,7 @@ fn scan_mode(store: &Store, settings: &Settings, source: &Source, full: bool) ->
     let mut failed_files = 0;
     for path in &paths {
         let signature = format!(
-            "antigravity-v4:{}:{}:",
+            "antigravity-v6:{}:{}:",
             settings.precise_counting, settings.counting_generation
         ) + &[
             path.clone(),
@@ -612,6 +658,40 @@ mod tests {
         ] {
             assert!(fields(bytes).is_err());
         }
+    }
+    #[test]
+    fn only_native_final_effort_suffixes_share_a_model() {
+        for effort in EFFORTS {
+            let name = format!("vendor/claude-opus-5-5-{effort}");
+            assert_eq!(
+                split_effort(&name),
+                ("vendor/claude-opus-5-5", Some(*effort))
+            );
+            assert_eq!(
+                crate::providers::model_key("agy", &name),
+                "vendor/claude-opus-5-5"
+            );
+            assert_eq!(crate::providers::model_key("claude", &name), name);
+        }
+        for name in [
+            "-low",
+            "vendor/-high",
+            "gemini-4-neon-n",
+            "gemini-4-argon-trial",
+            "claude-thinking",
+            "m-high-preview",
+            "m-ultra",
+            "m-minimal",
+            "m-default",
+            "antigravity-unknown-123",
+        ] {
+            assert_eq!(split_effort(name), (name, None));
+        }
+        assert_eq!(split_effort("model-low-high"), ("model-low", Some("high")));
+        assert_eq!(
+            unique_identity(&["a-low".into(), "b-high".into()].into()),
+            None
+        );
     }
     #[test]
     fn groups_are_explicit() {

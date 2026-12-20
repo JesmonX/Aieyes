@@ -176,7 +176,7 @@ pub(crate) fn effort_base(model: &str, agy: bool) -> Option<&str> {
     let (base, effort) = name.rsplit_once('-')?;
     let standard = matches!(effort, "minimal" | "low" | "medium" | "high");
     let supported = (standard && base.starts_with("gemini-"))
-        || (agy && matches!(effort, "low" | "medium" | "high" | "xhigh" | "max"));
+        || (agy && crate::antigravity::split_effort(model).1.is_some());
     (supported && !base.is_empty()).then(|| &model[..model.len() - effort.len() - 1])
 }
 
@@ -194,8 +194,10 @@ pub(crate) fn find_usage_price<'a>(
             return None;
         }
         let agy = crate::providers::antigravity(provider);
-        let base = effort_base(model, agy)?;
-        if let Some(price) = exact_price(base, prices, mappings) {
+        let base = effort_base(model, agy).or_else(|| agy.then_some(model))?;
+        if base != model
+            && let Some(price) = exact_price(base, prices, mappings)
+        {
             return Some(price);
         }
         if !agy || mappings.contains_key(base) {
@@ -544,7 +546,10 @@ impl crate::Engine {
                     .unwrap_or_else(|| display_name(model)),
             );
         } else {
-            let mut query = self.store.db.prepare("SELECT DISTINCT model FROM events")?;
+            let mut query = self
+                .store
+                .db
+                .prepare("SELECT DISTINCT usage_model(provider,model) FROM events")?;
             for model in query.query_map([], |r| r.get::<_, String>(0))? {
                 let model = model?;
                 let name = display_name(&model);

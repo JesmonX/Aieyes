@@ -2114,6 +2114,16 @@
       "updateBehavior": "finish"
     },
     {
+      "name": "wakeups.runNow",
+      "lane": "wakeups",
+      "invalidates": [
+        "data"
+      ],
+      "invalidateOnFailure": true,
+      "refreshKey": null,
+      "updateBehavior": "finish"
+    },
+    {
       "name": "wakeups.save",
       "lane": "wakeups",
       "invalidates": [

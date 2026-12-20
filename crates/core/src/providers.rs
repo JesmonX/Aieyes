@@ -28,6 +28,15 @@ pub fn canonical(provider: &str) -> &str {
 pub fn antigravity(provider: &str) -> bool {
     canonical(provider) == "antigravity"
 }
+/// Shared identity for model selectors and aggregation. Keep the native
+/// spelling on the event for billing evidence and CLI invocation.
+pub(crate) fn model_key<'a>(provider: &str, model: &'a str) -> &'a str {
+    if antigravity(provider) {
+        crate::antigravity::split_effort(model).0
+    } else {
+        model
+    }
+}
 pub fn display_name(name: &str) -> String {
     let trimmed = name.trim();
     let (brand, suffix) = trimmed.split_once(" · ").unwrap_or((trimmed, ""));

@@ -63,6 +63,29 @@ pub fn event(source: &Source, row: &Value) -> Result<UsageEvent> {
         .context("ZCode 用量格式无效")?;
     event.attribution = "zcode-local".into();
     event.timestamp_ms = row["completed"].as_u64();
+    if let Some(done) = event.timestamp_ms {
+        let start = usage::precise_millis(&row["started"]).filter(|start| *start < done);
+        let duration = row["duration"]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .or_else(|| start.map(|s| done - s));
+        let first = row["first"]
+            .as_u64()
+            .filter(|first| *first <= done && start.is_none_or(|s| *first >= s));
+        let wait = row["ttft"]
+            .as_u64()
+            .or_else(|| first.zip(start).map(|(f, s)| f - s))
+            .filter(|n| duration.is_none_or(|ms| *n <= ms));
+        if duration.is_some() || wait.is_some() {
+            event.output_timing = Some(OutputTiming {
+                duration_ms: duration.unwrap_or(0),
+                ttft_ms: wait,
+                stream_ms: duration.zip(wait).map(|(ms, w)| ms - w),
+                evidence: "zcode-request-v1".into(),
+                request_id: event.id.clone(),
+            });
+        }
+    }
     event.turn_id = row["turn"].as_str().unwrap_or("").into();
     event.inheritance = Some(UsageInheritance {
         origin: format!("request:{}:{}", row["id"], row["completed"]),
@@ -95,8 +118,31 @@ fn scan_mode(
         source,
         path,
         full,
-        |_| {
-            Ok(crate::native_db::Projection {table:"model_usage",columns:"json_object('id',id,'session',session_id,'turn',turn_id,'status',status,'model',model_id,'completed',completed_at,'input',input_tokens,'output',output_tokens,'read',cache_read_input_tokens,'write',cache_creation_input_tokens,'reasoning',reasoning_tokens,'providerTotal',provider_total_tokens,'computedTotal',computed_total_tokens)".into()})
+        |db| {
+            let columns = db
+                .prepare("PRAGMA table_info(model_usage)")?
+                .query_map([], |r| r.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let optional = |key: &'static str| {
+                if columns.iter().any(|c| c == key) {
+                    key
+                } else {
+                    "NULL"
+                }
+            };
+            let clocks = format!(
+                "'started',{},'first',{},'duration',{},'ttft',{}",
+                optional("started_at"),
+                optional("first_token_at"),
+                optional("duration_ms"),
+                optional("time_to_first_token_ms")
+            );
+            Ok(crate::native_db::Projection {
+                table: "model_usage",
+                columns: format!(
+                    "json_object('id',id,'session',session_id,'turn',turn_id,'status',status,'model',model_id,'completed',completed_at,'input',input_tokens,'output',output_tokens,'read',cache_read_input_tokens,'write',cache_creation_input_tokens,'reasoning',reasoning_tokens,'providerTotal',provider_total_tokens,'computedTotal',computed_total_tokens,{clocks})"
+                ),
+            })
         },
         record,
     )
