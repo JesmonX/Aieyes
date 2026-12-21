@@ -143,9 +143,10 @@ async function readAnthropic(response, onChunk, { onUsage, apiKey, onPhase, fall
     }
     const parts = finishReason === 'STOP' ? finalizeCalls(calls) : [];
     if (finishReason === 'STOP' && !hasText && !parts.length) throw emptyModelOutputError();
-    await emit(responseChunk(parts, finishReason));
+    const terminalChunk = responseChunk(parts, finishReason);
+    if (usage) terminalChunk.usageMetadata = usage.metadata;
+    await emit(terminalChunk);
     finished = true;
-    if (usage) await emit({ usageMetadata: usage.metadata });
   }
 
   async function handleJsonMessage(event, type) {

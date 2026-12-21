@@ -3,7 +3,7 @@
 // Serves language-server generation requests for external models. The request is rebuilt
 // from the inner Gemini-format body only: the Cloud Code wrapper (project, labels, user agent)
 // and every incoming header are dropped, and the provider is called with its own credential.
-const { createHash } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 const { createNativeStream, writeError } = require('./native-stream.cjs');
 const { MODEL_PREFIX, injectCatalogue, resolveVariant } = require('./native-models.cjs');
@@ -96,6 +96,9 @@ async function generateWithOfferedTools(generate, options, createReply, stream, 
         onChunk: async chunk => {
           const screened = reply.screen(chunk);
           if (!screened) return;
+          if (result.firstChunkAt === undefined && screened.candidates?.length) {
+            result.firstChunkAt = performance.now();
+          }
           await stream.forward(screened);
         },
       });
@@ -139,7 +142,7 @@ async function cacheFor(connection, request, effort, stability, scope, requestTy
   const session = sessionId ? `agy-lab-${digest(connectionId, connection.model, sessionId)}` : undefined;
   const key = session ?? `agy-lab-${digest(connectionId, connection.model)}`;
   const plain = { request, cache: { key, session } };
-  if (!stability || connection.subscriptionId) return plain;
+  if (!stability) return plain;
   const subscription = connection.authType === 'siwc';
   const responses = usesResponses(connection, request, effort);
   const ignorePlainThoughts = responses || usesAnthropic(connection) || usesGemini(connection);
@@ -162,7 +165,7 @@ async function cacheFor(connection, request, effort, stability, scope, requestTy
 
 function createNativeRoute({
   listConnections, getConnection, generate, slotTable, signatures, stability,
-  onCatalogueSkipped, activity, onSiwcGeneration, includeOrchestratorExec = false,
+  onCatalogueSkipped, activity, onSiwcGeneration, onGenerationUsage, includeOrchestratorExec = false,
 }) {
   const hostStreamRetries = new Map();
 
@@ -255,7 +258,9 @@ function createNativeRoute({
       cacheUsage: { promptTokens: 0, cachedTokens: 0 },
     };
     const startedAt = performance.now();
-    const conversationId = activity && extractConversationId(envelope);
+    const startedAtMs = Date.now();
+    const rawConversationId = extractConversationId(envelope);
+    const conversationId = activity && rawConversationId;
     const allowed = offered ?? callableToolNames(original);
     const phaseTools = {};
     const createReply = () => screenReply(allowed, { mayCorrect: Boolean(offered), phaseTools });
@@ -291,15 +296,58 @@ function createNativeRoute({
       if (retryable) result.hostRetryHint = true;
       writeError(response, retryable ? 503 : 400, message, geminiRest);
     } finally {
+      const endedAt = performance.now();
+      const endedAtMs = Date.now();
       const keepalives = stream.close();
       if (Object.keys(phaseTools).length) result.phaseTools = phaseTools;
       if (keepalives) result.hostKeepalives = keepalives;
       if (keepalives || result.cancelled || result.transportFailures) {
-        result.durationMs = Math.round(performance.now() - startedAt);
+        result.durationMs = Math.round(endedAt - startedAt);
       }
       liveActivity?.end();
       const connectFailures = result.transportFailures?.filter(failure => failure.stage === 'connect').length ?? 0;
       const mightHaveSent = result.postAttempts > connectFailures;
+      if (onGenerationUsage && result.usage) {
+        try {
+          const u = result.usage;
+          const cacheRead = Number.isFinite(u.cachedContentTokenCount) ? Math.max(0, Math.floor(u.cachedContentTokenCount)) : 0;
+          const cacheWrite = Number.isFinite(result.cacheWriteTokens) ? Math.max(0, Math.floor(result.cacheWriteTokens)) : 0;
+          const promptTotal = Number.isFinite(u.promptTokenCount) ? Math.max(0, Math.floor(u.promptTokenCount)) : 0;
+          const input = Math.max(0, promptTotal - cacheRead - cacheWrite);
+          const output = Number.isFinite(u.outputTokenCount) ? Math.max(0, Math.floor(u.outputTokenCount)) : 0;
+          const reasoning = Math.min(output, Number.isFinite(u.thoughtsTokenCount) ? Math.max(0, Math.floor(u.thoughtsTokenCount)) : 0);
+          if (input + output + cacheRead + cacheWrite > 0) {
+            const durationMs = Math.max(0, Math.round(endedAt - startedAt));
+            const ttftMs = result.firstChunkAt !== undefined ? Math.max(0, Math.round(result.firstChunkAt - startedAt)) : undefined;
+            const streamMs = result.firstChunkAt !== undefined ? Math.max(0, Math.round(endedAt - result.firstChunkAt)) : undefined;
+            let providerHost;
+            if (connection.authType !== 'siwc' && connection.baseUrl) {
+              try { providerHost = new URL(connection.baseUrl).host; } catch {}
+            }
+            await onGenerationUsage({
+              id: randomUUID(),
+              sessionId: rawConversationId || sessionId || 'agy-orchestrator',
+              timestamp: Math.floor(endedAtMs / 1000),
+              timestampMs: endedAtMs,
+              intervalStart: Math.floor(startedAtMs / 1000),
+              durationMs,
+              ...(ttftMs !== undefined && ttftMs <= durationMs ? { ttftMs } : {}),
+              ...(streamMs !== undefined && streamMs > 0 && streamMs <= durationMs ? { streamMs } : {}),
+              kind: connection.authType === 'siwc' ? 'codex-siwc' : 'api',
+              model: connection.model,
+              effort: variant.effort || '',
+              wireApi: connection.wireApi,
+              ...(connection.subscriptionId ? { subscriptionId: connection.subscriptionId } : {}),
+              ...(connection.codexAccountId ? { codexAccountId: connection.codexAccountId } : {}),
+              ...(connection.codexSourceId ? { codexSourceId: connection.codexSourceId } : {}),
+              ...(connection.codexIdentityKey ? { codexIdentityKey: connection.codexIdentityKey } : {}),
+              ...(connection.providerId ? { providerId: connection.providerId } : {}),
+              ...(providerHost ? { providerHost } : {}),
+              tokens: { input, output, cacheRead, cacheWrite, reasoning },
+            });
+          }
+        } catch { /* Usage recording must never disrupt model traffic. */ }
+      }
       if (connection.authType === 'siwc' && onSiwcGeneration && (mightHaveSent || result.usage || responseHeaders || limitHit)) {
         try {
           await onSiwcGeneration({

@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
@@ -256,6 +256,8 @@ pub fn directory(root: &Path) -> Option<PathBuf> {
 struct ExecutorModels {
     by_execution_id: BTreeMap<String, String>,
     by_index: BTreeMap<u64, String>,
+    external_execution_ids: BTreeSet<String>,
+    external_indices: BTreeSet<u64>,
 }
 
 #[derive(Default)]
@@ -263,7 +265,13 @@ struct GeneratorModels {
     // Match the generation by response ID, never by the surrounding tool step.
     clocks: BTreeMap<String, (Option<u64>, Option<u64>)>,
     by_step: BTreeMap<u64, String>,
-    identities: BTreeMap<u64, std::collections::BTreeSet<String>>,
+    identities: BTreeMap<u64, BTreeSet<String>>,
+    external_steps: BTreeSet<u64>,
+    external_numeric: BTreeSet<u64>,
+}
+
+fn is_external_model(name: &str) -> bool {
+    name.starts_with("agy-ext-")
 }
 
 fn preferred_model_name(alias: Option<String>, full: Option<&String>) -> Option<String> {
@@ -315,12 +323,42 @@ fn generators(db: &Connection, executors: &ExecutorModels) -> Result<GeneratorMo
             result.clocks.insert(id, (duration(11), duration(12)));
         }
         let config = data(&f, 3).map(fields).transpose()?.unwrap_or_default();
-        let alias = text(&chat, 19).or_else(|| text(&config, 28));
-        let full = text(&f, 4).and_then(|id| executors.by_execution_id.get(&id));
+        let exec_id = text(&f, 4);
+        let cfg_name = text(&config, 28);
+        let is_external = cfg_name.as_deref().is_some_and(is_external_model)
+            || exec_id
+                .as_deref()
+                .is_some_and(|id| executors.external_execution_ids.contains(id));
+        let numeric = number(&chat, 3);
+        if is_external {
+            if numeric > 0 {
+                result.external_numeric.insert(numeric);
+            }
+            for (key, value) in &f {
+                if *key != 2 {
+                    continue;
+                }
+                match value {
+                    Wire::Number(index) => {
+                        result.external_steps.insert(*index);
+                    }
+                    Wire::Bytes(indices) => {
+                        let mut i = 0;
+                        while i < indices.len() {
+                            result.external_steps.insert(varint(indices, &mut i)?);
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        let alias = text(&chat, 19).or(cfg_name);
+        let full = exec_id
+            .as_deref()
+            .and_then(|id| executors.by_execution_id.get(id));
         let Some(model) = preferred_model_name(alias, full) else {
             continue;
         };
-        let numeric = number(&chat, 3);
         if numeric > 0 {
             result
                 .identities
@@ -347,7 +385,10 @@ fn generators(db: &Connection, executors: &ExecutorModels) -> Result<GeneratorMo
             }
         }
     }
-    if executors.by_execution_id.is_empty() {
+    if executors.by_execution_id.is_empty() && executors.external_execution_ids.is_empty() {
+        for index in &executors.external_indices {
+            result.external_steps.insert(*index);
+        }
         for (index, full_name) in &executors.by_index {
             // Legacy fixtures without execution UUIDs key executor_metadata by step index.
             if result
@@ -389,6 +430,14 @@ fn executor_models(db: &Connection) -> Result<ExecutorModels> {
         }) else {
             continue;
         };
+        if is_external_model(&name) {
+            if let Some(id) = execution_id {
+                models.external_execution_ids.insert(id);
+            } else {
+                models.external_indices.insert(index);
+            }
+            continue;
+        }
         if let Some(id) = execution_id {
             models.by_execution_id.insert(id, name);
         } else {
@@ -407,17 +456,45 @@ pub fn unknown_model(model: &str) -> bool {
     model.starts_with("antigravity-unknown-")
 }
 
-pub fn read_database_detailed(path: &Path) -> Result<DatabaseRead> {
+fn open_ro_database(path: &Path) -> Result<Connection> {
     let db = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .context("无法只读打开 Antigravity 会话数据库")?;
     db.busy_timeout(std::time::Duration::from_secs(2))?;
-    db.execute_batch("BEGIN")?;
+    if let Err(err) = db.execute_batch("BEGIN") {
+        // A cleanly closed WAL-mode DB has no -wal/-shm files, so SQLite's
+        // read-only open can fail with CANTOPEN when trying to create -shm.
+        // Fall back to immutable=1 only when -wal is absent.
+        let wal = PathBuf::from(format!("{}-wal", path.display()));
+        if !wal.exists()
+            && let Ok(url) = reqwest::Url::from_file_path(path)
+        {
+            let uri = format!("{url}?mode=ro&immutable=1");
+            if let Ok(ro) = Connection::open_with_flags(
+                uri,
+                OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                    | OpenFlags::SQLITE_OPEN_URI,
+            ) {
+                ro.busy_timeout(std::time::Duration::from_secs(2))?;
+                ro.execute_batch("BEGIN")?;
+                return Ok(ro);
+            }
+        }
+        return Err(err.into());
+    }
+    Ok(db)
+}
+
+pub fn read_database_detailed(path: &Path) -> Result<DatabaseRead> {
+    let db = open_ro_database(path)?;
     let executors = executor_models(&db)?;
     let generated = generators(&db, &executors)?;
     let models = generated.by_step;
+    let external_steps = generated.external_steps;
+    let external_numeric = generated.external_numeric;
     let session: String =
         db.query_row("SELECT cascade_id FROM trajectory_meta LIMIT 1", [], |r| {
             r.get(0)
@@ -438,6 +515,9 @@ pub fn read_database_detailed(path: &Path) -> Result<DatabaseRead> {
     // one unambiguous actual generator model. Never infer from the previous step.
     let mut identities = generated.identities;
     for (index, _, raw) in &rows {
+        if external_steps.contains(index) {
+            continue;
+        }
         if let Some(model) = models.get(index)
             && let Ok(f) = fields(raw)
             && let Some(stats) = data(&f, 9)
@@ -453,11 +533,18 @@ pub fn read_database_detailed(path: &Path) -> Result<DatabaseRead> {
     let mut result = DatabaseRead::default();
     for (index, status, raw) in rows {
         let event = (|| -> Result<Option<Value>> {
+            if external_steps.contains(&index) {
+                return Ok(None);
+            }
             let f = fields(&raw)?;
             let Some(stats) = data(&f, 9) else {
                 return Ok(None);
             };
             let stats = fields(stats)?;
+            let numeric = number(&stats, 1);
+            if !models.contains_key(&index) && external_numeric.contains(&numeric) {
+                return Ok(None);
+            }
             let end = stamp(&f, 8)?.max(stamp(&f, 7)?);
             if status != 3 && end == 0 {
                 return Ok(None);
@@ -478,7 +565,6 @@ pub fn read_database_detailed(path: &Path) -> Result<DatabaseRead> {
             );
             let start = stamp(&f, 1)?;
             ensure!(start > 0 && end >= start, "Antigravity 调用时间范围缺失");
-            let numeric = number(&stats, 1);
             let identity = identities.get(&numeric).and_then(unique_identity);
             let model = match (models.get(&index), identity) {
                 (Some(alias), Some(full)) if full.starts_with(alias.as_str()) => full,
@@ -532,27 +618,148 @@ pub(crate) fn rescan(store: &Store, settings: &Settings, source: &Source) -> Res
     scan_mode(store, settings, source, true)
 }
 
-fn scan_mode(store: &Store, settings: &Settings, source: &Source, full: bool) -> Result<Value> {
-    let root = expand(&source.path);
-    let dir = directory(&root).context("Antigravity 会话目录不存在")?;
-    let mut paths = std::fs::read_dir(dir)?
+fn collect_db_files(
+    dir: &Path,
+    account_id: Option<String>,
+    out: &mut Vec<(PathBuf, Option<String>)>,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries
         .filter_map(|e| e.ok())
         .filter(|e| {
             e.file_type().is_ok_and(|t| t.is_file())
                 && e.path().extension().is_some_and(|s| s == "db")
         })
         .map(|e| e.path())
-        .collect::<Vec<_>>();
+        .collect();
     paths.sort();
+    for path in paths {
+        out.push((path, account_id.clone()));
+    }
+}
+
+fn account_for_agy_profile(
+    settings: &Settings,
+    source: &Source,
+    agy_root: &Path,
+    profile_id: &str,
+) -> Option<String> {
+    if let Some(home_id) = source.agy_home_id.as_deref() {
+        let reference = format!("{home_id}:{profile_id}");
+        if let Some(account) = settings
+            .accounts
+            .iter()
+            .find(|a| a.provider == "antigravity" && a.has_profile(&reference))
+        {
+            return Some(account.id.clone());
+        }
+    }
+    if let Ok(profile) = crate::agy_auth::files::profile(agy_root, profile_id)
+        && let Some(account) = settings.accounts.iter().find(|a| {
+            a.provider == "antigravity"
+                && a.identity_key.as_deref() == Some(profile.identity.key.as_str())
+        })
+    {
+        return Some(account.id.clone());
+    }
+    None
+}
+
+fn is_primary_local_agy_source(settings: &Settings, source: &Source, agy_root: &Path) -> bool {
+    if source.host_id.is_some() {
+        return false;
+    }
+    let default_cli = crate::store::home().join(".gemini/antigravity-cli");
+    if agy_root == default_cli {
+        return true;
+    }
+    let has_default_cli = settings.sources.iter().any(|s| {
+        s.host_id.is_none()
+            && crate::providers::antigravity(&s.provider)
+            && settings.source_enabled(s)
+            && expand(&crate::agy_auth::files::home_path(&s.path)) == default_cli
+    });
+    if has_default_cli {
+        return false;
+    }
+    settings
+        .sources
+        .iter()
+        .find(|s| {
+            s.host_id.is_none()
+                && crate::providers::antigravity(&s.provider)
+                && settings.source_enabled(s)
+        })
+        .is_none_or(|first| first.id == source.id)
+}
+
+fn scan_mode(store: &Store, settings: &Settings, source: &Source, full: bool) -> Result<Value> {
+    let root = expand(&source.path);
+    let dir = directory(&root).context("Antigravity 会话目录不存在")?;
+    let mut paths: Vec<(PathBuf, Option<String>)> = Vec::new();
+    collect_db_files(&dir, None, &mut paths);
+    if source.host_id.is_none() {
+        let agy_root = if root.file_name().is_some_and(|s| s == "conversations") {
+            root.parent().unwrap_or(&root).to_path_buf()
+        } else {
+            root.clone()
+        };
+        let runtime_dir = agy_root.join(".aieyes/runtime");
+        if let Ok(profiles) = std::fs::read_dir(&runtime_dir) {
+            let mut profile_dirs: Vec<PathBuf> = profiles
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .map(|e| e.path())
+                .collect();
+            profile_dirs.sort();
+            for profile_dir in profile_dirs {
+                let profile_id = profile_dir
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("");
+                let account_id = account_for_agy_profile(settings, source, &agy_root, profile_id);
+                for rel in [
+                    "orchestrator/.gemini/antigravity-cli/conversations",
+                    "orchestrator-desktop/.gemini/antigravity-aieyes/conversations",
+                ] {
+                    let sub = profile_dir.join(rel);
+                    if sub.is_dir() {
+                        collect_db_files(&sub, account_id.clone(), &mut paths);
+                    }
+                }
+            }
+        }
+        if is_primary_local_agy_source(settings, source, &agy_root) {
+            let desktop_dir = store.root.join("agy-orchestrator/desktop");
+            if let Ok(entries) = std::fs::read_dir(&desktop_dir) {
+                let mut homes: Vec<PathBuf> = entries
+                    .filter_map(|e| e.ok())
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                    .map(|e| e.path())
+                    .collect();
+                homes.sort();
+                for entry in homes {
+                    let conv = entry.join("home/.gemini/antigravity-aieyes/conversations");
+                    if conv.is_dir() {
+                        collect_db_files(&conv, None, &mut paths);
+                    }
+                }
+            }
+        }
+    }
     let prices = store.prices()?;
     let mut count = 0;
     let mut read_bytes = 0;
     let mut issues = Vec::new();
     let mut failed_files = 0;
-    for path in &paths {
+    for (path, profile_account) in &paths {
         let signature = format!(
-            "antigravity-v6:{}:{}:",
-            settings.precise_counting, settings.counting_generation
+            "antigravity-v7:{}:{}:{}:",
+            settings.precise_counting,
+            settings.counting_generation,
+            profile_account.as_deref().unwrap_or("")
         ) + &[
             path.clone(),
             PathBuf::from(format!("{}-wal", path.display())),
@@ -605,9 +812,16 @@ fn scan_mode(store: &Store, settings: &Settings, source: &Source, full: bool) ->
         let tx = store.write_transaction()?;
         let current = crate::import::current_settings(store, settings, source)?;
         let settings = &current;
+        let effective_source = if let Some(account_id) = profile_account {
+            let mut s = source.clone();
+            s.account_id = account_id.clone();
+            s
+        } else {
+            source.clone()
+        };
         for row in read.events {
             read_bytes += serde_json::to_vec(&row)?.len();
-            if let Some(event) = usage::parse(source, &mut ParseState::default(), &row)
+            if let Some(event) = usage::parse(&effective_source, &mut ParseState::default(), &row)
                 && store.put_event(&event, &prices, settings)?
             {
                 count += 1;
@@ -641,6 +855,16 @@ fn scan_mode(store: &Store, settings: &Settings, source: &Source, full: bool) ->
     crate::import::current_settings(store, settings, source)?;
     store.source_status(&source.id, &status)?;
     tx.commit()?;
+    if source.host_id.is_none() {
+        let agy_root = if root.file_name().is_some_and(|s| s == "conversations") {
+            root.parent().unwrap_or(&root).to_path_buf()
+        } else {
+            root.clone()
+        };
+        if is_primary_local_agy_source(settings, source, &agy_root) {
+            let _ = crate::agy_orchestrator::usage::scan(store, settings, full);
+        }
+    }
     store.repair_history_estimates()?;
     Ok(status)
 }

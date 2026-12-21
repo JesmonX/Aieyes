@@ -17,15 +17,63 @@ function fixture(){
     if(command!=='engine_call')return {};
     const f=agyFixture,{method,params}=args;f.calls.push({method,params});
     if(method.startsWith('agyOrchestrator.')){
-      const config=f.orchestrator??={connections:[],linkedAccounts:[],planner:'',executor:'',command:'fixture --agy-orchestrator'};
+      const config=f.orchestrator??={connections:[],linkedAccounts:[],apiProviders:[],googleSubscriptionId:'',planner:'',executor:'',command:'fixture --agy-orchestrator'};
+      if(method==='agyOrchestrator.siwc.start'){
+        f.siwcOp={operationId:'siwc-op-1',subscriptionId:params.subscriptionId,status:'waiting',authUrl:'https://auth.openai.com/oauth/authorize?client_id=dynamic_agent_client&state=fixture',polls:0};
+        return structuredClone(f.siwcOp);
+      }
+      if(method==='agyOrchestrator.siwc.status'){
+        if(f.siwcOp && f.siwcOp.operationId===params.operationId){
+          f.siwcOp.polls++;
+          if(f.siwcOp.polls>=1){
+            f.siwcOp.status='succeeded';
+            const acc=config.linkedAccounts.find(a=>a.id===f.siwcOp.subscriptionId);
+            if(acc){acc.siwcStatus='connected';acc.siwcSharing=true;acc.siwcEmail='codex@example.test';}
+          }
+          return structuredClone(f.siwcOp);
+        }
+        return {operationId:params.operationId,status:'failed',error:'missing'};
+      }
+      if(method==='agyOrchestrator.siwc.cancel'){
+        if(f.siwcOp) f.siwcOp.status='cancelled';
+        return {ok:true,status:'cancelled'};
+      }
       if(method==='agyOrchestrator.add'){
         const {apiKey,...row}=params;
-        if(row.subscriptionId && !row.model) config.linkedAccounts.push({id:row.subscriptionId,provider:'codex',name:'Codex B'});
-        else config.connections.push({...row,id:'test1234'});
+        if(row.subscriptionId && Array.isArray(row.models)){
+          const acc=config.linkedAccounts.find(a=>a.id===row.subscriptionId);
+          if(acc) acc.models=[...row.models];
+        }else if(row.subscriptionId && !row.model){
+          config.linkedAccounts.push({id:row.subscriptionId,provider:'codex',name:'Codex B',models:[],siwcStatus:'disconnected',siwcSharing:false});
+        }else if(row.providerId && Array.isArray(row.models)){
+          const prov=config.apiProviders.find(p=>p.id===row.providerId);
+          config.connections=config.connections.filter(c=>c.providerId!==row.providerId);
+          for(const model of row.models){
+            config.connections.push({id:'conn_'+model,model,providerId:row.providerId,baseUrl:prov.baseUrl,wireApi:prov.wireApi,contextTokens:row.contextTokens||128000,effort:''});
+          }
+        }else if(!row.subscriptionId && !row.providerId && !row.model && row.baseUrl){
+          config.apiProviders.push({id:'prov1234',name:row.name||'',displayName:row.name||'api.example.com',baseUrl:row.baseUrl,wireApi:row.wireApi,hasKey:!!apiKey});
+        }else{
+          config.connections.push({...row,id:'test1234'});
+        }
       }
       if(method==='agyOrchestrator.roles')Object.assign(config,params);
-      if(method==='agyOrchestrator.remove'){config.connections=[];config.executor='';if(params.subscriptionId)config.linkedAccounts=[];}
-      return {...structuredClone(config),subscriptions:[{name:'Codex A',provider:'codex',id:'first'},{name:'Codex B',provider:'codex',id:'second'}],subscriptionModels:['sub-model'],nativeModels:params.discover?['Gemini Test']:[]};
+      if(method==='agyOrchestrator.remove'){
+        if(params.subscriptionId && params.model){
+          const acc=config.linkedAccounts.find(a=>a.id===params.subscriptionId);
+          if(acc && Array.isArray(acc.models)) acc.models=acc.models.filter(m=>m!==params.model);
+        }else if(params.subscriptionId){
+          config.linkedAccounts=config.linkedAccounts.filter(a=>a.id!==params.subscriptionId);
+        }else if(params.providerId && params.model){
+          config.connections=config.connections.filter(c=>!(c.providerId===params.providerId && c.model===params.model));
+        }else if(params.providerId){
+          config.apiProviders=config.apiProviders.filter(p=>p.id!==params.providerId);
+          config.connections=config.connections.filter(c=>c.providerId!==params.providerId);
+        }else if(params.id){
+          config.connections=config.connections.filter(c=>c.id!==params.id);
+        }
+      }
+      return {...structuredClone(config),subscriptions:[{name:'Codex A',provider:'codex',id:'first'},{name:'Codex B',provider:'codex',id:'second'}],subscriptionModels:params.subscriptionId?['gpt-6.3-astra','gpt-6.2-sol']:[],providerModels:params.providerId?['provider-alpha','provider-beta']:[],nativeModels:[]};
     }
     if(method==='hello')return {version:'test'};if(method==='settings.get')return settings;
     if(method==='settings.patch'){Object.assign(settings,params.settings);return settings;}
@@ -131,43 +179,51 @@ function fixture(){
     await claude.check();
     await page.waitForFunction(()=>!state.settings.hiddenQuotaTypes.length);
     await page.locator('#agent-section-orchestrator summary').click();
-    await page.locator('[data-add-model]').click();
+    const orch=page.locator('[data-agy-orchestrator]');
+    assert.equal(await orch.locator('[data-discover],[data-roles],[data-launch]').count(),0);
+    // Add third-party provider -> auto-opens model manager and loads models
+    await page.locator('[data-add-provider]').click();
+    await page.locator('#field-name').fill('Example API');
     await page.locator('#field-baseUrl').fill('https://api.example.com/v1');
-    await page.locator('#field-model').fill('my-model');
-    assert.equal(await page.locator('#field-contextTokens').inputValue(),'128000');
     await page.locator('#field-apiKey').fill('mock-secret');
     const submit=page.locator('#editor-form button[type=submit]');
     await submit.click();
-    await page.locator('[data-discover]').click();
-    await page.locator('#field-planner').evaluate(el=>{el.value='Gemini Test';el.dispatchEvent(new Event('change',{bubbles:true}));});
-    await page.locator('#field-executor').evaluate(el=>{el.value='external:test1234';el.dispatchEvent(new Event('change',{bubbles:true}));});
+    await page.locator('#agy-model-list input[value="provider-alpha"]').waitFor();
+    await page.locator('#agy-model-list input[value="provider-alpha"]').check();
+    await page.locator('#agy-manual-model').fill('custom-model');
+    await page.locator('#agy-manual-context').fill('192000');
+    await page.locator('#agy-manual-add').click();
     await submit.click();
-    await page.waitForFunction(()=>agyFixture.orchestrator.executor==='external:test1234');
-    assert.equal(await page.evaluate(()=>agyFixture.orchestrator.planner),'Gemini Test');
-    assert(!(await page.locator('[data-agy-orchestrator]').innerText()).includes('mock-secret'));
-    await page.locator('[data-remove-model]').click();
+    await page.waitForFunction(()=>agyFixture.orchestrator.connections.length===2);
+    assert.deepEqual(await page.evaluate(()=>agyFixture.orchestrator.connections.map(c=>c.model)),['provider-alpha','custom-model']);
+    assert.equal(await page.evaluate(()=>agyFixture.orchestrator.connections[0].contextTokens),192000);
+    assert(!(await orch.innerText()).includes('mock-secret'));
+    assert(!(await orch.innerText()).includes('Planner'));
+    assert(!(await orch.innerText()).includes('Executor'));
+    assert(!(await orch.innerText()).includes('复制编排命令'));
+    assert.equal(await orch.locator('[data-discover],[data-roles],[data-launch]').count(),0);
+    await page.locator('[data-remove-model="conn_provider-alpha"]').click();
+    await page.waitForFunction(()=>agyFixture.orchestrator.connections.length===1);
+    await page.locator('[data-remove-provider="prov1234"]').click();
     await submit.click();
-    await page.locator('[data-roles]').waitFor({state:'detached'});
+    await page.locator('[data-picker]').waitFor({state:'detached'});
+
+    // Add Codex subscription -> opens copy-link ChatGPT SIWC authorization -> auto-opens model manager after auth succeeds
     await page.locator('[data-add-subscription]').click();
     await page.locator('#field-subscriptionId').evaluate(el=>{el.value='second';el.dispatchEvent(new Event('change',{bubbles:true}));});
-    assert.equal(await page.locator('#field-model,#field-effort,#field-contextTokens,#agy-sub-models,#field-apiKey').count(),0);
     await submit.click();
-    await page.locator('[data-picker]').waitFor();
-    assert.deepEqual(await page.evaluate(()=>agyFixture.calls.filter(c=>c.method==='agyOrchestrator.add').at(-1).params),{subscriptionId:'second'});
-    assert.equal(await page.evaluate(()=>agyFixture.orchestrator.connections.length),0);
-    assert.equal(await page.evaluate(()=>agyFixture.calls.filter(c=>c.method==='agyOrchestrator.inspect'&&c.params.subscriptionId).length),0);
-    await page.locator('[data-preset="second"]').click();
-    await page.locator('#agy-sub-list option').waitFor({state:'attached'});
-    const limit=page.locator('#field-contextTokens');
-    for (const [model,tokens] of [['gpt-6.2-sol','470000'],['astra','256000'],['SOL','470000'],['solar','256000'],['sub-model','256000']]) {
-      await page.locator('#field-model').fill(model);
-      assert.equal(await limit.inputValue(),tokens,model);
-    }
-    await limit.fill('192000');
+    await page.locator('#agy-siwc-dialog').waitFor();
+    assert.match(await page.locator('#agy-siwc-url').inputValue(),/^https:\/\/auth\.openai\.com\//);
+    assert.equal(await page.locator('#agy-siwc-copy').isDisabled(),false);
+    await page.locator('#agy-model-list input[value="gpt-6.3-astra"]').waitFor();
+    await page.locator('#agy-model-list input[value="gpt-6.3-astra"]').check();
     await submit.click();
-    await page.waitForFunction(()=>agyFixture.orchestrator.connections[0]?.subscriptionId==='second');
-    assert.equal(await page.evaluate(()=>agyFixture.orchestrator.connections[0].contextTokens),192000);
-    assert(!('apiKey' in await page.evaluate(()=>agyFixture.calls.filter(c=>c.method==='agyOrchestrator.add').at(-1).params)));
+    await page.waitForFunction(()=>agyFixture.orchestrator.linkedAccounts[0]?.models?.length===1);
+    assert.deepEqual(await page.evaluate(()=>agyFixture.orchestrator.linkedAccounts[0].models),['gpt-6.3-astra']);
+    assert.match(await orch.innerText(),/codex@example\.test/);
+    assert.equal(await page.locator('[data-remove-sub-model="second"][data-model="gpt-6.3-astra"]').count(),1);
+    await page.locator('[data-remove-sub-model="second"][data-model="gpt-6.3-astra"]').click();
+    await page.waitForFunction(()=>agyFixture.orchestrator.linkedAccounts[0]?.models?.length===0);
     await page.locator('[data-unlink="second"]').click();
     await submit.click();
     await page.locator('[data-picker]').waitFor({state:'detached'});

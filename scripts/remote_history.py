@@ -706,9 +706,18 @@ def _agy_unique_identity(names):
 def _agy_iter(path):
     import pathlib
     import sqlite3
-    db = sqlite3.connect(pathlib.Path(path).absolute().as_uri() + '?mode=ro', uri=True, timeout=2)
+    uri = pathlib.Path(path).absolute().as_uri()
+    db = sqlite3.connect(uri + '?mode=ro', uri=True, timeout=2)
     try:
-        db.execute('BEGIN')
+        try:
+            db.execute('BEGIN')
+        except sqlite3.OperationalError:
+            if not os.path.exists(str(path) + '-wal'):
+                db.close()
+                db = sqlite3.connect(uri + '?mode=ro&immutable=1', uri=True, timeout=2)
+                db.execute('BEGIN')
+            else:
+                raise
         # Newer agy executor metadata supplies the complete (not 16-byte
         # truncated) model name. `executor_metadata.idx` is a 0-based turn
         # counter, not a `steps.idx`; join rows by execution UUID (`field 9`
@@ -716,6 +725,8 @@ def _agy_iter(path):
         # fixtures without execution UUIDs.
         exec_by_id = {}
         exec_by_index = {}
+        ext_exec_ids = set()
+        ext_exec_indices = set()
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='executor_metadata'").fetchone():
             for index, raw in db.execute('SELECT idx,data FROM executor_metadata'):
                 try:
@@ -728,6 +739,12 @@ def _agy_iter(path):
                     continue
                 if not name:
                     continue
+                if name.startswith('agy-ext-'):
+                    if execution_id:
+                        ext_exec_ids.add(execution_id)
+                    else:
+                        ext_exec_indices.add(index)
+                    continue
                 if execution_id:
                     exec_by_id[execution_id] = name
                 else:
@@ -735,6 +752,8 @@ def _agy_iter(path):
         models = {}
         identities = {}
         clocks = {}
+        ext_steps = set()
+        ext_numeric = set()
         for (raw,) in db.execute('SELECT data FROM gen_metadata'):
             row = _agy_fields(raw)
             chat = _agy_message(row, 1)
@@ -747,12 +766,25 @@ def _agy_iter(path):
                         if field in chat and _agy_message(chat,field).get(2,[0])[0] < 1000000000}
             except (ValueError, TypeError, IndexError, UnicodeDecodeError):
                 pass
-            alias = _agy_text(chat, 19) or _agy_text(_agy_message(row, 3), 28)
-            full = exec_by_id.get(_agy_text(row, 4))
+            exec_id = _agy_text(row, 4)
+            cfg_name = _agy_text(_agy_message(row, 3), 28)
+            gnum = chat.get(3, [0])[0]
+            if (cfg_name and cfg_name.startswith('agy-ext-')) or (exec_id and exec_id in ext_exec_ids):
+                if isinstance(gnum, int) and gnum > 0:
+                    ext_numeric.add(gnum)
+                for index in row.get(2, []):
+                    if isinstance(index, int):
+                        ext_steps.add(index)
+                    else:
+                        pos = 0
+                        while pos < len(index):
+                            step, pos = _agy_varint(index, pos); ext_steps.add(step)
+                continue
+            alias = _agy_text(chat, 19) or cfg_name
+            full = exec_by_id.get(exec_id)
             model = full if (full and (not alias or full.startswith(alias))) else alias
             if not model:
                 continue
-            gnum = chat.get(3, [0])[0]
             if isinstance(gnum, int) and gnum > 0:
                 identities.setdefault(gnum, set()).add(model)
             for index in row.get(2, []):
@@ -762,7 +794,8 @@ def _agy_iter(path):
                     pos = 0
                     while pos < len(index):
                         step, pos = _agy_varint(index, pos); models[step] = model
-        if not exec_by_id:
+        if not exec_by_id and not ext_exec_ids:
+            ext_steps.update(ext_exec_indices)
             for index, name in exec_by_index.items():
                 if index not in models or name.startswith(models[index]):
                     models[index] = name
@@ -771,6 +804,8 @@ def _agy_iter(path):
             raise ValueError('Antigravity 会话标识缺失')
         rows = 'SELECT idx,status,metadata FROM steps WHERE length(metadata)>0 ORDER BY idx'
         for index, _, raw in db.execute(rows):
+            if index in ext_steps:
+                continue
             try:
                 numeric = _agy_message(_agy_fields(raw), 9).get(1, [0])[0]
                 if numeric and index in models:
@@ -778,11 +813,16 @@ def _agy_iter(path):
             except (ValueError, TypeError):
                 pass
         for index, status, raw in db.execute(rows):
+            if index in ext_steps:
+                continue
             try:
                 row = _agy_fields(raw)
                 if 9 not in row:
                     continue
                 usage = _agy_message(row, 9)
+                numeric = usage.get(1, [0])[0]
+                if index not in models and numeric in ext_numeric:
+                    continue
                 end = max(_agy_message(row, 8).get(1, [0])[0], _agy_message(row, 7).get(1, [0])[0])
                 if status != 3 and end == 0:
                     continue
@@ -792,7 +832,6 @@ def _agy_iter(path):
                 start = _agy_message(row, 1).get(1, [0])[0]
                 if start <= 0 or end < start or tokens['reasoning'] > tokens['output']:
                     raise ValueError('Antigravity 调用时间或 Token 口径无效')
-                numeric = usage.get(1, [0])[0]
                 identity = _agy_unique_identity(identities.get(numeric, set()))
                 step_model = models.get(index)
                 if step_model:

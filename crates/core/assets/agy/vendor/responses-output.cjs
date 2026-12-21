@@ -209,8 +209,9 @@ async function emitCompleted(response, onChunk, { openai }, { streamed, streamed
     text = [...text.filter(part => part.thought), ...recovered];
   }
   if (text.length) await onChunk(responseChunk(text));
-  await onChunk(responseChunk(parts, reason));
-  if (usage) await onChunk({ usageMetadata: usage.metadata });
+  const terminalChunk = responseChunk(parts, reason);
+  if (usage) terminalChunk.usageMetadata = usage.metadata;
+  await onChunk(terminalChunk);
   const outcome = { cacheWriteTokens: usage?.cacheWriteTokens };
   if (RESPONSE_SERVICE_TIERS.has(response.service_tier)) {
     outcome.serviceTier = response.service_tier;

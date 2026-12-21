@@ -223,7 +223,7 @@ function createSiwcAuth({ storageFile, encryption, issuer = SIWC_ISSUER, provide
         if (states.length !== 1 || received.length !== state.length || !crypto.timingSafeEqual(received, Buffer.from(state))) return res.writeHead(400).end('Invalid state');
         settled = true;
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.end(`<!doctype html><meta charset="utf-8"><title>AGY Lab</title><p>请返回 AGY Lab 查看授权结果。</p><script>${script}</script>`);
+        res.end(`<!doctype html><meta charset="utf-8"><title>Aieyes</title><p>请返回 Aieyes 查看授权结果。</p><script>${script}</script>`);
         if (query.get('error_code') === POLICY_DENIED) return reject(formatSiwcError({ error: POLICY_DENIED }));
         if (query.has('error')) return reject(formatSiwcError({ error: query.get('error') }));
         const code = query.get('code'), clientId = query.get('client_id') ?? previous;
@@ -244,7 +244,7 @@ function createSiwcAuth({ storageFile, encryption, issuer = SIWC_ISSUER, provide
       url.search = new URLSearchParams({ client_id: previous || 'dynamic_agent_client', response_type: 'code', redirect_uri,
         scope: `openid profile email offline_access resource.invoke ${sharing}`, resource: resourceUrl, state, nonce,
         code_challenge_method: 'S256', code_challenge: hash(verifier, 'base64url'),
-        ...(!previous ? { agent_name_hint: 'AGY Lab' } : {}),
+        ...(!previous ? { agent_name_hint: 'Aieyes' } : {}),
         ...(saved.identity?.email ? { login_hint: saved.identity.email } : {}),
         ...(options.reconsent ? { prompt: 'consent' } : {}), ...(sendHostId ? { ext_agent_host_id: hostId } : {}) });
       await wait(Promise.resolve((options.openBrowser || openBrowser)(url.href)), signal);

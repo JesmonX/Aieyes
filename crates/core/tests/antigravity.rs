@@ -908,3 +908,234 @@ fn executor_uuid_join_resolves_checkpoints_without_polluting_or_guessing() {
     assert_eq!(read.issues.len(), 1);
     assert!(read.issues.iter().all(|i| i["code"] == "unknownModel"));
 }
+
+#[test]
+fn skips_agy_ext_steps_reads_closed_wal_and_scans_isolated_orchestrator_dirs() {
+    let dir = tempfile::tempdir().unwrap();
+    let agy_home = dir.path().join("antigravity-cli");
+    let main_conv = agy_home.join("conversations");
+    let prof_a_cli = agy_home
+        .join(".aieyes/runtime/aaaa1111aaaa1111aaaa1111aaaa1111/orchestrator/.gemini/antigravity-cli/conversations");
+    let prof_a_desk = agy_home
+        .join(".aieyes/runtime/aaaa1111aaaa1111aaaa1111aaaa1111/orchestrator-desktop/.gemini/antigravity-aieyes/conversations");
+    let prof_b_cli = agy_home
+        .join(".aieyes/runtime/bbbb2222bbbb2222bbbb2222bbbb2222/orchestrator/.gemini/antigravity-cli/conversations");
+    let data_dir = dir.path().join("aieyes-data");
+    let local_desk = data_dir
+        .join("agy-orchestrator/desktop/local/home/.gemini/antigravity-aieyes/conversations");
+    for d in [
+        &main_conv,
+        &prof_a_cli,
+        &prof_a_desk,
+        &prof_b_cli,
+        &local_desk,
+    ] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+
+    let stamp = now() as u64 - 30;
+    let create_db = |path: &std::path::Path, session: &str, with_ext: bool, tokens: u64| {
+        let db = Connection::open(path).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE trajectory_meta(cascade_id TEXT);
+             CREATE TABLE gen_metadata(data BLOB);
+             CREATE TABLE executor_metadata(idx INTEGER, data BLOB);
+             CREATE TABLE steps(idx INTEGER, status INTEGER, metadata BLOB);",
+        )
+        .unwrap();
+        db.execute("INSERT INTO trajectory_meta VALUES(?1)", [session])
+            .unwrap();
+        let exec_envelope = |exec_id: &[u8], full_name: &[u8]| -> Vec<u8> {
+            [
+                bytes(9, exec_id),
+                bytes(10, &bytes(1, &bytes(28, full_name))),
+            ]
+            .concat()
+        };
+        db.execute(
+            "INSERT INTO executor_metadata VALUES(0, ?1)",
+            [exec_envelope(b"exec-native", b"gemini-4-neon-high")],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO gen_metadata VALUES(?1)",
+            [[
+                bytes(1, &[number(3, 1532), bytes(19, b"gemini-4-neon")].concat()),
+                number(2, 1),
+                bytes(4, b"exec-native"),
+            ]
+            .concat()],
+        )
+        .unwrap();
+        let native_step = [
+            bytes(1, &number(1, stamp)),
+            bytes(8, &number(1, stamp + 5)),
+            bytes(
+                9,
+                &[
+                    number(1, 1532),
+                    number(2, tokens),
+                    number(3, 100),
+                    bytes(7, format!("req-native-{session}").as_bytes()),
+                ]
+                .concat(),
+            ),
+        ]
+        .concat();
+        db.execute("INSERT INTO steps VALUES(1, 3, ?1)", [native_step])
+            .unwrap();
+        if with_ext {
+            db.execute(
+                "INSERT INTO executor_metadata VALUES(1, ?1)",
+                [exec_envelope(b"exec-ext", b"agy-ext-a5893fc0bf64-medium")],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO gen_metadata VALUES(?1)",
+                [[
+                    bytes(1, &[number(3, 2201), bytes(19, b"gpt-6.3-astra")].concat()),
+                    number(2, 4),
+                    bytes(4, b"exec-ext"),
+                ]
+                .concat()],
+            )
+            .unwrap();
+            for (idx, req) in [(4u64, b"req-ext-4" as &[u8]), (5, b"req-ext-5")] {
+                let ext_step = [
+                    bytes(1, &number(1, stamp + 6)),
+                    bytes(8, &number(1, stamp + 10)),
+                    bytes(
+                        9,
+                        &[
+                            number(1, 2201),
+                            number(2, 9999),
+                            number(3, 888),
+                            bytes(7, req),
+                        ]
+                        .concat(),
+                    ),
+                ]
+                .concat();
+                db.execute(
+                    "INSERT INTO steps VALUES(?1, 3, ?2)",
+                    rusqlite::params![idx, ext_step],
+                )
+                .unwrap();
+            }
+        }
+        drop(db);
+        // Simulate cleanly closed WAL DB with -wal/-shm removed.
+        let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+    };
+
+    create_db(&main_conv.join("main.db"), "sess-main", true, 1000);
+    create_db(&prof_a_cli.join("orch-a.db"), "sess-a-cli", false, 2000);
+    create_db(&prof_a_desk.join("desk-a.db"), "sess-a-desk", false, 3000);
+    create_db(&prof_b_cli.join("orch-b.db"), "sess-b-cli", false, 4000);
+    create_db(
+        &local_desk.join("desk-local.db"),
+        "sess-local-desk",
+        false,
+        5000,
+    );
+
+    // Confirm read_database_detailed opens cleanly-closed WAL DB and skips agy-ext-* steps.
+    let read = antigravity::read_database_detailed(&main_conv.join("main.db")).unwrap();
+    assert_eq!(read.events.len(), 1);
+    assert_eq!(read.events[0]["model"], "gemini-4-neon-high");
+    assert!(read.issues.is_empty());
+
+    let store = Store::open(&data_dir).unwrap();
+    let settings = Settings {
+        sources: vec![Source {
+            id: "local-agy".into(),
+            provider: "antigravity".into(),
+            path: agy_home.to_string_lossy().into(),
+            agy_home_id: Some("agyhome1".into()),
+            ..Default::default()
+        }],
+        accounts: vec![
+            Account {
+                id: "acc-a".into(),
+                name: "Google A".into(),
+                provider: "antigravity".into(),
+                identity_key: Some("google:a".into()),
+                connections: vec![AccountConnection {
+                    source_id: "local-agy".into(),
+                    profile_id: Some("agyhome1:aaaa1111aaaa1111aaaa1111aaaa1111".into()),
+                }],
+                ..Default::default()
+            },
+            Account {
+                id: "acc-b".into(),
+                name: "Google B".into(),
+                provider: "antigravity".into(),
+                identity_key: Some("google:b".into()),
+                connections: vec![AccountConnection {
+                    source_id: "local-agy".into(),
+                    profile_id: Some("agyhome1:bbbb2222bbbb2222bbbb2222bbbb2222".into()),
+                }],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    store.save_settings(&settings).unwrap();
+    store
+        .save_prices(&[ModelPrice {
+            id: "google/gemini-4-neon".into(),
+            input: Some(1.0),
+            output: Some(4.0),
+            cache_read: Some(0.25),
+            ..Default::default()
+        }])
+        .unwrap();
+
+    let status = antigravity::scan(&store, &settings, &settings.sources[0]).unwrap();
+    assert_eq!(status["files"], 5);
+    assert_eq!(status["failedFiles"], 0);
+    assert_eq!(status["newEvents"], 5);
+
+    // Total input tokens across all 5 native sessions = 1000+2000+3000+4000+5000 = 15000 (no agy-ext tokens!).
+    let total = store
+        .dashboard(&Filter {
+            provider: Some("antigravity".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .summary;
+    assert_eq!(total.tokens.input, 15000);
+    assert_eq!(total.tokens.output, 500);
+
+    // Account A's estimate must NOT include Account B's isolated session (4000 input + 100 output = 4100).
+    let mut q = QuotaSnapshot {
+        provider: "antigravity".into(),
+        account_id: "acc-a".into(),
+        source_id: "local-agy".into(),
+        origin: "live".into(),
+        updated_at: stamp as i64 - 5,
+        windows: vec![QuotaWindow {
+            id: "gemini:300".into(),
+            group_id: "gemini".into(),
+            name: "Gemini 300".into(),
+            window_minutes: Some(300),
+            used_percent: 10.0,
+            resets_at: Some(stamp as i64 + 18000),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    store.quota(&q).unwrap();
+    let est = store
+        .begin_estimate(&q, "gemini:300", vec!["local-agy".into()], None)
+        .unwrap();
+    q.updated_at = stamp as i64 + 20;
+    q.windows[0].used_percent = 20.0;
+    store.quota(&q).unwrap();
+    let done = store.finish_estimate_for(&est.id, false).unwrap();
+    assert_eq!(done.calculation_status, "ready");
+    // Shared (main 1100 + local_desk 5100) + Account A isolated (2100 + 3100) = 11400 (excludes Account B 4100!)
+    assert_eq!(done.total_tokens, 11400);
+}

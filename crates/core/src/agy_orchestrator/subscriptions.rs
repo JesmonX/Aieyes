@@ -1,10 +1,7 @@
 //! Local profile references only. A request never falls back to the active login.
 use super::*;
-use crate::{
-    codex_auth,
-    models::{Settings, Source},
-};
-use std::{io::Read, path::PathBuf, time::Duration};
+use crate::models::{Settings, Source};
+use std::{path::PathBuf, time::Duration};
 
 struct Binding {
     id: String,
@@ -70,6 +67,16 @@ pub(super) fn list(settings: &Settings) -> Vec<Value> {
         .iter()
         .map(|b| json!({"id":b.id,"name":b.name,"provider":b.source.provider}))
         .collect()
+}
+
+pub(super) fn resolve_codex_binding(
+    settings: &Settings,
+    id: &str,
+) -> Option<(String, String, String)> {
+    bindings(settings)
+        .into_iter()
+        .find(|b| b.id == id && b.source.provider == "codex")
+        .map(|b| (b.source.account_id, b.source.id, b.identity))
 }
 
 fn resolve(settings: &Settings, id: &str) -> Result<Binding> {
@@ -249,14 +256,13 @@ pub(super) fn prepare(
     Ok(Some(host))
 }
 
-pub(super) fn models(settings: &Settings, id: &str) -> Result<Vec<String>> {
+pub(super) fn models(dir: &Path, settings: &Settings, id: &str) -> Result<Vec<String>> {
     let b = resolve(settings, id)?;
     let mut models = Vec::new();
     if b.source.provider == "codex" {
-        let loc = codex_auth::location(&b.source, settings);
-        let info = codex_auth::local::orchestrator_models(&loc, &b.profile, &b.identity)?;
-        for row in info["data"].as_array().into_iter().flatten() {
-            if let Some(name) = row["model"].as_str().or_else(|| row["id"].as_str()) {
+        let rows = siwc::discover_models(dir, Some(&settings.proxy), id)?;
+        for row in rows {
+            if let Some(name) = row["model"].as_str() {
                 models.push(name.to_owned());
             }
         }
@@ -269,6 +275,7 @@ pub(super) fn models(settings: &Settings, id: &str) -> Result<Vec<String>> {
     Ok(models)
 }
 
+#[cfg(test)]
 fn context_preset(name: &str) -> u32 {
     if name
         .split(|c: char| !c.is_ascii_alphanumeric())
@@ -282,53 +289,70 @@ fn context_preset(name: &str) -> u32 {
 
 // Only subscriptions explicitly linked to AGY are queried. Multiple saved role
 // defaults for an account share one catalogue and the same stable picker IDs.
-pub(super) fn catalogues(root: &Path, cfg: &Config) -> Result<Value> {
+pub(super) fn catalogues(root: &Path, cfg: &Config, proxy: Option<&ProxyConfig>) -> Result<Value> {
+    let dir = root.join("agy-orchestrator");
     let mut result = json!({});
     let mut settings = None;
     for account in cfg.linked_accounts.iter().filter(|a| a.provider == "codex") {
         let id = &account.id;
+        if account.models.as_deref() == Some(&[]) {
+            result[id] = json!({"name": "Codex", "models": [], "selectedModels": []});
+            continue;
+        }
         if settings.is_none() {
             settings = Some(snapshot(root)?);
         }
         let settings = settings.as_ref().unwrap();
+        let meta = siwc::status_meta(&dir, id);
+        let email = meta["email"].as_str().map(str::to_owned);
         let fetch = || -> Result<Value> {
             let b = resolve(settings, id)?;
             ensure!(b.source.provider == "codex", "订阅类型不一致");
-            let loc = codex_auth::location(&b.source, settings);
-            let info = codex_auth::local::orchestrator_models(&loc, &b.profile, &b.identity)?;
-            let mut rows = Vec::new();
-            for row in info["data"].as_array().into_iter().flatten() {
-                let Some(name) = row["model"].as_str().or_else(|| row["id"].as_str()) else {
-                    continue;
-                };
-                if name.is_empty()
-                    || name.len() > 180
-                    || name.contains(char::is_control)
-                    || name.starts_with("agy-ext-")
-                    || name.contains("orchestrator")
-                {
-                    continue;
-                }
-                let levels: Vec<_> = row["supportedReasoningEfforts"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|e| e["reasoningEffort"].as_str())
-                    .filter(|e| valid_effort(e) && !e.is_empty())
-                    .collect();
-                rows.push(json!({"model":name, "efforts":levels, "defaultEffort":row["defaultReasoningEffort"], "contextTokens":context_preset(name)}));
-            }
+            let rows = siwc::discover_models(&dir, proxy, id)?;
             ensure!(!rows.is_empty(), "该订阅未返回可用模型");
-            Ok(json!({"name":b.name, "models":rows}))
+            let mut entry = json!({
+                "name": b.name,
+                "models": rows,
+                "accountId": b.source.account_id,
+                "sourceId": b.source.id,
+                "identityKey": b.identity,
+            });
+            if let Some(email) = &email {
+                entry["email"] = json!(email);
+            }
+            if let Some(selected) = &account.models {
+                entry["selectedModels"] = json!(selected);
+            }
+            Ok(entry)
         };
         result[id] = match fetch() {
             Ok(catalogue) => catalogue,
             Err(_) => {
                 eprintln!(
-                    "Aieyes: Codex {} model list unavailable, keeping saved models only",
+                    "Aieyes: ChatGPT SIWC {} model list unavailable, keeping saved models only",
                     &id[..8]
                 );
-                Value::Null
+                if let Some(selected) = &account.models
+                    && !selected.is_empty()
+                {
+                    let resolved = resolve(settings, id).ok();
+                    let name = resolved
+                        .as_ref()
+                        .map(|b| b.name.clone())
+                        .unwrap_or_else(|| "Codex".into());
+                    let mut entry = json!({"name": name, "models": [], "selectedModels": selected});
+                    if let Some(b) = resolved {
+                        entry["accountId"] = json!(b.source.account_id);
+                        entry["sourceId"] = json!(b.source.id);
+                        entry["identityKey"] = json!(b.identity);
+                    }
+                    if let Some(email) = &email {
+                        entry["email"] = json!(email);
+                    }
+                    entry
+                } else {
+                    Value::Null
+                }
             }
         };
     }
@@ -348,42 +372,6 @@ fn snapshot(root: &Path) -> Result<Settings> {
     let mut settings = crate::settings::decode(serde_json::from_str(&raw)?)?;
     crate::providers::normalize_settings(&mut settings);
     Ok(settings)
-}
-
-pub fn turn(root: &Path, id: &str) -> Result<()> {
-    let cfg = load(&root.join("agy-orchestrator"))?;
-    // Sessions started by the previous launcher identify a saved model.
-    let subscription_id = cfg
-        .connections
-        .iter()
-        .find(|m| m.id == id)
-        .map_or(id, |m| m.subscription_id.as_str());
-    let account = cfg
-        .linked_accounts
-        .iter()
-        .find(|a| a.id == subscription_id && a.provider == "codex")
-        .context("订阅连接已移除")?;
-    let settings = snapshot(root)?;
-    let b = resolve(&settings, &account.id)?;
-    let input: Value = serde_json::from_reader(std::io::stdin().lock().take(32 * 1024 * 1024))?;
-    ensure!(b.source.provider == "codex", "订阅类型不一致");
-    let chosen = input["model"].as_str().context("Missing Codex model")?;
-    let effort = input["reasoning_effort"].as_str().unwrap_or_default();
-    ensure!(valid_effort(effort), "Invalid effort");
-    let loc = codex_auth::location(&b.source, &settings);
-    let result = codex_auth::local::orchestrate(
-        &loc,
-        &b.profile,
-        &b.identity,
-        chosen,
-        effort,
-        &input,
-        !cfg.connections
-            .iter()
-            .any(|m| m.subscription_id == account.id && m.model == chosen && m.effort == effort),
-    )?;
-    println!("{result}");
-    Ok(())
 }
 
 #[cfg(test)]
@@ -406,6 +394,7 @@ mod tests {
             wire_api: kind.into(),
             base_url: String::new(),
             subscription_id: reference.into(),
+            provider_id: String::new(),
             has_key: false,
             model: "model".into(),
             context_tokens: 128000,
@@ -472,7 +461,27 @@ mod tests {
         let on_disk = files::read(&root.join("agy-orchestrator/models.json"))?;
         assert_eq!(
             on_disk["linkedAccounts"][0],
-            json!({"id":choices[0]["id"],"provider":"codex"})
+            json!({"id":choices[0]["id"],"provider":"codex","models":[]})
+        );
+        let selected = call_with_settings(
+            &root,
+            "agyOrchestrator.add",
+            json!({"subscriptionId":choices[0]["id"],"models":["gpt-6.3-astra","gpt-6.2-sol","gpt-6.3-astra"]}),
+            &settings,
+        )?;
+        assert_eq!(
+            selected["linkedAccounts"][0]["models"],
+            json!(["gpt-6.3-astra", "gpt-6.2-sol"])
+        );
+        let removed_one = call_with_settings(
+            &root,
+            "agyOrchestrator.remove",
+            json!({"subscriptionId":choices[0]["id"],"model":"gpt-6.2-sol"}),
+            &settings,
+        )?;
+        assert_eq!(
+            removed_one["linkedAccounts"][0]["models"],
+            json!(["gpt-6.3-astra"])
         );
         assert!(
             call_with_settings(
@@ -511,7 +520,17 @@ mod tests {
         files::atomic(&path, &legacy)?;
         let migrated = call_with_settings(&root, "agyOrchestrator.inspect", json!({}), &settings)?;
         assert_eq!(migrated["linkedAccounts"].as_array().unwrap().len(), 2);
+        assert!(migrated["linkedAccounts"][0].get("models").is_none());
         assert_eq!(migrated["planner"], roles[0]);
+        // Setting explicit models prunes legacy presets not in the selection
+        let pruned = call_with_settings(
+            &root,
+            "agyOrchestrator.add",
+            json!({"subscriptionId":choices[0]["id"],"models":["gpt-6.3-astra"]}),
+            &settings,
+        )?;
+        assert_eq!(pruned["planner"], "");
+        assert_eq!(pruned["connections"].as_array().unwrap().len(), 1);
         let unlinked = call_with_settings(
             &root,
             "agyOrchestrator.remove",

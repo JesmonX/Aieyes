@@ -1128,6 +1128,30 @@
       "updateBehavior": "finish"
     },
     {
+      "name": "agyOrchestrator.siwc.cancel",
+      "lane": "accounts",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "complete"
+    },
+    {
+      "name": "agyOrchestrator.siwc.start",
+      "lane": "accounts",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "finish"
+    },
+    {
+      "name": "agyOrchestrator.siwc.status",
+      "lane": "accounts",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "complete"
+    },
+    {
       "name": "app.launch",
       "lane": "main",
       "invalidates": [],

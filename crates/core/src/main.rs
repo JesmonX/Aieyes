@@ -22,13 +22,6 @@ fn run() -> anyhow::Result<()> {
         return Ok(());
     }
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|arg| arg == "--agy-subscription") {
-        anyhow::ensure!(args.len() == 3, "Missing AGY subscription");
-        return aieyes_core::agy_orchestrator::subscriptions::turn(
-            std::path::Path::new(&args[1]),
-            &args[2],
-        );
-    }
     if args.first().is_some_and(|arg| arg == "--agy-orchestrator") {
         let root = args
             .get(1)

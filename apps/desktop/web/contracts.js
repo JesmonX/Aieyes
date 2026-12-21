@@ -535,6 +535,27 @@
       "refreshKey": null,
       "updateBehavior": "finish"
     },
+    "agyOrchestrator.siwc.cancel": {
+      "lane": "accounts",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "complete"
+    },
+    "agyOrchestrator.siwc.start": {
+      "lane": "accounts",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "finish"
+    },
+    "agyOrchestrator.siwc.status": {
+      "lane": "accounts",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "complete"
+    },
     "app.launch": {
       "lane": "main",
       "invalidates": [],
@@ -2039,7 +2060,7 @@
       "monochrome": false
     }
   },
-  "contractHash": "c0a356949ada1e8f6bcb625c3a1aa6dd9c66c7c5efe7e624bce346c2e8267a8e",
+  "contractHash": "dd1f56f2652f174ef063090f1e03507d02a46fd5525c3ea320acc3bc16879bd5",
   "petFrameDurations": [
     [
       280,

@@ -7,6 +7,8 @@ fn main() {
         "bridge.cjs".to_string(),
         "desktop.cjs".into(),
         "desktop-runtime.cjs".into(),
+        "siwc-store.cjs".into(),
+        "siwc-helper.cjs".into(),
         "vendor/LICENSE".into(),
     ];
     for entry in fs::read_dir("assets/agy/vendor").unwrap() {

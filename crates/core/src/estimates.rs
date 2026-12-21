@@ -830,7 +830,9 @@ impl Store {
         let mut first_agy_request = None;
         let mut agy_request_coverage = true;
         // EXISTS avoids multiplying events observed through several selected sources.
-        let mut stmt = self.db.prepare("SELECT e.payload,e.cost,e.priced_tokens,e.price FROM events e WHERE e.provider=?1 AND e.stamp>?3 AND e.stamp<=?4 AND EXISTS(SELECT 1 FROM event_sources s WHERE s.event_id=e.id AND s.source_id IN (SELECT value FROM json_each(?5)) AND (e.account_id=?2 OR s.source_id IN (SELECT value FROM json_each(?6))))")?;
+        // External Codex SIWC requests from AGY Orchestrator carry verified per-account
+        // attribution directly on the event rather than through ~/.codex CLI logs.
+        let mut stmt = self.db.prepare("SELECT e.payload,e.cost,e.priced_tokens,e.price FROM events e WHERE e.provider=?1 AND e.stamp>?3 AND e.stamp<=?4 AND (EXISTS(SELECT 1 FROM event_sources s WHERE s.event_id=e.id AND s.source_id IN (SELECT value FROM json_each(?5)) AND (e.account_id=?2 OR ((e.account_id='' OR e.provider!='antigravity') AND s.source_id IN (SELECT value FROM json_each(?6))))) OR (e.provider='codex' AND e.account_id=?2 AND json_extract(e.payload,'$.billing.evidence')='agy-orchestrator-siwc'))")?;
         let rows = stmt.query_map(
             params![
                 provider,
@@ -865,29 +867,35 @@ impl Store {
                 continue;
             }
             if strict && (e.sampling_mode == "automatic" || !e.shared_source_ids.is_empty()) {
-                match self.codex_usage_identity(&event, &e.source_ids)? {
-                    Ok(identity) => {
-                        if !settings.accounts.iter().any(|a| {
-                            a.provider == "codex"
-                                && a.id == account
-                                && a.identity_key.as_deref() == Some(&identity)
-                        }) {
-                            continue;
-                        }
-                        if !self.codex_request_quota_matches(
-                            &event,
-                            &e.source_ids,
-                            &key,
-                            e.started_at,
-                            e.checkpoint_at,
-                        )? {
-                            unknown_account = Some("请求额度与候选账户不一致");
-                            continue;
-                        }
-                    }
-                    Err(reason) => {
-                        unknown_account = Some(reason);
+                if event.billing.evidence == "agy-orchestrator-siwc" {
+                    if event.account_id != account {
                         continue;
+                    }
+                } else {
+                    match self.codex_usage_identity(&event, &e.source_ids)? {
+                        Ok(identity) => {
+                            if !settings.accounts.iter().any(|a| {
+                                a.provider == "codex"
+                                    && a.id == account
+                                    && a.identity_key.as_deref() == Some(&identity)
+                            }) {
+                                continue;
+                            }
+                            if !self.codex_request_quota_matches(
+                                &event,
+                                &e.source_ids,
+                                &key,
+                                e.started_at,
+                                e.checkpoint_at,
+                            )? {
+                                unknown_account = Some("请求额度与候选账户不一致");
+                                continue;
+                            }
+                        }
+                        Err(reason) => {
+                            unknown_account = Some(reason);
+                            continue;
+                        }
                     }
                 }
             }

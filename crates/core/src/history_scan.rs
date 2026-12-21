@@ -83,6 +83,11 @@ impl Engine {
                 });
                 results.push(self.finish_history_source(&settings, source, result)?);
             }
+            if selected.iter().any(|s| {
+                s.host_id.is_none() && matches!(s.provider.as_str(), "antigravity" | "codex")
+            }) {
+                let _ = crate::agy_orchestrator::usage::scan(&self.store, &settings, full);
+            }
             for (id, result) in rx {
                 operations::check()?;
                 let source = selected

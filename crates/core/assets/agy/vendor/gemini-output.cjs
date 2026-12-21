@@ -173,9 +173,12 @@ async function readGemini(response, onChunk, { onUsage, apiKey, onPhase, fallbac
         const parts = finishReason === 'STOP' ? pendingCalls : [];
         pendingCalls = [];
         emptyStop = finishReason === 'STOP' && !state.hasTextBroadcast && !parts.length;
-        if (!emptyStop) await emit(responseChunk(parts, finishReason));
+        if (!emptyStop) {
+          const terminalChunk = responseChunk(parts, finishReason);
+          if (usage) terminalChunk.usageMetadata = usage.metadata;
+          await emit(terminalChunk);
+        }
         finished = true;
-        if (usage && !emptyStop) await emit({ usageMetadata: usage.metadata });
         return;
       }
     }
