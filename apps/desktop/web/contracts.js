@@ -507,6 +507,34 @@
       "refreshKey": null,
       "updateBehavior": "complete"
     },
+    "agyOrchestrator.add": {
+      "lane": "accounts",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "finish"
+    },
+    "agyOrchestrator.inspect": {
+      "lane": "accounts",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "finish"
+    },
+    "agyOrchestrator.remove": {
+      "lane": "accounts",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "finish"
+    },
+    "agyOrchestrator.roles": {
+      "lane": "accounts",
+      "invalidates": [],
+      "invalidateOnFailure": false,
+      "refreshKey": null,
+      "updateBehavior": "finish"
+    },
     "app.launch": {
       "lane": "main",
       "invalidates": [],
@@ -2011,7 +2039,7 @@
       "monochrome": false
     }
   },
-  "contractHash": "5310e765f30b12b998e4a9f4b9487e7a1befac57b42d288eb1ac19f837543388",
+  "contractHash": "c0a356949ada1e8f6bcb625c3a1aa6dd9c66c7c5efe7e624bce346c2e8267a8e",
   "petFrameDurations": [
     [
       280,

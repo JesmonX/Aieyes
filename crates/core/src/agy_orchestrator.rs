@@ -1,0 +1,719 @@
+//! Opt-in, local AGY launcher. No AGY installation or profile files are modified.
+use crate::{
+    agy_auth,
+    codex_auth::files,
+    credentials,
+    models::{ProxyConfig, hash},
+    network,
+};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    path::Path,
+    process::{Command, ExitStatus, Stdio},
+};
+
+pub mod subscriptions;
+
+const ASSETS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/agy.rs"));
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Config {
+    #[serde(default)]
+    linked_accounts: Vec<LinkedAccount>,
+    #[serde(default)]
+    google_subscription_id: String,
+    connections: Vec<Model>,
+    planner: String,
+    executor: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct LinkedAccount {
+    id: String,
+    provider: String,
+}
+
+impl Config {
+    fn link(&mut self, id: &str, provider: &str) -> Result<()> {
+        ensure!(
+            id.len() == 64
+                && id.bytes().all(|b| b.is_ascii_hexdigit())
+                && matches!(provider, "codex" | "antigravity"),
+            "Invalid subscription"
+        );
+        if let Some(account) = self.linked_accounts.iter().find(|a| a.id == id) {
+            ensure!(account.provider == provider, "订阅类型不一致");
+            return Ok(());
+        }
+        self.linked_accounts.push(LinkedAccount {
+            id: id.into(),
+            provider: provider.into(),
+        });
+        Ok(())
+    }
+
+    fn unlink(&mut self, id: &str) -> Result<()> {
+        let index = self
+            .linked_accounts
+            .iter()
+            .position(|a| a.id == id)
+            .context("订阅连接已移除")?;
+        self.linked_accounts.remove(index);
+        if self.google_subscription_id == id {
+            self.google_subscription_id.clear();
+        }
+        self.connections.retain(|m| {
+            if m.subscription_id != id {
+                return true;
+            }
+            let role = format!("external:{}", m.id);
+            if self.planner == role {
+                self.planner.clear();
+            }
+            if self.executor == role {
+                self.executor.clear();
+            }
+            false
+        });
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Model {
+    id: String,
+    model: String,
+    base_url: String,
+    wire_api: String,
+    context_tokens: u32,
+    effort: String,
+    has_key: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    subscription_id: String,
+}
+
+fn valid_effort(effort: &str) -> bool {
+    matches!(
+        effort,
+        "" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+    )
+}
+
+impl Model {
+    fn reference(&self) -> String {
+        // Editing the file cannot redirect a saved credential to another service.
+        format!(
+            "agy-{}",
+            hash(&format!("{}:{}:{}", self.id, self.wire_api, self.base_url))
+        )
+    }
+
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.id.len() == 32 && self.id.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Invalid AGY id"
+        );
+        ensure!(
+            !self.model.is_empty()
+                && self.model.len() <= 180
+                && !self.model.contains(char::is_control),
+            "Invalid model ID"
+        );
+        ensure!(
+            matches!(
+                self.wire_api.as_str(),
+                "chat" | "responses" | "anthropic" | "codex" | "antigravity"
+            ),
+            "Invalid API protocol"
+        );
+        ensure!(
+            (8000..=10_000_000).contains(&self.context_tokens),
+            "Context must be 8000–10000000"
+        );
+        ensure!(valid_effort(&self.effort), "Invalid effort");
+        if matches!(self.wire_api.as_str(), "codex" | "antigravity") {
+            ensure!(
+                self.subscription_id.len() == 64
+                    && self.subscription_id.bytes().all(|b| b.is_ascii_hexdigit())
+                    && !self.has_key
+                    && self.base_url.is_empty(),
+                "Invalid subscription"
+            );
+            ensure!(
+                !self.model.contains("orchestrator") && !self.model.starts_with("agy-ext-"),
+                "Invalid subscription model"
+            );
+            return Ok(());
+        }
+        ensure!(self.subscription_id.is_empty(), "Invalid API connection");
+        let url = reqwest::Url::parse(&self.base_url)?;
+        let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        ensure!(
+            url.host().is_some()
+                && (url.scheme() == "https" || local && url.scheme() == "http")
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "Use HTTPS or loopback HTTP without credentials, query or fragment"
+        );
+        ensure!(local || self.has_key, "API Key required");
+        Ok(())
+    }
+
+    fn runtime(&self) -> Result<Value> {
+        self.validate()?;
+        let key = if self.has_key {
+            credentials::read_agent(&self.reference())?
+        } else {
+            String::new()
+        };
+        let mut c = serde_json::to_value(self)?;
+        c["apiKey"] = json!(key);
+        if !self.subscription_id.is_empty() {
+            c["baseUrl"] = json!(format!("https://{}.invalid", self.wire_api));
+        }
+        c["label"] = json!(format!("Aieyes · {} · {}", self.model, &self.id[..8]));
+        Ok(c)
+    }
+}
+
+fn load(dir: &Path) -> Result<Config> {
+    let path = dir.join("models.json");
+    if !path.try_exists()? {
+        return Ok(Config::default());
+    }
+    let mut cfg: Config = serde_json::from_value(files::read(&path)?)?;
+    for account in std::mem::take(&mut cfg.linked_accounts) {
+        cfg.link(&account.id, &account.provider)?;
+    }
+    // Older settings only stored role models. Retain their IDs and overrides.
+    let mut legacy = Vec::new();
+    for model in &cfg.connections {
+        model.validate()?;
+        if !model.subscription_id.is_empty() {
+            legacy.push((model.subscription_id.clone(), model.wire_api.clone()));
+        }
+    }
+    for (id, provider) in legacy {
+        cfg.link(&id, &provider)?;
+    }
+    ensure!(
+        cfg.google_subscription_id.is_empty()
+            || cfg
+                .linked_accounts
+                .iter()
+                .any(|a| a.provider == "antigravity" && a.id == cfg.google_subscription_id),
+        "Invalid Google subscription"
+    );
+    Ok(cfg)
+}
+
+fn command(root: &Path) -> Result<String> {
+    let exe = credentials::helper()?;
+    let quote = |p: &Path| {
+        let path = p.to_string_lossy();
+        if cfg!(windows) {
+            format!("'{}'", path.replace('\'', "''"))
+        } else {
+            shell_words::quote(&path).into_owned()
+        }
+    };
+    Ok(format!(
+        "{}{} --agy-orchestrator {}",
+        if cfg!(windows) { "& " } else { "" },
+        quote(&exe),
+        quote(root)
+    ))
+}
+
+fn role(s: &str, models: &[Model]) -> Result<String> {
+    if let Some(id) = s.strip_prefix("external:") {
+        ensure!(models.iter().any(|m| m.id == id), "Unknown AGY model");
+    } else {
+        ensure!(
+            s.len() <= 256 && !s.contains(char::is_control) && !s.starts_with("Aieyes ·"),
+            "Invalid native model"
+        );
+    }
+    Ok(s.to_owned())
+}
+
+fn native_models(host: Option<&subscriptions::Host>) -> Result<Vec<String>> {
+    let mut cmd = crate::process::cli_command(&agy_auth::local::resolve_binary("agy"));
+    if let Some(host) = host {
+        host.apply(&mut cmd);
+    }
+    cmd.args(["--no-server", "models"])
+        .current_dir(std::env::temp_dir());
+    let bytes = crate::process::run(cmd, vec![], std::time::Duration::from_secs(30))?;
+    let mut names = vec![];
+    for line in String::from_utf8_lossy(&bytes).lines() {
+        let Some((id, label)) = line.trim().split_once('\t') else {
+            continue;
+        };
+        let label = label.trim().to_owned();
+        if !id.contains("orchestrator")
+            && !id.contains("coordinator")
+            && !id.starts_with("agy-ext-")
+            && !label.is_empty()
+            && !label.starts_with("external:")
+            && role(&label, &[]).is_ok()
+            && !names.contains(&label)
+        {
+            names.push(label);
+        }
+    }
+    ensure!(!names.is_empty(), "No native AGY models available");
+    Ok(names)
+}
+
+#[cfg(test)]
+fn call(root: &Path, method: &str, p: Value) -> Result<Value> {
+    call_with_settings(root, method, p, &Default::default())
+}
+pub fn call_with_settings(
+    root: &Path,
+    method: &str,
+    p: Value,
+    settings: &crate::models::Settings,
+) -> Result<Value> {
+    let choices = subscriptions::list(settings);
+    let sub = p["subscriptionId"].as_str().unwrap_or("");
+    let selected = choices.iter().find(|v| v["id"] == sub);
+    let models = if method == "agyOrchestrator.inspect" && !sub.is_empty() {
+        subscriptions::models(settings, sub)?
+    } else {
+        vec![]
+    };
+    let native = if method == "agyOrchestrator.inspect" && p["discover"] == true {
+        native_models(None)?
+    } else {
+        vec![]
+    };
+    let dir = root.join("agy-orchestrator");
+    files::private_dir(&dir)?;
+    let lock = fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("config.lock"))?;
+    lock.try_lock().context("AGY configuration busy")?;
+    let mut cfg = load(&dir)?;
+    let get = |name: &str| p[name].as_str().unwrap_or("").trim();
+    let mut added = None;
+    let mut removed = None;
+    match method {
+        "agyOrchestrator.inspect" => {}
+        "agyOrchestrator.add" if !sub.is_empty() && p.get("model").is_none() => {
+            ensure!(
+                p.as_object().is_some_and(|o| o.len() == 1),
+                "Unexpected subscription fields"
+            );
+            let provider = selected
+                .and_then(|s| s["provider"].as_str())
+                .context("请选择本机订阅")?;
+            if provider == "antigravity"
+                && cfg.google_subscription_id.is_empty()
+                && subscriptions::host_id(&cfg)?.is_none()
+                && !cfg
+                    .linked_accounts
+                    .iter()
+                    .any(|a| a.provider == "antigravity")
+            {
+                cfg.google_subscription_id = sub.into();
+            }
+            cfg.link(sub, provider)?;
+        }
+        "agyOrchestrator.add" => {
+            ensure!(cfg.connections.len() < 64, "AGY model limit reached");
+            let key = get("apiKey");
+            let m = Model {
+                id: files::new_id(),
+                model: get("model").into(),
+                base_url: get("baseUrl").trim_end_matches('/').into(),
+                wire_api: if sub.is_empty() {
+                    get("wireApi").into()
+                } else {
+                    selected
+                        .and_then(|s| s["provider"].as_str())
+                        .context("请选择本机订阅")?
+                        .into()
+                },
+                subscription_id: sub.to_owned(),
+                context_tokens: serde_json::from_value(p["contextTokens"].clone())?,
+                effort: get("effort").into(),
+                has_key: !key.is_empty(),
+            };
+            m.validate()?;
+            if !sub.is_empty() {
+                cfg.link(sub, &m.wire_api)?;
+            }
+            if m.has_key {
+                credentials::save_agent(&m.reference(), key)?;
+                added = Some(m.reference());
+            }
+            cfg.connections.push(m);
+        }
+        "agyOrchestrator.roles" if p.get("googleSubscriptionId").is_some() => {
+            let id = get("googleSubscriptionId");
+            ensure!(
+                id.is_empty()
+                    || cfg
+                        .linked_accounts
+                        .iter()
+                        .any(|a| a.id == id && a.provider == "antigravity"),
+                "请选择本机订阅"
+            );
+            cfg.google_subscription_id = id.into();
+        }
+        "agyOrchestrator.roles" => {
+            cfg.planner = role(get("planner"), &cfg.connections)?;
+            cfg.executor = role(get("executor"), &cfg.connections)?;
+            subscriptions::host_id(&cfg)?;
+        }
+        "agyOrchestrator.remove" if !sub.is_empty() => cfg.unlink(sub)?,
+        "agyOrchestrator.remove" => {
+            let index = cfg
+                .connections
+                .iter()
+                .position(|m| m.id == get("id"))
+                .context("Unknown AGY model")?;
+            let model = cfg.connections.remove(index);
+            let selected = format!("external:{}", model.id);
+            if cfg.executor == selected {
+                cfg.executor.clear();
+            }
+            if cfg.planner == selected {
+                cfg.planner.clear();
+            }
+            if model.has_key {
+                removed = Some(model.reference());
+            }
+        }
+        _ => bail!("Unknown AGY operation"),
+    }
+    let mut view = serde_json::to_value(&cfg)?;
+    if method != "agyOrchestrator.inspect" {
+        if let Err(e) = files::atomic(&dir.join("models.json"), &view) {
+            if let Some(reference) = added {
+                let _ = credentials::delete_agent(&reference);
+            }
+            return Err(e);
+        }
+        if let Some(reference) = removed {
+            credentials::delete_agent(&reference)?;
+        }
+    }
+    for c in view["connections"].as_array_mut().into_iter().flatten() {
+        if c["subscriptionId"].is_string() {
+            c["accountName"] = choices
+                .iter()
+                .find(|b| b["id"] == c["subscriptionId"])
+                .map(|b| b["name"].clone())
+                .unwrap_or(Value::Null);
+        }
+    }
+    for a in view["linkedAccounts"].as_array_mut().into_iter().flatten() {
+        a["name"] = choices
+            .iter()
+            .find(|b| b["id"] == a["id"])
+            .map(|b| b["name"].clone())
+            .unwrap_or(json!(""));
+    }
+    view["subscriptions"] = json!(choices);
+    view["subscriptionModels"] = json!(models);
+    view["nativeModels"] = json!(native);
+    view["command"] = json!(command(root)?);
+    view["dataDirectory"] = json!(root);
+    Ok(view)
+}
+
+// The Node bridge makes Google's upstream requests. Finder does not inherit
+// shell proxy variables. Share only the network policy, never the host HOME.
+fn apply_network(cmd: &mut Command, proxy: Option<&ProxyConfig>) {
+    let mut bypass = String::from("localhost,127.0.0.1,::1");
+    if let Some(proxy) = proxy {
+        network::apply_env(cmd, proxy);
+    }
+    if proxy.is_none_or(|p| p.mode == "system") {
+        for key in ["NO_PROXY", "no_proxy"] {
+            if let Ok(extra) = std::env::var(key) {
+                bypass.push(',');
+                bypass.push_str(&extra);
+            }
+        }
+    }
+    cmd.env("NO_PROXY", &bypass).env("no_proxy", bypass);
+}
+
+fn node(script: &Path, proxy: Option<&ProxyConfig>) -> Command {
+    let mut cmd = Command::new("node");
+    apply_network(&mut cmd, proxy);
+    cmd.arg(script)
+        .env_remove("NODE_DEBUG")
+        .env_remove("NODE_OPTIONS")
+        .env_remove("NODE_PATH")
+        .env_remove("NODE_USE_ENV_PROXY");
+    cmd
+}
+
+fn desktop_command(
+    dir: &Path,
+    tmp: &Path,
+    profile: Option<String>,
+    proxy: Option<&ProxyConfig>,
+) -> Result<Command> {
+    ensure!(
+        cfg!(target_os = "macos"),
+        "Antigravity Desktop requires macOS"
+    );
+    let app = [
+        std::path::PathBuf::from("/Applications/Antigravity.app"),
+        crate::store::home().join("Applications/Antigravity.app"),
+    ]
+    .into_iter()
+    .find(|p| p.is_dir())
+    .context("Antigravity.app not found")?;
+    let version = Command::new("/usr/libexec/PlistBuddy")
+        .args(["-c", "Print :CFBundleShortVersionString"])
+        .arg(app.join("Contents/Info.plist"))
+        .output()?;
+    let version = std::str::from_utf8(&version.stdout)?.trim();
+    ensure!(
+        version == "2.42.0",
+        "Aieyes Desktop requires Antigravity 2.42.0"
+    );
+    let runtime = node(&tmp.join("desktop-runtime.cjs"), proxy)
+        .arg(dir)
+        .stderr(Stdio::inherit())
+        .output()?;
+    ensure!(runtime.status.success(), "Electron runtime unavailable");
+    let mut cmd = Command::new(std::str::from_utf8(&runtime.stdout)?.trim());
+    let profile = dir
+        .join("desktop")
+        .join(profile.unwrap_or_else(|| "local".into()));
+    files::private_dir(&profile.join("home"))?;
+    cmd.env("HOME", profile.join("home"))
+        .env_remove("AIEYES_AGY_HOST_HOME");
+    cmd.arg(tmp.join("desktop.cjs"))
+        .arg(app.join("Contents/Resources"))
+        .arg(profile)
+        .arg(version);
+    for key in [
+        "DEV_URL",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "ELECTRON_RUN_AS_NODE",
+        "ANTIGRAVITY_WSL_DISTRO",
+        "JETSKI_LS_PORT",
+    ] {
+        cmd.env_remove(key);
+    }
+    Ok(cmd)
+}
+
+pub fn launch(root: &Path, args: &[String]) -> Result<ExitStatus> {
+    let agy = agy_auth::local::resolve_binary("agy");
+    let dir = root.join("agy-orchestrator");
+    let mut cfg = load(&dir)?;
+    let desktop = args.first().is_some_and(|s| s == "--aieyes-desktop");
+    let picker = args.first().is_some_and(|s| s == "--aieyes-picker");
+    let args = if desktop || picker { &args[1..] } else { args };
+    ensure!(
+        !desktop || args.is_empty(),
+        "Desktop does not accept CLI arguments"
+    );
+    if cfg.connections.is_empty() && cfg.linked_accounts.is_empty() && !desktop {
+        return Ok(Command::new(agy).args(args).status()?);
+    }
+    ensure!(
+        !args.iter().any(|s| matches!(
+            s.split('=').next(),
+            Some(
+                "--server" | "--remote-agent" | "--settings" | "--no-server" | "server" | "update"
+            )
+        )),
+        "Use plain agy for server, remote, update or custom settings"
+    );
+    if !desktop {
+        let version = Command::new(&agy).arg("--version").output()?;
+        ensure!(
+            version.status.success() && String::from_utf8_lossy(&version.stdout).trim() == "1.6.1",
+            "Aieyes Orchestrator requires agy 1.6.1. Use plain agy until compatibility is verified."
+        );
+    }
+    let mut profile = subscriptions::host_id(&cfg)?;
+    if (desktop || picker || profile.is_none()) && !cfg.google_subscription_id.is_empty() {
+        profile = Some(cfg.google_subscription_id.clone());
+    }
+    if desktop && profile.is_none() {
+        profile = subscriptions::desktop_profile(root)?;
+    }
+    if desktop || picker {
+        cfg.planner.clear();
+        cfg.executor.clear();
+    }
+    let host = subscriptions::prepare(root, &mut cfg, profile.as_deref(), desktop)?;
+    let proxy = subscriptions::launch_proxy(root, host.as_ref(), desktop)?;
+    let catalogues = subscriptions::catalogues(root, &cfg)?;
+    let connections = cfg
+        .connections
+        .iter()
+        .filter(|c| c.wire_api != "antigravity")
+        .map(Model::runtime)
+        .collect::<Result<Vec<_>>>()?;
+    let tmp = tempfile::tempdir()?;
+    fs::create_dir(tmp.path().join("vendor"))?;
+    for (name, data) in ASSETS {
+        fs::write(tmp.path().join(name), data)?;
+    }
+    let mut cmd = if desktop {
+        desktop_command(&dir, tmp.path(), profile, proxy.as_ref())?
+    } else {
+        Command::new(agy)
+    };
+    let mut bridge = node(&tmp.path().join("bridge.cjs"), proxy.as_ref())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("Node.js 22+ required")?;
+    let result = (|| -> Result<ExitStatus> {
+        let input = bridge.stdin.as_mut().unwrap();
+        serde_json::to_writer(
+            &mut *input,
+            &json!({"core":std::env::current_exe()?,"directory":dir,"connections":connections,"catalogues":catalogues,"planner":cfg.planner,"executor":cfg.executor}),
+        )?;
+        input.write_all(b"\n")?;
+        let mut line = String::new();
+        BufReader::new(bridge.stdout.take().unwrap()).read_line(&mut line)?;
+        let ready: Value = serde_json::from_str(&line).context("AGY bridge unavailable")?;
+        let url = ready["url"]
+            .as_str()
+            .filter(|s| s.starts_with("http://127.0.0.1:"))
+            .context("Invalid bridge address")?;
+        if let Some(host) = &host {
+            host.apply(&mut cmd);
+            if desktop {
+                host.seed_desktop(&mut cmd)?;
+            }
+        } else {
+            apply_network(&mut cmd, proxy.as_ref());
+        }
+        if !desktop {
+            cmd.arg("--no-server");
+            if !picker {
+                if !args
+                    .iter()
+                    .any(|s| s == "--model" || s.starts_with("--model="))
+                {
+                    cmd.args(["--model", "gemini-pro-orchestrator"]);
+                }
+                cmd.arg("--settings").arg(ready["settings"].to_string());
+            }
+        }
+        Ok(cmd
+            .env("CLOUD_CODE_URL", url)
+            .env_remove("AGY_LLM_GATEWAY_URL")
+            .env_remove("USE_AICODE")
+            .env_remove("AICODE_ENDPOINT_URL")
+            .args(args)
+            .status()?)
+    })();
+    drop(bridge.stdin.take());
+    if result.is_err() {
+        let _ = bridge.kill();
+    }
+    let _ = bridge.wait();
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finder_bridge_uses_selected_network_without_isolating_worker_home() {
+        use std::ffi::OsStr;
+        for mode in ["custom", "direct"] {
+            let proxy = ProxyConfig {
+                mode: mode.into(),
+                url: "socks5h://127.0.0.1:10808".into(),
+            };
+            let cmd = node(Path::new("bridge.cjs"), Some(&proxy));
+            let env: std::collections::HashMap<_, _> = cmd.get_envs().collect();
+            assert!(!env.contains_key(OsStr::new("HOME")));
+            for key in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY"] {
+                assert_eq!(
+                    env[OsStr::new(key)],
+                    (mode == "custom").then_some(OsStr::new(&proxy.url))
+                );
+            }
+            for key in ["NO_PROXY", "no_proxy"] {
+                assert_eq!(
+                    env[OsStr::new(key)],
+                    Some(OsStr::new("localhost,127.0.0.1,::1"))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn credentials_are_endpoint_bound_and_never_returned() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let view = call(
+            &root,
+            "agyOrchestrator.add",
+            json!({"apiKey":"fixture-key","baseUrl":"https://example.com/v1/","wireApi":"responses","model":"test-model","contextTokens":128000,"effort":"high"}),
+        )?;
+        assert!(!view.to_string().contains("fixture-key"));
+        let path = root.join("agy-orchestrator");
+        assert!(!fs::read_to_string(path.join("models.json"))?.contains("fixture-key"));
+        let mut model = load(&path)?.connections.remove(0);
+        assert_eq!(model.runtime()?["apiKey"], "fixture-key");
+        let id = format!("external:{}", model.id);
+        call(
+            &root,
+            "agyOrchestrator.roles",
+            json!({"planner":"Gemini","executor":id}),
+        )?;
+        let reference = model.reference();
+        model.base_url = "https://other.example/v1".into();
+        assert!(model.runtime().is_err());
+        let view = call(&root, "agyOrchestrator.remove", json!({"id":model.id}))?;
+        assert_eq!(view["planner"], "Gemini");
+        assert_eq!(view["executor"], "");
+        assert!(credentials::read_agent(&reference).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn reject_untrusted_endpoints_and_dangling_roles() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        for url in [
+            "http://example.org",
+            "https://x:y@example.org",
+            "https://example.org?k=secret",
+            "file:///tmp/key",
+        ] {
+            assert!(call(&root,"agyOrchestrator.add",json!({"baseUrl":url,"wireApi":"chat","model":"fixture","contextTokens":8000,"apiKey":"secret"})).is_err());
+        }
+        assert!(
+            call(
+                &root,
+                "agyOrchestrator.roles",
+                json!({"executor":"external:missing"})
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+}

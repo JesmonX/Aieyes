@@ -126,6 +126,8 @@ impl Rpc {
                 } else {
                     "cli_auth_credentials_store=\"ephemeral\""
                 },
+                "-c",
+                "features.plugins=false",
                 "app-server",
             ],
             pre_command,

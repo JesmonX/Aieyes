@@ -205,6 +205,8 @@ pub(crate) fn external_quota(
         &[
             "-c",
             "cli_auth_credentials_store=\"ephemeral\"",
+            "-c",
+            "features.plugins=false",
             "app-server",
         ],
         "",

@@ -16,6 +16,17 @@ function fixture(){
     if(command==='desktop_info')return {platform:'windows',mode:'floating',effectiveMode:'floating',panelOpen:true,sessions:[]};
     if(command!=='engine_call')return {};
     const f=agyFixture,{method,params}=args;f.calls.push({method,params});
+    if(method.startsWith('agyOrchestrator.')){
+      const config=f.orchestrator??={connections:[],linkedAccounts:[],planner:'',executor:'',command:'fixture --agy-orchestrator'};
+      if(method==='agyOrchestrator.add'){
+        const {apiKey,...row}=params;
+        if(row.subscriptionId && !row.model) config.linkedAccounts.push({id:row.subscriptionId,provider:'codex',name:'Codex B'});
+        else config.connections.push({...row,id:'test1234'});
+      }
+      if(method==='agyOrchestrator.roles')Object.assign(config,params);
+      if(method==='agyOrchestrator.remove'){config.connections=[];config.executor='';if(params.subscriptionId)config.linkedAccounts=[];}
+      return {...structuredClone(config),subscriptions:[{name:'Codex A',provider:'codex',id:'first'},{name:'Codex B',provider:'codex',id:'second'}],subscriptionModels:['sub-model'],nativeModels:params.discover?['Gemini Test']:[]};
+    }
     if(method==='hello')return {version:'test'};if(method==='settings.get')return settings;
     if(method==='settings.patch'){Object.assign(settings,params.settings);return settings;}
     if(method==='dashboard'||method==='dashboard.status')return {generatedAt:at,summary:empty,quotas:[q,codex],quotaOrder:['antigravity:legacy-shared','codex:c'],quotaEstimates:f.records,automaticEstimateSummaries:f.summaries??[],creditEstimates:[{...record('',1),id:'credit',accountKey:'codex:c',valuePer1000:200}],modelOptions:[],models:[],dayModels:[],trendDays:[],heatmap:[],sources:[],pricingGaps:[]};
@@ -119,6 +130,47 @@ function fixture(){
     await page.waitForFunction(()=>state.settings.hiddenQuotaTypes.length===1);
     await claude.check();
     await page.waitForFunction(()=>!state.settings.hiddenQuotaTypes.length);
+    await page.locator('#agent-section-orchestrator summary').click();
+    await page.locator('[data-add-model]').click();
+    await page.locator('#field-baseUrl').fill('https://api.example.com/v1');
+    await page.locator('#field-model').fill('my-model');
+    assert.equal(await page.locator('#field-contextTokens').inputValue(),'128000');
+    await page.locator('#field-apiKey').fill('mock-secret');
+    const submit=page.locator('#editor-form button[type=submit]');
+    await submit.click();
+    await page.locator('[data-discover]').click();
+    await page.locator('#field-planner').evaluate(el=>{el.value='Gemini Test';el.dispatchEvent(new Event('change',{bubbles:true}));});
+    await page.locator('#field-executor').evaluate(el=>{el.value='external:test1234';el.dispatchEvent(new Event('change',{bubbles:true}));});
+    await submit.click();
+    await page.waitForFunction(()=>agyFixture.orchestrator.executor==='external:test1234');
+    assert.equal(await page.evaluate(()=>agyFixture.orchestrator.planner),'Gemini Test');
+    assert(!(await page.locator('[data-agy-orchestrator]').innerText()).includes('mock-secret'));
+    await page.locator('[data-remove-model]').click();
+    await submit.click();
+    await page.locator('[data-roles]').waitFor({state:'detached'});
+    await page.locator('[data-add-subscription]').click();
+    await page.locator('#field-subscriptionId').evaluate(el=>{el.value='second';el.dispatchEvent(new Event('change',{bubbles:true}));});
+    assert.equal(await page.locator('#field-model,#field-effort,#field-contextTokens,#agy-sub-models,#field-apiKey').count(),0);
+    await submit.click();
+    await page.locator('[data-picker]').waitFor();
+    assert.deepEqual(await page.evaluate(()=>agyFixture.calls.filter(c=>c.method==='agyOrchestrator.add').at(-1).params),{subscriptionId:'second'});
+    assert.equal(await page.evaluate(()=>agyFixture.orchestrator.connections.length),0);
+    assert.equal(await page.evaluate(()=>agyFixture.calls.filter(c=>c.method==='agyOrchestrator.inspect'&&c.params.subscriptionId).length),0);
+    await page.locator('[data-preset="second"]').click();
+    await page.locator('#agy-sub-list option').waitFor({state:'attached'});
+    const limit=page.locator('#field-contextTokens');
+    for (const [model,tokens] of [['gpt-6.2-sol','470000'],['astra','256000'],['SOL','470000'],['solar','256000'],['sub-model','256000']]) {
+      await page.locator('#field-model').fill(model);
+      assert.equal(await limit.inputValue(),tokens,model);
+    }
+    await limit.fill('192000');
+    await submit.click();
+    await page.waitForFunction(()=>agyFixture.orchestrator.connections[0]?.subscriptionId==='second');
+    assert.equal(await page.evaluate(()=>agyFixture.orchestrator.connections[0].contextTokens),192000);
+    assert(!('apiKey' in await page.evaluate(()=>agyFixture.calls.filter(c=>c.method==='agyOrchestrator.add').at(-1).params)));
+    await page.locator('[data-unlink="second"]').click();
+    await submit.click();
+    await page.locator('[data-picker]').waitFor({state:'detached'});
     await page.evaluate(()=>navigatePage('agent'));
     await group('Gemini Models').waitFor();
 

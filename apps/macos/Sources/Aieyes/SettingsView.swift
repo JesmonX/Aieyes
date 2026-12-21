@@ -1290,6 +1290,7 @@ private struct StorageSettings: View {
     private struct Report: Decodable {
         struct Site: Decodable { let name: String; let bytes: Int64 }
         let sites: [Site]
+        let lastMaintenance: Int64?
         let allocated: Int64
         let groups: [String:Int64]
         let reasons: [String:[Int64]]?
@@ -1326,7 +1327,7 @@ private struct StorageSettings: View {
     var body: some View {
         Section(L("存储空间")) {
             if let r = report {
-                let labels = ["runtime":L("辅助程序"), "accounts":L("账号运行环境"), "database":L("数据库与历史"), "backups":L("历史备份"), "wakeups":L("定时唤醒"), "pets":L("桌宠"), "other":L("其他")]
+                let labels = ["hooks":L("独立 Hook 程序"), "plugins":L("隔离环境插件缓存"), "logs":L("隔离环境诊断日志"), "runtime":L("辅助程序"), "accounts":L("账号运行环境"), "database":L("数据库与历史"), "backups":L("历史备份"), "wakeups":L("定时唤醒"), "pets":L("桌宠"), "other":L("其他")]
                 LabeledContent(L("本机"), value: size(r.groups.values.reduce(0,+))).bold()
                 ForEach(r.groups.keys.sorted(), id: \.self) { key in
                     LabeledContent(labels[key] ?? key, value: size(r.groups[key] ?? 0))
@@ -1354,7 +1355,11 @@ private struct StorageSettings: View {
                         LabeledContent(item.1, value: "\(values[0]) · " + size(values[1]))
                     }
                 }
-                Text(L("清理时保留原始备份。恢复配置时，请优先使用客户端 .aieyes/restore-ready 下的同名副本。")).font(.caption).foregroundStyle(.secondary)
+                Text(L("保留原始 Hook 配置。恢复时请在 .aieyes/restore-ready 选择指向当前程序的副本。不同安装的副本可能带有路径标识前缀。")).font(.caption).foregroundStyle(.secondary)
+                if let last = r.lastMaintenance, last > 0 {
+                    LabeledContent(L("上次自动维护"), value: Date(timeIntervalSince1970: TimeInterval(last)).formatted())
+                }
+                Text(L("自动维护会迁移可识别的旧 Hook、清理隔离插件缓存和过期诊断日志，并在验证较新快照后回收超过 14 天的迁移备份。")).font(.caption).foregroundStyle(.secondary)
                 Toggle(L("自动维护存储空间"), isOn: Binding(get: { r.automatic }, set: { on in Task { await run("storage.policy", ["enabled":on]) } }))
                 ForEach(hosts) { host in
                     Toggle(L("自动维护存储空间") + " · " + host.name, isOn: Binding(get: { r.authorized.contains(host.id) }, set: { on in Task { await run("storage.remotePolicy", ["hostId":host.id,"enabled":on]) } }))

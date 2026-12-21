@@ -640,7 +640,7 @@ class Rpc:
             probe = probe_cli(loc, root, env)
             if not probe['cliAvailable']:
                 raise ValueError(probe['cliError'])
-        self.child = subprocess.Popen(cli_argv(loc, ['-c', 'cli_auth_credentials_store="%s"' % ('file' if managed else 'ephemeral'), 'app-server']), cwd=root, env=env,
+        self.child = subprocess.Popen(cli_argv(loc, ['-c', 'cli_auth_credentials_store="%s"' % ('file' if managed else 'ephemeral'), '-c', 'features.plugins=false', 'app-server']), cwd=root, env=env,
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
         self.messages, self.notifications, self.next = queue.Queue(maxsize=64), [], 0
         self.query_guard = None

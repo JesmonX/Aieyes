@@ -88,6 +88,10 @@ pub const METHODS: &[Method] = &[
     Method { name: "agyAuth.switch.commit", lane: Lane::Accounts, update_behavior: "complete", invalidates: &["settings", "data"], invalidate_on_failure: false, refresh_key: None },
     Method { name: "agyAuth.switch.prepare", lane: Lane::Accounts, update_behavior: "finish", invalidates: &[], invalidate_on_failure: false, refresh_key: None },
     Method { name: "agyAuth.verify", lane: Lane::Accounts, update_behavior: "complete", invalidates: &[], invalidate_on_failure: false, refresh_key: None },
+    Method { name: "agyOrchestrator.add", lane: Lane::Accounts, update_behavior: "finish", invalidates: &[], invalidate_on_failure: false, refresh_key: None },
+    Method { name: "agyOrchestrator.inspect", lane: Lane::Accounts, update_behavior: "finish", invalidates: &[], invalidate_on_failure: false, refresh_key: None },
+    Method { name: "agyOrchestrator.remove", lane: Lane::Accounts, update_behavior: "finish", invalidates: &[], invalidate_on_failure: false, refresh_key: None },
+    Method { name: "agyOrchestrator.roles", lane: Lane::Accounts, update_behavior: "finish", invalidates: &[], invalidate_on_failure: false, refresh_key: None },
     Method { name: "app.launch", lane: Lane::Main, update_behavior: "finish", invalidates: &[], invalidate_on_failure: false, refresh_key: None },
     Method { name: "autoEstimates.configure", lane: Lane::Configuration, update_behavior: "finish", invalidates: &["settings", "data"], invalidate_on_failure: false, refresh_key: None },
     Method { name: "autoEstimates.rebuild", lane: Lane::Main, update_behavior: "cancel", invalidates: &["data"], invalidate_on_failure: false, refresh_key: None },
@@ -283,7 +287,7 @@ pub const SESSION_SOUND_TONES: &[(&str, &str, &str)] = &[
     ("droplet", "水滴", "droplet"),
     ("pulse", "电子", "pulse"),
 ];
-pub const CONTRACT_HASH: &str = "5310e765f30b12b998e4a9f4b9487e7a1befac57b42d288eb1ac19f837543388";
+pub const CONTRACT_HASH: &str = "c0a356949ada1e8f6bcb625c3a1aa6dd9c66c7c5efe7e624bce346c2e8267a8e";
 pub fn method(name: &str) -> Option<&'static Method> {
     METHODS.iter().find(|m| m.name == name)
 }

@@ -925,3 +925,128 @@ pub fn with_credentials<T>(
     recover(&root)?;
     result
 }
+
+/// A read-only ephemeral worker. The client receives only this profile's access
+/// token, never its refresh token. AGY handles all tool execution and approval.
+fn orchestrator_client(loc: &Location, profile: &str, identity: &str, path: &Path) -> Result<Rpc> {
+    let root = loc.root()?;
+    let (auth, epoch) = {
+        let _lock = files::lock_patient(&root, files::WAKE_LOCK_WAIT)?;
+        file_mode(&root)?;
+        recover(&root)?;
+        let p = files::profile(&root, profile)?;
+        ensure!(
+            p.id == profile && p.identity.key == identity,
+            "Codex 订阅身份已改变"
+        );
+        let mut auth = read_authority(&root, &p)?;
+        if files::access_expired(&auth)
+            && (current(&root).as_deref() != Some(identity) || processes::list(&root)?.is_empty())
+        {
+            auth = renew(loc, &root, &p)?;
+        }
+        ensure!(
+            files::identity(&auth)?.key == identity,
+            "Codex 订阅身份已改变"
+        );
+        (auth, files::query_epoch(&root)?)
+    };
+    let mut rpc = loc.rpc(path, false)?;
+    rpc.guard_query(&root, &epoch)?;
+    rpc.login_external(&auth)?;
+    Ok(rpc)
+}
+
+pub(crate) fn orchestrator_models(loc: &Location, profile: &str, identity: &str) -> Result<Value> {
+    let temp = tempfile::tempdir()?;
+    let mut rpc = orchestrator_client(loc, profile, identity, temp.path())?;
+    rpc.call("model/list", json!({"includeHidden":false}), &mut |_| {
+        Ok(None)
+    })
+}
+
+pub(crate) fn orchestrate(
+    loc: &Location,
+    profile: &str,
+    identity: &str,
+    model: &str,
+    effort: &str,
+    input: &Value,
+    verify_selection: bool,
+) -> Result<Value> {
+    let temp = tempfile::tempdir()?;
+    let mut rpc = orchestrator_client(loc, profile, identity, temp.path())?;
+    if verify_selection {
+        let available = rpc.call("model/list", json!({"includeHidden":false}), &mut |_| {
+            Ok(None)
+        })?;
+        ensure!(
+            available["data"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|row| {
+                    row["model"].as_str().or_else(|| row["id"].as_str()) == Some(model)
+                        && (effort.is_empty()
+                            || row["supportedReasoningEfforts"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .any(|e| e["reasoningEffort"] == effort))
+                }),
+            "所选模型或推理强度不再可用，请重新启动 AGY"
+        );
+    }
+    let thread=rpc.call("thread/start",json!({
+        "model":model,"modelProvider":"openai","cwd":temp.path(),
+        "approvalPolicy":"never","sandbox":"read-only","ephemeral":true,
+        "baseInstructions":"Act as the assistant for the supplied AGY conversation. Respect its system instructions. Return the next assistant message as text and zero or more tool calls. For calls, use only the provided tools, encoding arguments as a JSON object string. Never execute tools yourself. To hand a plan to the executor use exit_plan_mode when offered. Use an empty calls array for a final reply.",
+        "config":{"features.shell_tool":false,"features.unified_exec":false,"features.multi_agent":false,"web_search":"disabled"}
+    }),&mut |_|Ok(None))?;
+    let thread_id = thread["thread"]["id"]
+        .as_str()
+        .context("Codex 会话启动失败")?;
+    let mut params = json!({"threadId":thread_id,"input":[{"type":"text","text":input.to_string()}],
+        "outputSchema":{"type":"object","additionalProperties":false,"required":["text","calls"],"properties":{
+            "text":{"type":"string"},"calls":{"type":"array","items":{"type":"object","additionalProperties":false,
+                "required":["name","arguments"],"properties":{"name":{"type":"string"},"arguments":{"type":"string"}}}}}}});
+    if !effort.is_empty() {
+        params["effort"] = json!(effort);
+    }
+    let turn = rpc.call("turn/start", params, &mut |_| Ok(None))?;
+    let turn_id = turn["turn"]["id"].as_str().context("Codex 轮次启动失败")?;
+    let deadline = Instant::now() + Duration::from_secs(600);
+    let mut output = String::new();
+    loop {
+        let event = rpc.receive(deadline.saturating_duration_since(Instant::now()))?;
+        if let Some(id) = event.get("id") {
+            rpc.send(
+                &json!({"id":id,"error":{"code":-32000,"message":"Only AGY may execute tools"}}),
+            )?;
+        }
+        let p = &event["params"];
+        if p["threadId"] != thread_id {
+            continue;
+        }
+        match event["method"].as_str() {
+            Some("item/completed")
+                if p["turnId"] == turn_id && p["item"]["type"] == "agentMessage" =>
+            {
+                output = p["item"]["text"].as_str().unwrap_or_default().to_owned();
+            }
+            Some("turn/completed") if p["turn"]["id"] == turn_id => {
+                if p["turn"]["status"] != "completed" {
+                    let info = &p["turn"]["error"]["codexErrorInfo"];
+                    let kind = info
+                        .as_str()
+                        .or_else(|| info.as_object()?.keys().next().map(String::as_str))
+                        .filter(|k| k.len() < 48 && k.bytes().all(|b| b.is_ascii_alphabetic()))
+                        .unwrap_or("unknown");
+                    anyhow::bail!("Codex 订阅调用失败，请检查登录、额度与模型 ({kind})");
+                }
+                return serde_json::from_str(&output).context("Codex 未返回有效编排结果");
+            }
+            _ => {}
+        }
+    }
+}

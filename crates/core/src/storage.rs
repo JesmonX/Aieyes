@@ -136,7 +136,66 @@ fn legacy(name: &str, len: u64) -> Option<&'static str> {
         None
     }
 }
+fn helper_marker(_path: &Path, name: &str, len: u64) -> Option<&'static str> {
+    if let Some(marker) = legacy(name, len) {
+        return Some(marker);
+    }
+    #[cfg(target_os = "macos")]
+    if name.starts_with("aieyes-session-hook-") {
+        // macOS signing appends the signature after the build size in the name.
+        let unsigned = name.rsplit('-').next()?.parse::<u64>().ok()?;
+        let marker = legacy(name, unsigned)?;
+        if unsigned >= len || len > u32::MAX as u64 {
+            return None;
+        }
+        let mut bytes = [0u8; 16384];
+        let n = fs::File::open(_path).ok()?.read(&mut bytes).ok()?;
+        let word = |i: usize| Some(u32::from_le_bytes(bytes.get(i..i + 4)?.try_into().ok()?));
+        if word(0)? != 0xfeedfacf {
+            return None;
+        }
+        let mut i = 32;
+        for _ in 0..word(16)? {
+            if i + 16 > n {
+                return None;
+            }
+            let size = word(i + 4)? as usize;
+            if size < 8 {
+                return None;
+            }
+            if word(i)? == 0x1d
+                && size == 16
+                && word(i + 8)? as u64 == unsigned
+                && word(i + 12)? as u64 == len - unsigned
+            {
+                let details = std::process::Command::new("/usr/bin/codesign")
+                    .arg("-d")
+                    .arg("--verbose")
+                    .arg(_path)
+                    .output()
+                    .ok()?;
+                if !details.status.success()
+                    || !String::from_utf8_lossy(&details.stderr)
+                        .lines()
+                        .any(|l| l.starts_with("Identifier=aieyes-core-"))
+                {
+                    return None;
+                }
+                let check = std::process::Command::new("/usr/bin/codesign")
+                    .args(["--verify", "--strict"])
+                    .arg(_path)
+                    .output()
+                    .ok()?;
+                return check.status.success().then_some(marker);
+            }
+            i += size;
+        }
+    }
+    None
+}
+mod backups;
 mod hooks;
+mod isolated;
 use hooks::{References, references};
 fn owned(path: &Path, name: &str, marker: &str) -> Result<bool> {
     let m = regular(path)?;
@@ -293,7 +352,22 @@ fn scan(store: &Store, apply: Option<&str>) -> Result<Value> {
                 .next()
                 .unwrap()
                 .to_string_lossy();
+            let relative = p.strip_prefix(&dir)?;
             let category = match top.as_ref() {
+                "codex"
+                    if relative.iter().nth(3).is_some_and(|c| c == ".tmp")
+                        && relative
+                            .iter()
+                            .nth(4)
+                            .is_some_and(|c| c.to_string_lossy().starts_with("plugins")) =>
+                {
+                    "plugins"
+                }
+                "codex"
+                    if relative.components().count() == 4 && name.starts_with("logs_2.sqlite") =>
+                {
+                    "logs"
+                }
                 "runtime" => "runtime",
                 "wakeups" => "wakeups",
                 "pets" => "pets",
@@ -302,12 +376,12 @@ fn scan(store: &Store, apply: Option<&str>) -> Result<Value> {
                 s if s.contains(".bak") => "backups",
                 s if s.starts_with("aieyes.sqlite") => "database",
                 s if s.starts_with("aieyes-session-hook-") || s.starts_with("aieyes-question-") => {
-                    "runtime"
+                    "hooks"
                 }
                 _ => "other",
             };
             *groups.entry(category.into()).or_default() += m.len();
-            if category != "runtime" || m.len() == 0 {
+            if !matches!(category, "runtime" | "hooks") || m.len() == 0 {
                 continue;
             }
             if home.is_none() || e.depth() != 1 {
@@ -323,7 +397,7 @@ fn scan(store: &Store, apply: Option<&str>) -> Result<Value> {
                 );
                 continue;
             }
-            let Some(marker) = legacy(&name, m.len()) else {
+            let Some(marker) = helper_marker(p, &name, m.len()) else {
                 record("unknown", m.len());
                 continue;
             };
@@ -339,13 +413,13 @@ fn scan(store: &Store, apply: Option<&str>) -> Result<Value> {
                 record("running", m.len());
                 continue;
             }
-            if !m.modified()?.elapsed().is_ok_and(|d| d.as_secs() >= 604800) {
+            if !old(&m) && !identical_to_shared(&store.root, p, &m) {
                 record("recent", m.len());
                 if apply == Some("automatic") {
                     continue;
                 }
             }
-            if refs.adapted.contains(name.as_ref()) {
+            if refs.adapted.lines().any(|n| n == name) {
                 record("adapted", m.len());
             }
             candidates.push((p.to_owned(), stamp(p)?, marker, m.len()));
@@ -387,24 +461,22 @@ fn scan(store: &Store, apply: Option<&str>) -> Result<Value> {
                 let home = dir.parent().context("home")?;
                 if held
                     .as_ref()
-                    .is_none_or(|(d, _, _, _): &(PathBuf, FileLock, References, bool)| d != dir)
+                    .is_none_or(|(d, _, _): &(PathBuf, FileLock, References)| d != dir)
                 {
                     held = Some((
                         dir.to_owned(),
                         lock(&dir.join("session-hooks.lock"))?,
                         references(home, &store.root)?,
-                        false,
                     ));
                 }
                 let name = p.file_name().context("file")?.to_string_lossy();
-                let (_, _, refs, ready) = held.as_mut().unwrap();
+                let (_, _, refs) = held.as_ref().unwrap();
                 ensure!(
                     refs.protect(&name).is_none() && !running.is_empty() && !running.contains(p),
                     "Active"
                 );
-                if !*ready && refs.adapted.contains(name.as_ref()) {
-                    refs.prepare(&store.root)?;
-                    *ready = true;
+                if refs.adapted.lines().any(|n| n == name) {
+                    refs.prepare(&store.root, |_, names| names.lines().any(|n| n == name))?;
                 }
                 ensure!(
                     fs::symlink_metadata(dir)?.is_dir()
@@ -423,7 +495,15 @@ fn scan(store: &Store, apply: Option<&str>) -> Result<Value> {
             }
         }
     }
-    let report = json!({"reasons":reasons,"sites":sites,"allocated":allocated,"archived":crate::archive::active(&store.db)?,"authorized":remotes(store,false)?,"groups":groups,"automatic":automatic(store)?,"token":digest,"candidates":candidates.len(),"bytes":candidates.iter().map(|r|r.3).sum::<u64>(),"removed":removed,"skipped":skipped});
+    let last: Option<i64> = store
+        .db
+        .query_row(
+            "SELECT CAST(value AS INTEGER) FROM kv WHERE key='storage.local.last'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let report = json!({"lastMaintenance":last,"reasons":reasons,"sites":sites,"allocated":allocated,"archived":crate::archive::active(&store.db)?,"authorized":remotes(store,false)?,"groups":groups,"automatic":automatic(store)?,"token":digest,"candidates":candidates.len(),"bytes":candidates.iter().map(|r|r.3).sum::<u64>(),"removed":removed,"skipped":skipped});
     store.db.execute(
         "INSERT OR REPLACE INTO kv VALUES('storage.summary',?1)",
         [report.to_string()],
@@ -483,12 +563,57 @@ pub(crate) fn should_vacuum_database(
     Ok((fragmented, packed_estimate))
 }
 
+fn identical_to_shared(root: &Path, p: &Path, m: &fs::Metadata) -> bool {
+    let current = root
+        .join("runtime")
+        .join(format!("aieyes-core{}", std::env::consts::EXE_SUFFIX));
+    regular(&current).is_ok_and(|c| c.len() == m.len())
+        && hash_file(&current).is_ok_and(|digest| hash_file(p).is_ok_and(|d| d == digest))
+}
+
+fn migrate_hooks(store: &Store) -> Result<usize> {
+    let _guard = lock(&store.root.join("storage-maintenance.lock"))?;
+    let mut homes = roots(store)?;
+    if store.root == crate::store::default_root() {
+        hooks::discover(&mut homes, &crate::store::home());
+    }
+    let mut skipped = 0;
+    for home in homes {
+        let dir = home.join(".aieyes");
+        if fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir())
+            && fs::read_dir(&dir)?.flatten().any(|e| {
+                let n = e.file_name();
+                let n = n.to_string_lossy();
+                n.starts_with("aieyes-session-hook-") || n.starts_with("aieyes-question-")
+            })
+            && hooks::migrate(&home, &store.root).is_err()
+        {
+            skipped += 1;
+        }
+    }
+    Ok(skipped)
+}
+
+/// Explicit local maintenance never dispatches remote work or changes policy.
+pub fn optimize_local_storage(store: &Store) -> Result<Value> {
+    let _daily = lock(&store.root.join("storage-daily.lock"))?;
+    let skipped = migrate_hooks(store)?;
+    let preview = scan(store, None)?;
+    let mut result = call(store, "storage.cleanup", &preview)?;
+    let _guard = lock(&store.root.join("storage-maintenance.lock"))?;
+    result["migrationSkipped"] = json!(skipped);
+    clean_caches(store)?;
+    result["retiredBytes"] = json!(backups::retire(store)?);
+    Ok(result)
+}
+
 pub(crate) fn maintain(store: &Store) -> Result<()> {
     let _daily = lock(&store.root.join("storage-daily.lock"))?;
     let now = crate::models::now();
     let due:bool=store.db.query_row("SELECT NOT EXISTS(SELECT 1 FROM kv WHERE key='storage.last' AND CAST(value AS INTEGER)>?1)",[now-86400],|r|r.get(0))?;
     if due {
         if automatic(store)? {
+            migrate_hooks(store)?;
             scan(store, Some("automatic"))?;
         }
         remotes(store, true)?;
@@ -498,7 +623,12 @@ pub(crate) fn maintain(store: &Store) -> Result<()> {
             let _ = deduplicate_sprites(&store.root);
             clean_caches(store)?;
             compress_backups(store)?;
+            let _ = backups::retire(store);
             crate::archive::pack(store)?;
+            store.db.execute(
+                "INSERT OR REPLACE INTO kv VALUES('storage.local.last',?1)",
+                [now.to_string()],
+            )?;
             let (pages,free,size):(i64,i64,i64)=store.db.query_row("SELECT page_count,freelist_count,page_size FROM pragma_page_count,pragma_freelist_count,pragma_page_size",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
             let (should_vacuum, packed_estimate) =
                 should_vacuum_database(&store.db, pages, free, size, now)?;
@@ -611,7 +741,10 @@ fn remote_policy(store: &Store, id: &str, on: bool) -> Result<Value> {
         .context("Remote identity unavailable")?;
     store.db.execute(
         "INSERT OR REPLACE INTO kv VALUES(?1,?2)",
-        [key, json!({"scope":scope,"identity":identity}).to_string()],
+        [
+            key,
+            json!({"scope":scope,"identity":identity,"curated":true}).to_string(),
+        ],
     )?;
     Ok(json!({}))
 }
@@ -651,7 +784,10 @@ fn remotes(store: &Store, apply: bool) -> Result<Vec<String>> {
             let Ok(result) = crate::ssh::python(
                 &host,
                 include_str!("../../../scripts/remote_storage.py"),
-                &[json!({"roots":paths,"identity":grant["identity"]}).to_string()],
+                &[
+                    json!({"roots":paths,"identity":grant["identity"],"curated":grant["curated"]})
+                        .to_string(),
+                ],
             ) else {
                 continue;
             };
@@ -738,6 +874,10 @@ fn staging(path: &Path) -> Result<bool> {
     if !fs::symlink_metadata(path)?.is_dir() {
         return Ok(false);
     }
+    let incomplete = name.starts_with("plugins-clone-")
+        && fs::read_dir(path)?.count() == 1
+        && fs::symlink_metadata(path.join(".git")).is_ok_and(|m| m.is_dir())
+        && regular(&path.join(".git/HEAD")).is_ok_and(|m| m.len() <= 128);
     if git {
         // Only empty scratch repositories left behind by marketplace probes.
         // Never remove a clone with any objects or refs.
@@ -756,7 +896,12 @@ fn staging(path: &Path) -> Result<bool> {
     for entry in walkdir::WalkDir::new(path).follow_root_links(false) {
         let e = entry?;
         let m = fs::symlink_metadata(e.path())?;
-        if (!m.is_file() && !m.is_dir()) || !old(&m) {
+        if (!m.is_file() && !m.is_dir())
+            || !m
+                .modified()?
+                .elapsed()
+                .is_ok_and(|age| age.as_secs() >= if incomplete { 3600 } else { 604800 })
+        {
             return Ok(false);
         }
         #[cfg(unix)]
@@ -769,48 +914,20 @@ fn staging(path: &Path) -> Result<bool> {
     }
     Ok(true)
 }
-fn clean_isolated(home: &Path, kind: &Path) -> Result<()> {
-    let root = home.join(".aieyes");
-    let temp = kind.join(".tmp");
-    for p in [
-        root.join("state"),
-        temp.clone(),
-        temp.join("plugins"),
-        temp.join("plugins/.git"),
-    ] {
-        ensure!(fs::symlink_metadata(p)?.is_dir(), "Unknown runtime layout");
-    }
-    regular(&temp.join("plugins/.git/HEAD"))?;
-    let candidates = fs::read_dir(&temp)?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| staging(p).unwrap_or(false))
-        .collect::<Vec<_>>();
-    if candidates.is_empty() {
-        return Ok(());
-    }
-    let coordinator = root.join("state/coordinator.lock");
-    regular(&coordinator)?;
-    let _lease = lock(&coordinator)?;
-    let _query = if kind.ends_with("query") {
-        regular(&kind.join("query.lock"))?;
-        Some(lock(&kind.join("query.lock"))?)
-    } else {
-        None
-    };
-    ensure!(
-        crate::codex_auth::processes::list(kind)?.is_empty(),
-        "Active runtime"
-    );
-    for p in candidates {
-        if staging(&p)? {
-            fs::remove_dir_all(p)?;
-        }
-    }
-    Ok(())
-}
 fn clean_caches(store: &Store) -> Result<()> {
-    for home in roots(store)? {
+    let settings = store.settings()?;
+    let codex: BTreeSet<_> = settings
+        .sources
+        .iter()
+        .filter(|s| {
+            s.provider == "codex"
+                && s.host_id.is_none()
+                && s.machine_binding != MachineBinding::Unbound
+                && s.subscription.is_none()
+        })
+        .filter_map(|s| dunce::canonicalize(crate::store::expand(&s.path)).ok())
+        .collect();
+    for home in roots(store)?.intersection(&codex) {
         let root = home.join(".aieyes/codex");
         if !fs::symlink_metadata(home.join(".aieyes")).is_ok_and(|m| m.is_dir())
             || !fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir())
@@ -829,10 +946,10 @@ fn clean_caches(store: &Store) -> Result<()> {
             {
                 continue;
             }
-            for name in ["query", "switch-query", "wake"] {
+            for name in ["query", "switch-query", "wake", "managed"] {
                 let kind = profile.path().join(name);
                 if fs::symlink_metadata(&kind).is_ok_and(|m| m.is_dir()) {
-                    let _ = clean_isolated(&home, &kind);
+                    let _ = isolated::clean(home, &kind);
                 }
             }
         }
@@ -1024,6 +1141,13 @@ mod tests {
         assert!(!dir.join("restore-ready").exists());
         fs::create_dir(dir.join("restore-ready"))?;
         let copy = dir.join("restore-ready").join(&backup);
+        let unrelated = raw.replace(&name, &name.replace("-123-", "-987-"));
+        let other = format!(
+            "channel-settings-before-{}.json",
+            &crate::models::hash(&unrelated)[..16]
+        );
+        fs::write(dir.join(&other), unrelated)?;
+        fs::write(dir.join("restore-ready").join(&other), "unrelated conflict")?;
         fs::write(&copy, "conflict")?;
         assert_eq!(call(&store, "storage.cleanup", &preview)?["removed"], 0);
         assert!(old.exists());

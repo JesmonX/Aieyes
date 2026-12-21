@@ -33,6 +33,7 @@ fn direct_api_switch_is_confirmed_and_preserves_account_model_and_network() {
 import sys,json,os,pathlib
 if '--version' in sys.argv:
  print('codex-cli 0.162.1');sys.exit(0)
+assert 'features.plugins=false' in sys.argv
 assert not pathlib.Path(os.environ['CODEX_HOME'],'auth.json').exists()
 for line in sys.stdin:
  assert 'PRIVATE_REFRESH' not in line
@@ -824,6 +825,7 @@ assert os.environ.get('AIEYES_ACCOUNT_INIT') == 'ready'
 assert os.path.samefile(os.getcwd(), os.environ['CODEX_HOME'])
 if '--version' in sys.argv:
  print('codex-cli 0.161.0');sys.exit(0)
+assert 'features.plugins=false' in sys.argv
 assert not pathlib.Path(os.environ['CODEX_HOME'],'auth.json').exists()
 for line in sys.stdin:
  assert 'PRIVATE_REFRESH' not in line
@@ -914,6 +916,7 @@ fn quota_uses_active_auth_in_memory_without_refresh_token_copy() {
 import sys,json,os,pathlib
 if '--version' in sys.argv:
  print('codex-cli 0.161.0');sys.exit(0)
+assert 'features.plugins=false' in sys.argv
 assert not pathlib.Path(os.environ['CODEX_HOME'],'auth.json').exists()
 assert 'PRIVATE_REFRESH' not in ' '.join(sys.argv)
 for line in sys.stdin:
@@ -964,6 +967,7 @@ fn switch_round_trip_verifies_identity_preserves_history_and_invalidates_status(
 import sys,json,os,pathlib
 if '--version' in sys.argv:
  print('codex-cli 0.161.0');sys.exit(0)
+assert 'features.plugins=false' in sys.argv
 assert not pathlib.Path(os.environ['CODEX_HOME'],'auth.json').exists()
 for line in sys.stdin:
  assert 'PRIVATE_REFRESH' not in line

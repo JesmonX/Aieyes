@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+resources=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+official="$HOME/.local/bin/agy"
+# Account/admin operations must run in the user's regular Google login.
+case "${1-}" in
+    login|logout|install|update|server|help|changelog|usage|mcp|plugin|plugins|remote-control|mic-serve|--help|-h|--version|-v)
+        exec "$official" "$@" ;;
+esac
+for option do
+    case "$option" in
+        --server|--no-server|--settings|--remote-agent|--remote-control|--settings=*|--server=*|--remote-agent=*|--no-server=*)
+            exec "$official" "$@" ;;
+        -p|--prompt|--print|--prompt-interactive|-i|--) break ;;
+    esac
+done
+core=$(/usr/libexec/PlistBuddy -c 'Print :AieyesCore' "$resources/../Info.plist")
+data=$(/usr/libexec/PlistBuddy -c 'Print :AieyesData' "$resources/../Info.plist")
+if [ ! -x "$core" ] || [ ! -d "$data" ]; then
+    echo 'Aieyes 安装或数据目录不可用。可用 agy-original 启动原版。' >&2
+    exit 1
+fi
+exec "$core" --agy-orchestrator "$data" --aieyes-picker "$@"

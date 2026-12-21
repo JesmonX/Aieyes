@@ -3207,7 +3207,7 @@ async function refreshStorage(method = 'storage.preview', params = {}) {
   try {
     const result = await api(method, params);
     const report = method === 'storage.preview' ? result : await api('storage.preview');
-    const labels = {runtime:AieyesI18n.t("辅助程序"), database:AieyesI18n.t("数据库与历史"), accounts:AieyesI18n.t("账号运行环境"), backups:AieyesI18n.t("历史备份"), wakeups:AieyesI18n.t("定时唤醒"), pets:AieyesI18n.t("桌宠"), other:AieyesI18n.t("其他")};
+    const labels = {hooks:AieyesI18n.t("独立 Hook 程序"), plugins:AieyesI18n.t("隔离环境插件缓存"), logs:AieyesI18n.t("隔离环境诊断日志"), runtime:AieyesI18n.t("辅助程序"), database:AieyesI18n.t("数据库与历史"), accounts:AieyesI18n.t("账号运行环境"), backups:AieyesI18n.t("历史备份"), wakeups:AieyesI18n.t("定时唤醒"), pets:AieyesI18n.t("桌宠"), other:AieyesI18n.t("其他")};
     panel.replaceChildren();
     const row = (name, text) => {
       const div = document.createElement('div');div.className = 'setting-row between';
@@ -3225,6 +3225,10 @@ async function refreshStorage(method = 'storage.preview', params = {}) {
       }
       panel.append(details);
     }
+    if (report.lastMaintenance > 0) row(AieyesI18n.t("上次自动维护"), new Date(report.lastMaintenance * 1000).toLocaleString());
+    const maintenanceHint = document.createElement('p');
+    maintenanceHint.textContent = AieyesI18n.t("自动维护会迁移可识别的旧 Hook、清理隔离插件缓存和过期诊断日志，并在验证较新快照后回收超过 14 天的迁移备份。");
+    panel.append(maintenanceHint);
     row(AieyesI18n.t("候选文件（清理时复核）"), report.candidates + ' · ' + size(report.bytes));
     const reasons = {
       current: AieyesI18n.t("当前共享程序"),
@@ -3242,7 +3246,7 @@ async function refreshStorage(method = 'storage.preview', params = {}) {
       if (values) row(label, values[0] + ' · ' + size(values[1]));
     }
     const hint = document.createElement('p');
-    hint.textContent = AieyesI18n.t("清理时保留原始备份。恢复配置时，请优先使用客户端 .aieyes/restore-ready 下的同名副本。");
+    hint.textContent = AieyesI18n.t("保留原始 Hook 配置。恢复时请在 .aieyes/restore-ready 选择指向当前程序的副本。不同安装的副本可能带有路径标识前缀。");
     panel.append(hint);
     if (result.reasons?.failed) panel.append(AieyesI18n.t("部分文件未通过清理复核，请检查文件身份、配置、恢复副本和写入权限。"));
     if (result.removed != null && method === 'storage.cleanup') {

@@ -26,10 +26,30 @@ def lock(path):
         raise
 
 
-def stale(path, cutoff):
+def curated(path):
+    for part in ('', '.git', '.agents', '.agents/plugins', 'plugins'):
+        if not trusted(path / part):
+            return False
+    manifest = path / '.agents/plugins/marketplace.json'
+    info = manifest.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size > 4 * 1024 * 1024:
+        return False
+    try:
+        data = json.loads(manifest.read_bytes())
+    except ValueError:
+        return False
+    return (isinstance(data, dict) and data.get('name') == 'openai-curated'
+            and isinstance(data.get('plugins'), list)
+            and stat.S_ISREG((path / '.git/HEAD').lstat().st_mode))
+
+
+def stale(path, cutoff, allow_curated=False):
     if not trusted(path) or path.stat().st_mtime >= cutoff:
         return False
-    if not re.fullmatch(r'plugins-(backup|clone)-[a-zA-Z0-9_-]{4,64}', path.name):
+    if path.name == 'plugins':
+        if not allow_curated or not curated(path):
+            return False
+    elif not re.fullmatch(r'plugins-(backup|clone)-[a-zA-Z0-9_-]{4,64}', path.name):
         return False
     if not trusted(path.parent / 'plugins') or not (path.parent / 'plugins/.git/HEAD').is_file():
         return False
@@ -67,8 +87,9 @@ def run(request):
                     if not query.exists() or not trusted(query) or not trusted(query/'.tmp'):
                         continue
                     with lock(query/'query.lock'):
-                        for path in (query/'.tmp').iterdir():
-                            if stale(path, time.time()-604800):
+                        # Process abandoned clones before their reference checkout.
+                        for path in sorted((query/'.tmp').iterdir(), key=lambda p: p.name == 'plugins'):
+                            if stale(path, time.time()-604800, request.get('curated') is True):
                                 shutil.rmtree(path)
                                 result['removed'] += 1
                                 if result['removed'] >= 8:

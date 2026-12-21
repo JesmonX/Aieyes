@@ -22,6 +22,20 @@ fn run() -> anyhow::Result<()> {
         return Ok(());
     }
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--agy-subscription") {
+        anyhow::ensure!(args.len() == 3, "Missing AGY subscription");
+        return aieyes_core::agy_orchestrator::subscriptions::turn(
+            std::path::Path::new(&args[1]),
+            &args[2],
+        );
+    }
+    if args.first().is_some_and(|arg| arg == "--agy-orchestrator") {
+        let root = args
+            .get(1)
+            .ok_or_else(|| anyhow::anyhow!("Missing data directory"))?;
+        let status = aieyes_core::agy_orchestrator::launch(std::path::Path::new(root), &args[2..])?;
+        std::process::exit(status.code().unwrap_or(1));
+    }
     if let Some(i) = args.iter().position(|a| a == "--codex-api-key") {
         return aieyes_core::codex_api::key(
             std::path::Path::new(
@@ -75,6 +89,11 @@ fn run() -> anyhow::Result<()> {
         return aieyes_core::update_transport::serve(&root);
     }
     aieyes_core::process::install_query_shutdown_handler();
+    if args.iter().any(|arg| arg == "--optimize-local-storage") {
+        let store = aieyes_core::store::Store::open(&root)?;
+        println!("{}", aieyes_core::optimize_local_storage(&store)?);
+        return Ok(());
+    }
     let mut engine = Engine::open(&root)?;
     if let Some(i) = args.iter().position(|a| a == "--call") {
         let method = args

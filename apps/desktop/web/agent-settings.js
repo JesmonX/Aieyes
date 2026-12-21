@@ -436,6 +436,7 @@
         const shownTypes = quotaTypes.filter(type => !hidden.some(row => row.provider === type.provider && row.id === type.id)).map(type => AieyesI18n.message(type.label));
         body += section('quota-display', AieyesI18n.t("额度显示"), shownTypes.length ? AieyesI18n.t("显示 {0}", shownTypes.join(AieyesI18n.t("、"))) : AieyesI18n.t("全部隐藏"), `<p class="muted tiny">${AieyesI18n.t("应用于此 Agent 的所有账户。隐藏后仍会查询额度。")}</p><div class="quota-display-options">${quotaTypes.map(type => `<label><input type="checkbox" role="switch" data-quota-display="${e(type.id)}" ${hidden.some(row => row.provider === type.provider && row.id === type.id) ? '' : 'checked'} ${state.settingsSaving ? 'disabled' : ''}>${e(AieyesI18n.message(type.label))}</label>`).join('')}</div>`);
       }
+      if (agent.provider === 'antigravity') body += section('orchestrator', 'Orchestrator', AieyesI18n.t("第三方模型"), '<div data-agy-orchestrator></div>');
       const apiProvider = AieyesUI.featureProvider(agent.provider, 'api');
       if (apiProvider) {
         const nativeApiSources = state.settings.sources.filter((s) => s.provider === apiProvider && !s.hostId && !s.subscription && s.machineBinding !== 'unbound');
@@ -730,6 +731,7 @@
   }
   function bind() {
     bindSelector();bindCapabilityMatrix();
+    void window.AgyOrchestrator?.bind();
     document.querySelectorAll('[data-native-api]').forEach((button) => button.onclick = () => nativeApiEditor(button.dataset.nativeApi));
     bindMachineMenus();
     bindStatusActions();

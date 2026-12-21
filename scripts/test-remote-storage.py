@@ -8,6 +8,21 @@ import remote_storage
 
 
 class RemoteStorage(unittest.TestCase):
+    def test_marketplace_requires_new_grant_and_valid_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plugins = Path(tmp) / 'plugins'
+            for name in ('.git', '.agents/plugins', 'plugins'):
+                (plugins / name).mkdir(parents=True)
+            (plugins / '.git/HEAD').touch()
+            manifest = plugins / '.agents/plugins/marketplace.json'
+            manifest.write_text('{"name":"openai-curated","plugins":[]}')
+            cutoff = time.time() + 60
+            self.assertFalse(remote_storage.stale(plugins, cutoff))
+            self.assertTrue(remote_storage.stale(plugins, cutoff, True))
+            self.assertFalse(remote_storage.stale(plugins, time.time()-604800, True))
+            manifest.write_text('{"name":"private","plugins":[]}')
+            self.assertFalse(remote_storage.stale(plugins, cutoff, True))
+
     def test_inactive_only_after_grant(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp).resolve()

@@ -448,6 +448,11 @@ struct AccountsSettingsView: View {
                         }
                     }.id("quota-display")
                 }
+                if provider == "antigravity" {
+                    PersistentSection(key: sectionKey("orchestrator"), title: "Orchestrator", detail: L("第三方模型"), initiallyExpanded: false) {
+                        AgyOrchestratorSection()
+                    }.id("orchestrator")
+                }
                 if let apiProvider = CoreContract.featureProvider(provider ?? "codex", "api") {
                     PersistentSection(key: sectionKey("api"), title: L("API 连接"), detail: apiSummary(apiProvider), initiallyExpanded: false) {
                         if apiProvider == "codex" { CodexAPISettingsSection(model: model) }

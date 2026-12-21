@@ -4,6 +4,7 @@ pub mod accounts;
 pub mod agent_api;
 pub mod agy_auth;
 mod agy_identity;
+pub mod agy_orchestrator;
 pub mod antigravity;
 mod archive;
 pub mod automatic;
@@ -80,6 +81,7 @@ mod sqlite_ro;
 pub mod ssh;
 mod ssh_config;
 mod storage;
+pub use storage::optimize_local_storage;
 pub mod store;
 pub mod subscriptions;
 mod task_history;
@@ -625,6 +627,12 @@ impl Engine {
             | "accounts.cleanup.list"
             | "accounts.deployments.sync" => self.account_call(method, params),
             name if name.starts_with("claudeAuth.") => self.claude_auth_call(name, params),
+            name if name.starts_with("agyOrchestrator.") => agy_orchestrator::call_with_settings(
+                &self.store.root,
+                name,
+                params,
+                &self.store.settings()?,
+            ),
             name if name.starts_with("agyAuth.") => self.agy_auth_call(name, params),
             name if name.starts_with("copilotAuth.") => self.copilot_auth_call(name, params),
             name if name.starts_with("buddyAuth.") => self.buddy_auth_call(name, params),
