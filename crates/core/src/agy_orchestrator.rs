@@ -647,18 +647,29 @@ mod tests {
                 url: "socks5h://127.0.0.1:10808".into(),
             };
             let cmd = node(Path::new("bridge.cjs"), Some(&proxy));
-            let env: std::collections::HashMap<_, _> = cmd.get_envs().collect();
-            assert!(!env.contains_key(OsStr::new("HOME")));
+            let env: Vec<_> = cmd.get_envs().collect();
+            let lookup = |key: &str| {
+                env.iter()
+                    .find(|(name, _)| {
+                        if cfg!(windows) {
+                            name.to_str().is_some_and(|s| s.eq_ignore_ascii_case(key))
+                        } else {
+                            *name == OsStr::new(key)
+                        }
+                    })
+                    .map(|(_, value)| *value)
+            };
+            assert!(lookup("HOME").is_none());
             for key in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY"] {
                 assert_eq!(
-                    env[OsStr::new(key)],
-                    (mode == "custom").then_some(OsStr::new(&proxy.url))
+                    lookup(key),
+                    Some((mode == "custom").then_some(OsStr::new(&proxy.url)))
                 );
             }
             for key in ["NO_PROXY", "no_proxy"] {
                 assert_eq!(
-                    env[OsStr::new(key)],
-                    Some(OsStr::new("localhost,127.0.0.1,::1"))
+                    lookup(key),
+                    Some(Some(OsStr::new("localhost,127.0.0.1,::1")))
                 );
             }
         }

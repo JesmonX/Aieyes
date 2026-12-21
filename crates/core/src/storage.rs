@@ -52,7 +52,11 @@ pub(crate) fn deploy(root: &Path, src: &Path) -> Result<PathBuf> {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let source = stamp(src)?;
-    if let Ok(dest) = stamp(&current)
+    if source
+        .1
+        .elapsed()
+        .is_ok_and(|age| age > std::time::Duration::from_secs(2))
+        && let Ok(dest) = stamp(&current)
         && verified.as_ref() == Some(&(source.clone(), dest))
     {
         return Ok(current);
