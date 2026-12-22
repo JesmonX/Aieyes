@@ -560,7 +560,7 @@ test('memory summary prefers native used memory and supports legacy Linux sample
   const summary = source.slice(source.indexOf('function serverSummary('), source.indexOf('\nfunction ', source.indexOf('function serverSummary(') + 1));
   const context = {
     groups: {memory:'Memory'}, AieyesI18n: {t: text => text},
-    hostDevices: () => [], hostShows: () => false,
+    hostDevices: () => [], hostShows: () => false, gpuVramSummary: () => null, vramBreakdowns: new Map(),
     usedCapacity: (total, available) => total == null || available == null ? null : total - available,
     capacityPercent: (used, total) => used / total * 100,
     capacityPair: (used, total) => used + '/' + total,
