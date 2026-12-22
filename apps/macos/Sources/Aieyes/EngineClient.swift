@@ -20,6 +20,38 @@ final class EngineClient: @unchecked Sendable {
         registryLock.lock(); defer { registryLock.unlock() }
         return !preparingUpdate || method.hasPrefix("operations.") || ["observe", "complete"].contains(CoreContract.updateBehaviors[method] ?? "finish")
     }
+    static func enrichedPath(existing: String?, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String {
+        let files = FileManager.default
+        let nvmRoot = home.appendingPathComponent(".nvm/versions/node")
+        let nvmPaths = ((try? files.contentsOfDirectory(atPath: nvmRoot.path)) ?? [])
+            .filter { $0.hasPrefix("v") }
+            .sorted { $0.compare($1, options: .numeric) == .orderedDescending }
+            .map { nvmRoot.appendingPathComponent($0).appendingPathComponent("bin").path }
+            .filter { files.fileExists(atPath: $0) }
+        let managerPaths = [
+            home.path + "/.volta/bin",
+            home.path + "/.local/share/fnm/aliases/default/bin",
+            home.path + "/Library/Application Support/fnm/aliases/default/bin",
+            home.path + "/.fnm/aliases/default/bin",
+            home.path + "/.local/share/mise/shims",
+            home.path + "/.asdf/shims",
+            home.path + "/.nodenv/shims",
+        ].filter { files.fileExists(atPath: $0) }
+        let basePaths = [
+            home.path + "/.local/bin",
+        ] + nvmPaths + managerPaths + [
+            "/opt/homebrew/bin",
+            "/opt/local/bin",
+            "/usr/local/bin",
+            "/usr/bin",
+            "/bin",
+            "/usr/sbin",
+            "/sbin",
+        ]
+        let inherited = (existing ?? "").split(separator: ":").map(String.init)
+        var seen = Set<String>()
+        return (basePaths + inherited).filter { !$0.isEmpty && seen.insert($0).inserted }.joined(separator: ":")
+    }
     private let queue = DispatchQueue(label: "app.aieyes.engine", qos: .utility)
     private let lifecycle = NSLock()
     private var process: Process?
@@ -58,8 +90,7 @@ final class EngineClient: @unchecked Sendable {
         p.standardInput = stdin; p.standardOutput = stdout; p.standardError = FileHandle.nullDevice
         var environment = ProcessInfo.processInfo.environment
         if environment["AIEYES_DATA_DIR"] == nil, let developmentPath = Bundle.main.object(forInfoDictionaryKey: "AieyesDevelopmentDataDirectory") as? String { environment["AIEYES_DATA_DIR"] = developmentPath }
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        environment["PATH"] = home + "/.local/bin:/opt/homebrew/bin:/opt/local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:" + (environment["PATH"] ?? "")
+        environment["PATH"] = Self.enrichedPath(existing: environment["PATH"])
         p.environment = environment
         try p.run(); process = p; input = stdin.fileHandleForWriting
         let output = stdout.fileHandleForReading

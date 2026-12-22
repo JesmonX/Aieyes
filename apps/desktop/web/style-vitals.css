@@ -19,7 +19,6 @@
 @keyframes vitals-pulse { 0% { opacity: .7; transform: scale(.85); } 70% { opacity: 0; transform: scale(1.35); } 100% { opacity: 0; transform: scale(1.35); } }
 
 @layer styles {
-
 /* --- Tokens: daylight (light) ------------------------------------------- */
 :root[data-style=vitals] {--style-radius-12: 12px;--style-radius-3: 3px;
   --font-ui: "Vitals Inter", "Aieyes HarmonyOS Sans SC", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
@@ -329,7 +328,7 @@ html[data-style=vitals][data-platform=windows] :is(.panel-head, .panel-foot) {
 :root[data-style=vitals][data-surface=panel][data-theme=light] #content > .card:not(.overview-usage):not([data-style-level=danger]) { background: var(--v-tile); box-shadow: var(--v-tile-shadow); }
 
 /* --- Overlays ----------------------------------------------------------- */
-html[data-style=vitals][data-platform=windows] :where(dialog, .win-select-menu, .multi-panel, .refresh-menu, .theme-menu-body, .panel-menu, .panel-more-menu, #token-popover, .hint, #heat-tooltip) {
+html[data-style=vitals][data-platform=windows] :where(dialog, .win-select-menu, .multi-panel, .refresh-menu, .theme-menu-body, .panel-menu, .panel-more-menu, #token-popover, .hint, #heat-tooltip,#vram-user-tooltip) {
   border-color: var(--v-edge-strong);
 }
 

@@ -104,7 +104,7 @@ pub(super) fn status_meta(dir: &Path, sub_id: &str) -> Value {
 
 fn run_helper_sync(proxy: Option<&ProxyConfig>, payload: Value) -> Result<Value> {
     let tmp = extract_assets()?;
-    let mut child = node(&tmp.path().join("siwc-helper.cjs"), proxy)
+    let mut child = node(&tmp.path().join("siwc-helper.cjs"), proxy)?
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -224,7 +224,7 @@ pub(super) fn start_login(
     }
     let key = master_key(true)?.context("系统凭据库不可用")?;
     let tmp = extract_assets()?;
-    let mut child = node(&tmp.path().join("siwc-helper.cjs"), proxy)
+    let mut child = node(&tmp.path().join("siwc-helper.cjs"), proxy)?
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

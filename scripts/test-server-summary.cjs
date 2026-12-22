@@ -7,9 +7,9 @@ function fixture(){
   const host={id:'summary-host',name:'多卡训练服务器',target:'fixture.invalid',enabled:true,metrics:['cpu','memory','gpu','network','filesystems'],devices:[],details:['uptime','cpuTimes','memoryCache','swap','gpuMemory','gpuThermals','networkTotals','networkErrors','fsAvailable','fsType','inodes']};
   const sample={timestamp:Date.now()/1000,uptime:90061,load:[1,2,3],errors:{},cpu:[{id:'cpu',utilization:0},{id:'cpu0',utilization:75}],memory:{total:32*GiB,available:24*GiB,cached:GiB,buffers:0,swapTotal:0,swapFree:0},gpu:[
     {id:'0',name:'NVIDIA RTX 4090',utilization:0,memoryUsedMiB:0,memoryTotalMiB:24576,temperature:35,powerWatts:20},
-    {id:'1',name:'NVIDIA A100 80GB PCIe',utilization:87,memoryUsedMiB:61440,memoryTotalMiB:81920,temperature:68,powerWatts:270},
+    {id:'1',name:'NVIDIA A100 80GB PCIe',utilization:87,memoryUsedMiB:61440,memoryTotalMiB:81920,memoryUsers:[{user:"alice",memoryUsedMiB:40960},{user:"bob",memoryUsedMiB:16384}],temperature:68,powerWatts:270},
     {id:'2',name:'缺失读数的显卡',utilization:null,memoryUsedMiB:null,memoryTotalMiB:0},
-    {id:'3',name:'NVIDIA RTX 4090',utilization:30,memoryUsedMiB:4096,memoryTotalMiB:24576},
+    {id:'3',name:'NVIDIA RTX 4090',utilization:30,memoryUsedMiB:4096,memoryTotalMiB:24576,memoryUsers:[{user:"bob",memoryUsedMiB:4096}]},
   ],filesystems:[{id:'/',used:25*GiB,total:100*GiB,available:75*GiB,type:'ext4'},{id:'/data',used:0,total:GiB,available:GiB},{id:'/missing',used:null,total:0}],network:[{id:'eth0',rxBytes:3*GiB,txBytes:GiB,rxBytesPerSecond:1024,txBytesPerSecond:2048},{id:'ib0',rxBytes:9*GiB,txBytes:0}]};
   window.serverFixture={host,sample,settings:{accounts:[],sources:[],hosts:[host],proxy:{mode:'system',url:''},modelMappings:{},refreshSeconds:300,serverRefreshSeconds:10}};
   const summary={tokens:{input:0,output:0,cacheRead:0,cacheWrite:0},total:0,cost:0,pricedTokens:0,events:0};
@@ -53,6 +53,65 @@ function fixture(){
    assert.equal(await summary.locator('.server-network-rates > div').count(),1);
    assert.match(await summary.locator('.server-network-rates').textContent(),/eth0/);
    assert.equal(await summary.locator('[data-network-total]').count(),0);
+   assert.equal(await summary.locator('.server-gpu-legend').count(),0);
+   assert.deepEqual(await summary.locator('[data-gpu="1"] .vram-user-label').allTextContents(),['alice','bob']);
+   assert.deepEqual(await summary.locator('[data-gpu="3"] .vram-user-label').allTextContents(),['bob']);
+   function labelLayout(el) {
+        const labels=[...el.querySelectorAll('.vram-user-label')];
+        const aligned=labels.every(label=>{
+          const strip=label.closest('.server-resource-strip');
+          const part=[...strip.querySelectorAll('i[data-vram-user]')].find(n=>n.dataset.vramUser===label.dataset.vramUser);
+          const r=label.getBoundingClientRect(),bar=part.getBoundingClientRect(),next=label.nextElementSibling?.getBoundingClientRect();
+          const name=label.querySelector('.vram-user-name'),dot=label.querySelector('.vram-user-dot'),bounds=strip.getBoundingClientRect();
+          return r.top>=bar.bottom && r.height>=14 && (!next || r.bottom<=next.top+1 || r.right<=next.left+1)
+            && r.left>=bounds.left-1 && r.right<=bounds.right+1 && label.scrollWidth<=label.clientWidth+1
+            && name.clientWidth>0 && name.scrollWidth<=name.clientWidth+1 && dot.getBoundingClientRect().width>=5.9
+            && getComputedStyle(dot).backgroundColor===getComputedStyle(part).backgroundColor;
+        });
+        const colors=sel=>[...el.querySelectorAll(sel)].map(e=>getComputedStyle(e).backgroundColor);
+        return {aligned,first:colors('[data-gpu="1"] .resource-bar-segmented i'),second:colors('[data-gpu="3"] .resource-bar-segmented i')};
+   }
+   const tip=page.locator('#vram-user-tooltip'), gpuList=summary.locator('.server-gpu-list');
+   const bob=summary.locator('[data-gpu="1"] i[data-vram-user="user:bob"]');
+   const otherSegment=summary.locator('[data-gpu="1"] i[data-vram-user="other"]');
+   const rows=()=>tip.locator('.vram-tip-row').evaluateAll(es=>es.map(e=>[...e.children].map(c=>c.textContent)));
+   const firstRow=['GPU 1','16.0 GiB','20.0%'], secondRow=['GPU 3','4.0 GiB','16.7%'];
+   async function checkBob(filtered=false) {
+     await bob.hover();
+     assert.equal(await gpuList.getAttribute('data-vram-highlighting'),'true');
+     assert.deepEqual(await gpuList.locator('[data-vram-match=true]').evaluateAll(es=>es.map(e=>[e.dataset.vramGpu,e.dataset.vramUser,e.tagName])),
+       (filtered?['1']:['1','3']).flatMap(id=>['I','SPAN'].map(tag=>[id,'user:bob',tag])));
+     assert(await tip.evaluate(el=>el.matches(':popover-open')&&el.dataset.show==='true'));
+     assert.equal(await tip.locator('.vram-tip-user').textContent(),'bob');
+     assert.equal(await tip.locator('.vram-tip-total').textContent(),filtered?'16.0 GiB':'20.0 GiB');
+     assert.deepEqual(await rows(),filtered?[firstRow]:[firstRow,secondRow]);
+     assert.equal(await tip.locator('[data-current=true] > span:first-child').textContent(),'GPU 1');
+     assert(await tip.evaluate(el=>{const r=el.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&el.scrollWidth<=el.clientWidth+1;}));
+   }
+   async function clearHover() {
+     await page.mouse.move(1,1);
+     assert.equal(await gpuList.getAttribute('data-vram-highlighting'),null);
+     assert.equal(await gpuList.locator('[data-vram-match]').count(),0);
+     assert(await tip.isHidden());
+   }
+   const bar = summary.locator('[data-gpu="1"] .resource-bar-segmented');
+   assert.equal(await bar.getAttribute('aria-valuenow'),'75');
+   assert.deepEqual(await bar.locator('i').evaluateAll(es=>es.map(e=>e.style.width)),['50%','20%','5%']);
+   assert.match(await bar.getAttribute('aria-label'),/alice.*40.0 GiB/);
+   assert.equal(await summary.locator('[data-gpu="0"] .resource-bar-segmented').count(),0);
+   const cases=await page.evaluate(()=>{
+     const gpu={id:'0',memoryTotalMiB:46068,memoryUsedMiB:1000,memoryUsers:[{user:'<alice>',memoryUsedMiB:1200},{user:'bob',memoryUsedMiB:800}]};
+     const test=(data,flag=false)=>{
+       const el=document.createElement('div');
+       el.innerHTML=serverSummary({metrics:['gpu'],details:['gpuMemory']},{gpu:[{...gpu,...data}],highVramHost:flag});
+       return [...el.querySelectorAll('.vram-user-label')].map(n=>n.textContent);
+     };
+     const ratio=gpuVramSummary({},[gpu],[gpu],true).byGPU.get('0').map(s=>Math.round(s.fraction*46068));
+     return [test({}),test({memoryTotalMiB:24576}),test({memoryTotalMiB:24576},true),test({memoryUsedMiB:0}),test({memoryUsers:null}),
+       test({memoryUsedMiB:2255}),test({memoryUsedMiB:2256}),test({memoryUsedMiB:40000,memoryUsers:[{user:'bob',memoryUsedMiB:39500}]}),ratio];
+   });
+   const users=['<alice>','bob'];
+   assert.deepEqual(cases,[users,[],users,[],[],users,users,['bob'],[600,400]]);
    // A viewport can shrink before the observer updates its column preference.
    await page.setViewportSize({width:panel?360:640,height:800});
    const staleOverflow=await summary.evaluate(el=>{
@@ -76,6 +135,31 @@ function fixture(){
      assert.deepEqual(overflow,[],`${surface} ${width} ${theme} has overflowing resources`);
      for(const language of ['en','zh-CN']){
       await page.evaluate(language=>setLanguage(language),language);
+      assert.equal(await summary.locator('.server-gpu-legend').count(),0);
+      const visibleFills=await summary.locator('.resource-bar-segmented > i').evaluateAll(es=>es.map(e=>{
+        const rect=e.getBoundingClientRect();return rect.height>=3.5 && rect.width>0;
+      }));
+      assert.deepEqual(visibleFills,[true,true,true,true],`${surface} ${width} ${theme} ${language}: VRAM segments have visible area`);
+      const layout=await summary.evaluate(labelLayout);
+      assert(layout.aligned,`${surface} ${width}: ordered color labels fit below the bar`);
+      assert.equal(layout.first[1],layout.second[0]);assert.equal(new Set(layout.first).size,3);
+      if(width===(panel?360:1120)) {
+        await otherSegment.hover();
+        assert.equal(await tip.locator('.vram-tip-user').textContent(),language==='en'?'Other':'其他');
+        assert.deepEqual(await rows(),[['GPU 1','4.0 GiB','5.0%']]);
+        await checkBob();
+        if(language==='zh-CN') {
+          await page.waitForFunction(()=>getComputedStyle(document.querySelector('i[data-vram-match=true]')).transform!=='none' && +getComputedStyle(document.querySelector('i[data-vram-user="user:alice"]')).opacity<0.25);
+          await page.screenshot({path:path.join(out,`${surface}-${width}-${theme}-hover.png`),animations:'disabled'});
+          await page.evaluate(()=>{state.hosts[0].sample.gpu[3].memoryUsers[0].memoryUsedMiB=2048;renderServers();});
+          assert.deepEqual(await rows(),[firstRow,['GPU 3','2.0 GiB','8.3%']]);
+          assert.equal(await gpuList.locator('i[data-vram-match=true]').count(),2);
+          await page.evaluate(()=>{state.hosts[0].sample.gpu[3].memoryUsers[0].memoryUsedMiB=4096;renderServers();});
+          await summary.locator('[data-gpu="3"] .vram-user-label').hover();
+          assert.equal(await tip.locator('[data-current=true] > span:first-child').textContent(),'GPU 3');
+        }
+        await clearHover();
+      }
       for(const highLoad of [false,true]){
        await page.evaluate(high=>{state.hosts[0].sample.memory.available=high?0:serverFixture.sample.memory.available;renderServers();},highLoad);
        const headings=await summary.locator('.server-system-metrics .resource-block > .between').evaluateAll(es=>es.map(e=>{
@@ -103,6 +187,29 @@ function fixture(){
      await page.screenshot({path:path.join(out,`${surface}-${width}-${theme}.png`),fullPage:true});
     }
    }
+   // A 4% segment cannot fit the username within its own pixels. Adjacent labels wrap as units.
+   await page.evaluate(()=>{
+     const gpu=state.hosts[0].sample.gpu[1];
+     gpu.memoryUsers=[{user:'wangxiaoming_lab',memoryUsedMiB:3277},{user:'alice',memoryUsedMiB:3072},
+       {user:'research_engineering',memoryUsedMiB:2048},{user:'training_cluster',memoryUsedMiB:1024}];
+     gpu.memoryUsedMiB=gpu.memoryUsers.reduce((sum,row)=>sum+row.memoryUsedMiB,0);
+     renderServers();
+   });
+   const longCard=summary.locator('[data-gpu="1"]');
+   await longCard.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+   await longCard.screenshot({path:path.join(out,`${surface}-long-users.png`),animations:'disabled'});
+   assert.deepEqual(await longCard.locator('.vram-user-name').allTextContents(),['wangxiaoming_lab','alice','research_engineering','training_cluster']);
+   assert((await summary.evaluate(labelLayout)).aligned,`${surface}: long usernames fit and dots match even for short segments`);
+   assert(await longCard.evaluate(el=>{
+     const labels=el.querySelectorAll('.vram-user-label'),part=el.querySelector('i[data-vram-user]');
+     return Math.abs(parseFloat(part.style.width)-4)<0.01 && labels[0].clientWidth>part.clientWidth
+       && labels[3].getBoundingClientRect().top>labels[0].getBoundingClientRect().top && el.scrollWidth<=el.clientWidth+1;
+   }),`${surface}: small VRAM share does not constrain the label, and extra labels wrap`);
+   await longCard.locator('.vram-user-dot').first().hover();
+   assert.equal(await tip.locator('.vram-tip-user').textContent(),'wangxiaoming_lab');
+   assert.equal(await tip.locator('.vram-tip-pct').textContent(),'4.0%');
+   await clearHover();
+   await page.evaluate(()=>{state.hosts[0].sample.gpu[1]=structuredClone(serverFixture.sample.gpu[1]);renderServers();});
    await card.locator('.server-more > summary').click();assert.equal(await card.locator('.server-more').evaluate(el=>el.open),true);
    assert.equal(await card.locator('.resource-block').count(),2,'Opening keeps exactly one resource overview');
    assert.equal(await card.locator('[data-metric="summary-host:gpu"] .resource-bar').count(),0);
@@ -125,11 +232,14 @@ function fixture(){
    assert.deepEqual(await card.locator('[data-gpu]').evaluateAll(es=>es.map(e=>e.dataset.gpu)),['1']);
    assert.deepEqual(await card.locator('[data-filesystem]').evaluateAll(es=>es.map(e=>e.dataset.filesystem)),['/data']);
    assert.match(await summary.locator('.server-network-rates').textContent(),/ib0/);
+   await checkBob(true);await clearHover();
+   await bob.focus();assert.deepEqual(await rows(),[firstRow]);await page.keyboard.press('Escape');assert(await tip.isHidden());
    assert.equal(await card.locator('[data-network-total]').count(),0);
    assert.equal(await summary.locator('.server-system-metrics .resource-block').count(),2,'CPU total survives core filtering');
    await page.evaluate(()=>{state.settings.hosts[0].details=[];renderServers();});
    assert.equal(await summary.locator('[data-host-uptime],[data-network-total]').count(),0);
    assert.equal(await summary.locator('[data-gpu] .server-resource-strip').count(),1);
+   assert.equal(await summary.locator('.server-gpu-legend,.resource-bar-segmented').count(),0);
    await page.evaluate(()=>{state.settings.hosts[0].details=['uptime'];state.settings.hosts[0].metrics=[];renderServers();});
    assert.equal(await summary.locator('.resource-block').count(),0);assert.equal(await summary.locator('[data-host-uptime]').count(),1);
    await page.evaluate(()=>{state.settings.hosts[0]={...structuredClone(serverFixture.host),details:null,devices:[]};state.hosts[0].sample={...structuredClone(serverFixture.sample),gpu:[],memory:{total:0,available:0}};renderServers();});

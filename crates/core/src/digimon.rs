@@ -446,8 +446,7 @@ impl StageSpec {
     }
 }
 
-/// Cumulative token thresholds shared by every evolution line.
-///   0 -> 150M -> 500M -> 1.25B -> 2.75B -> 5B -> 7.5B
+/// Omnimon accumulates tokens independently after both prerequisite Megas.
 const OMEGAMON_STAGES: &[StageSpec] = &[
     StageSpec {
         index: 0,
@@ -477,7 +476,7 @@ const OMEGAMON_STAGES: &[StageSpec] = &[
         name_en: "Omnimon Alter-S",
         level: "究极体",
         level_en: "Mega",
-        threshold: 1_000_000_000,
+        threshold: 600_000_000,
         accent_hex: "#DE3347",
         working: "加鲁鲁剑",
         working_en: "Garuru Sword",
@@ -497,7 +496,7 @@ const OMEGAMON_STAGES: &[StageSpec] = &[
         name_en: "Omnimon Merciful Mode",
         level: "究极体",
         level_en: "Mega",
-        threshold: 2_000_000_000,
+        threshold: 1_200_000_000,
         accent_hex: "#38BDF8",
         working: "虞玲刀",
         working_en: "Grey Tou",
@@ -540,7 +539,7 @@ const AGUMON_STAGES: &[StageSpec] = &[
         name_en: "Koromon",
         level: "幼年期Ⅱ",
         level_en: "Baby II",
-        threshold: 150_000_000,
+        threshold: 90_000_000,
         accent_hex: "#F472B6",
         working: "泡泡",
         working_en: "Bubble Blow",
@@ -556,7 +555,7 @@ const AGUMON_STAGES: &[StageSpec] = &[
         name_en: "Agumon",
         level: "成长期",
         level_en: "Rookie",
-        threshold: 500_000_000,
+        threshold: 300_000_000,
         accent_hex: "#F59E0B",
         working: "小型火焰",
         working_en: "Baby Flame",
@@ -572,7 +571,7 @@ const AGUMON_STAGES: &[StageSpec] = &[
         name_en: "Greymon",
         level: "成熟期",
         level_en: "Champion",
-        threshold: 1_250_000_000,
+        threshold: 750_000_000,
         accent_hex: "#EA580C",
         working: "超级火焰",
         working_en: "Mega Flame",
@@ -588,7 +587,7 @@ const AGUMON_STAGES: &[StageSpec] = &[
         name_en: "MetalGreymon",
         level: "完全体",
         level_en: "Ultimate",
-        threshold: 2_750_000_000,
+        threshold: 1_650_000_000,
         accent_hex: "#8B5CF6",
         working: "千兆破坏炮",
         working_en: "Giga Destroyer",
@@ -604,7 +603,7 @@ const AGUMON_STAGES: &[StageSpec] = &[
         name_en: "WarGreymon",
         level: "究极体",
         level_en: "Mega",
-        threshold: 5_000_000_000,
+        threshold: 3_000_000_000,
         accent_hex: "#EAB308",
         working: "盖亚能量炮",
         working_en: "Gaia Force",
@@ -626,7 +625,7 @@ const AGUMON_STAGES: &[StageSpec] = &[
         name_en: "WarGreymon X",
         level: "究极体",
         level_en: "Mega",
-        threshold: 7_500_000_000,
+        threshold: 4_500_000_000,
         accent_hex: "#0EA5E9",
         working: "盖亚能量炮 ZERO",
         working_en: "Gaia Force ZERO",
@@ -1040,8 +1039,8 @@ fn available_lines(config: &DigimonConfig, dev_mode: bool) -> Vec<DigimonLineSum
         },
         DigimonLineSummary {
             id: "omegamon".into(), name: "奥米加兽".into(), name_en: "Omnimon".into(),
-            description: "亚古兽、加布兽均达到究极体后可开启奥米加兽，无需 X 抗体。单独培养至 1B 解锁 AS，2B 解锁慈悲形态。".into(),
-            description_en: "Reach Mega with both Agumon and Gabumon. No X Antibody required. Train Omnimon to 1B for Alter-S and 2B for Merciful Mode.".into(),
+            description: "亚古兽、加布兽均达到究极体后可开启奥米加兽，无需 X 抗体。单独培养至 600M 解锁 AS，1.2B 解锁慈悲形态。".into(),
+            description_en: "Reach Mega with both Agumon and Gabumon. No X Antibody required. Train Omnimon to 600M for Alter-S and 1.2B for Merciful Mode.".into(),
             state: config.line_state("omegamon", dev_mode),
         },
     ]
@@ -2158,21 +2157,21 @@ mod tests {
     use crate::usage;
 
     #[test]
-    fn evolution_curve_scales_from_easy_to_hard_up_to_7_5b() {
+    fn evolution_curve_scales_from_easy_to_hard_up_to_4_5b() {
         assert_eq!(stage_index_for_tokens(0), 0);
-        assert_eq!(stage_index_for_tokens(149_999_999), 0);
-        assert_eq!(stage_index_for_tokens(150_000_000), 1);
-        assert_eq!(stage_index_for_tokens(499_999_999), 1);
-        assert_eq!(stage_index_for_tokens(500_000_000), 2);
-        assert_eq!(stage_index_for_tokens(1_249_999_999), 2);
-        assert_eq!(stage_index_for_tokens(1_250_000_000), 3);
-        assert_eq!(stage_index_for_tokens(2_749_999_999), 3);
-        assert_eq!(stage_index_for_tokens(2_750_000_000), 4);
-        assert_eq!(stage_index_for_tokens(4_999_999_999), 4);
-        assert_eq!(stage_index_for_tokens(5_000_000_000), 5);
-        assert_eq!(stage_index_for_tokens(7_499_999_999), 5);
+        assert_eq!(stage_index_for_tokens(89_999_999), 0);
+        assert_eq!(stage_index_for_tokens(90_000_000), 1);
+        assert_eq!(stage_index_for_tokens(299_999_999), 1);
+        assert_eq!(stage_index_for_tokens(300_000_000), 2);
+        assert_eq!(stage_index_for_tokens(749_999_999), 2);
+        assert_eq!(stage_index_for_tokens(750_000_000), 3);
+        assert_eq!(stage_index_for_tokens(1_649_999_999), 3);
+        assert_eq!(stage_index_for_tokens(1_650_000_000), 4);
+        assert_eq!(stage_index_for_tokens(2_999_999_999), 4);
+        assert_eq!(stage_index_for_tokens(3_000_000_000), 5);
+        assert_eq!(stage_index_for_tokens(4_499_999_999), 5);
+        assert_eq!(stage_index_for_tokens(4_500_000_000), 6);
         assert_eq!(stage_index_for_tokens(7_500_000_000), 6);
-        assert_eq!(stage_index_for_tokens(12_500_000_000), 6);
 
         // Strictly increasing deltas between consecutive stages (easy -> hard).
         let deltas: Vec<u64> = AGUMON_STAGES
@@ -2182,12 +2181,12 @@ mod tests {
         assert_eq!(
             deltas,
             vec![
-                150_000_000,
-                350_000_000,
-                750_000_000,
-                1_500_000_000,
-                2_250_000_000,
-                2_500_000_000
+                90_000_000,
+                210_000_000,
+                450_000_000,
+                900_000_000,
+                1_350_000_000,
+                1_500_000_000
             ]
         );
         assert!(deltas.windows(2).all(|w| w[1] > w[0]));
@@ -2197,11 +2196,11 @@ mod tests {
             evolved_stage: Some(3),
             ..Default::default()
         };
-        let mid_greymon = build_status(&cfg_greymon, 2_000_000_000).unwrap();
+        let mid_greymon = build_status(&cfg_greymon, 1_200_000_000).unwrap();
         assert_eq!(mid_greymon.stage_id, "greymon");
         assert!((mid_greymon.progress - 0.5).abs() < 1e-6);
         assert_eq!(mid_greymon.next_stage_name.as_deref(), Some("机械暴龙兽"));
-        assert_eq!(mid_greymon.tokens_to_next, 750_000_000);
+        assert_eq!(mid_greymon.tokens_to_next, 450_000_000);
         assert!(!mid_greymon.can_evolve);
 
         let cfg_mega = DigimonConfig {
@@ -2209,15 +2208,15 @@ mod tests {
             evolved_stage: Some(5),
             ..Default::default()
         };
-        let mid_mega = build_status(&cfg_mega, 6_250_000_000).unwrap();
+        let mid_mega = build_status(&cfg_mega, 3_750_000_000).unwrap();
         assert_eq!(mid_mega.stage_id, "wargreymon");
         assert!(!mid_mega.is_max_stage);
         assert!((mid_mega.progress - 0.5).abs() < 1e-6);
-        assert_eq!(mid_mega.next_threshold, Some(7_500_000_000));
+        assert_eq!(mid_mega.next_threshold, Some(4_500_000_000));
         assert_eq!(mid_mega.next_stage_name.as_deref(), Some("战斗暴龙兽X"));
         assert!(!mid_mega.can_evolve);
 
-        let ready_mega_x = build_status(&cfg_mega, 7_500_000_000).unwrap();
+        let ready_mega_x = build_status(&cfg_mega, 4_500_000_000).unwrap();
         assert!(ready_mega_x.can_evolve);
         assert_eq!(ready_mega_x.evolve_target_stage_index, Some(6));
         assert_eq!(
@@ -2230,7 +2229,7 @@ mod tests {
             evolved_stage: Some(6),
             ..Default::default()
         };
-        let mega_x = build_status(&cfg_mega_x, 9_250_000_000).unwrap();
+        let mega_x = build_status(&cfg_mega_x, 5_550_000_000).unwrap();
         assert_eq!(mega_x.stage_id, "wargreymon-x");
         assert!(mega_x.is_max_stage);
         assert_eq!(mega_x.progress, 1.0);
@@ -2407,7 +2406,7 @@ mod tests {
         usage("old", 10_000_000_000);
         let start = configure(json!({"trainingLineId":"omegamon"})).unwrap();
         assert_eq!(start["digimon"]["trainingTokens"], 0);
-        usage("almost", 999_999_999);
+        usage("almost", 599_999_999);
         assert!(!status(&store).unwrap().training_can_evolve);
         usage("first", 1);
         assert!(status(&store).unwrap().training_can_evolve);
@@ -2417,7 +2416,7 @@ mod tests {
         assert!(configure_with_dev(&store, &json!({"previewStage":3}), true).is_err());
         let evolve = || evolve_with_dev(&store, &json!({}), false);
         assert_eq!(evolve().unwrap()["digimon"]["stageId"], "omegamon-alter-s");
-        usage("second-almost", 999_999_999);
+        usage("second-almost", 599_999_999);
         assert!(evolve().is_err());
         usage("second", 1);
         assert_eq!(evolve().unwrap()["digimon"]["stageId"], "omegamon-merciful");
@@ -2680,16 +2679,16 @@ mod tests {
         insert("ev-backfill", started_at - 10, 400_000_000, 0, 0);
         assert_eq!(status(&store).unwrap().lifetime_tokens, 0);
 
-        // Consume 1.2B tokens (crossing BOTH Koromon 150M and Agumon 500M) without clicking Evolve yet.
+        // Consume 720M tokens (crossing both Koromon at 90M and Agumon at 300M) without clicking Evolve yet.
         insert(
             "ev-new-1",
             started_at,
-            600_000_000,
-            300_000_000,
-            300_000_000,
+            360_000_000,
+            180_000_000,
+            180_000_000,
         );
         let ready = status(&store).unwrap();
-        assert_eq!(ready.lifetime_tokens, 1_200_000_000);
+        assert_eq!(ready.lifetime_tokens, 720_000_000);
         // Pet stays at Botamon until user clicks Evolve, with can_evolve = true & overflow tracked!
         assert_eq!(ready.stage_id, "botamon");
         assert_eq!(ready.evolved_stage_index, 0);
@@ -2698,7 +2697,7 @@ mod tests {
         assert_eq!(ready.pending_evolutions, 2);
         assert_eq!(ready.evolve_target_stage_index, Some(1));
         assert_eq!(ready.evolve_target_stage_id.as_deref(), Some("koromon"));
-        assert_eq!(ready.overflow_tokens, 1_050_000_000);
+        assert_eq!(ready.overflow_tokens, 630_000_000);
         assert_eq!(ready.progress, 1.0);
 
         // First evolve: Botamon (0) -> Koromon (1), step-by-step; overflow tokens carry over so Agumon (2) is immediately ready too.
@@ -2713,9 +2712,9 @@ mod tests {
         assert_eq!(step1["digimon"]["canEvolve"], true);
         assert_eq!(step1["digimon"]["pendingEvolutions"], 1);
         assert_eq!(step1["digimon"]["evolveTargetStageIndex"], 2);
-        assert_eq!(step1["digimon"]["overflowTokens"], 700_000_000);
+        assert_eq!(step1["digimon"]["overflowTokens"], 420_000_000);
 
-        // Second evolve: Koromon (1) -> Agumon (2); the 700M overflow tokens count directly toward Greymon (1.25B)!
+        // Second evolve: Koromon (1) -> Agumon (2); the 420M overflow tokens count directly toward Greymon (750M)!
         let step2 = evolve_with_dev(&store, &json!({}), false).unwrap();
         assert_eq!(step2["evolvedFromStageIndex"], 1);
         assert_eq!(step2["evolvedToStageIndex"], 2);
@@ -2723,8 +2722,8 @@ mod tests {
         assert_eq!(step2["digimon"]["evolvedStageIndex"], 2);
         assert_eq!(step2["digimon"]["canEvolve"], false);
         assert_eq!(step2["digimon"]["pendingEvolutions"], 0);
-        assert_eq!(step2["digimon"]["tokensInStage"], 700_000_000);
-        assert_eq!(step2["digimon"]["tokensToNext"], 50_000_000);
+        assert_eq!(step2["digimon"]["tokensInStage"], 420_000_000);
+        assert_eq!(step2["digimon"]["tokensToNext"], 30_000_000);
 
         // Locked stage selection is rejected; switching among evolved stages works without
         // mutating evolution progress.
@@ -2746,7 +2745,7 @@ mod tests {
         assert_eq!(disabled["selection"]["pet"]["id"], "yuexinmiao1");
         let reenabled = configure(&store, &json!({"enabled": true})).unwrap();
         assert_eq!(reenabled["digimon"]["startedAt"], started_at);
-        assert_eq!(reenabled["digimon"]["lifetimeTokens"], 1_200_000_000);
+        assert_eq!(reenabled["digimon"]["lifetimeTokens"], 720_000_000);
         assert_eq!(reenabled["digimon"]["stageId"], "agumon");
         assert_eq!(reenabled["digimon"]["evolvedStageIndex"], 2);
     }

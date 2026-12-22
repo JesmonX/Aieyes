@@ -690,7 +690,7 @@ input[name=port]::-webkit-inner-spin-button,input[name=port]::-webkit-outer-spin
 .server-gpu-title > strong { flex-shrink:0; }
 .server-gpu-title > span { color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
 /* Utilization keeps its whole label; memory takes the rest and wraps below when the card is narrow. */
-.server-gpu-metrics { display:flex; flex-wrap:wrap; gap:6px 12px; }
+.server-gpu-metrics { display:flex; align-items:flex-start; flex-wrap:wrap; gap:6px 12px; }
 .server-gpu-metrics > .server-resource-strip:first-child { flex:0 0 auto; min-width:max(80px,max-content); }
 .server-gpu-metrics > .server-resource-strip:first-child .resource-strip-heading > span { overflow:visible; }
 .server-gpu-metrics > .server-resource-strip + .server-resource-strip { flex:1 1 180px; }
@@ -788,6 +788,43 @@ html[data-theme=dark] .provider-mark .provider-dark { display:block; }
 .resource-strip-heading > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
 .resource-strip-heading > strong { margin-left:auto; white-space:nowrap; font-size:var(--font-caption); font-weight:var(--weight-medium); font-variant-numeric:tabular-nums; }
 .server-resource-strip .resource-bar { margin:0; height:4px; }
+/* Segments and the labels below use the same offsets in the GPU's full capacity. */
+.resource-bar-segmented { position:relative; display:block; overflow:visible; }
+.server-resource-strip .resource-bar-segmented { height:6px; }
+.resource-bar-segmented > i {
+  position:absolute; top:0; bottom:0; box-sizing:border-box; min-width:2px; max-width:100%;
+  background:var(--gpu-user-color,var(--faint)); border-radius:var(--radius-chart); box-shadow:inset -1px 0 0 var(--solid); cursor:default;
+  transition:opacity var(--t-base) var(--ease), transform var(--t-base) var(--ease), width var(--t-slow) var(--ease-soft), left var(--t-slow) var(--ease-soft);
+}
+.resource-bar-segmented > i:first-child { border-top-left-radius:var(--radius-pill); border-bottom-left-radius:var(--radius-pill); }
+.resource-bar-segmented > i:last-child { box-shadow:none; }
+.resource-bar-segmented > i::before { content:""; position:absolute; inset:-6px 0; }
+.vram-user-labels { display:flex; flex-wrap:wrap; gap:3px 10px; margin-top:4px; min-width:0; }
+.vram-user-label { display:inline-flex; align-items:center; gap:4px; max-width:100%; min-width:0; font-size:var(--font-caption); line-height:1.3; color:var(--muted); cursor:default; transition:opacity var(--t-base) var(--ease), color var(--t-base) var(--ease); }
+.vram-user-dot { flex:none; width:6px; height:6px; border-radius:50%; background:var(--gpu-user-color,var(--faint)); transition:transform var(--t-base) var(--ease); }
+.vram-user-name { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.server-gpu-list[data-vram-highlighting=true] .resource-bar-segmented > i:not([data-vram-match=true]) { opacity:.22; filter:saturate(.35); }
+.server-gpu-list[data-vram-highlighting=true] .resource-bar-segmented > i[data-vram-match=true] { opacity:1; transform:scaleY(1.55); box-shadow:0 0 0 1px var(--solid), 0 0 0 2.5px var(--gpu-user-color,var(--accent)); z-index:2; }
+.server-gpu-list[data-vram-highlighting=true] .vram-user-label:not([data-vram-match=true]) { opacity:.28; }
+.server-gpu-list[data-vram-highlighting=true] .vram-user-label[data-vram-match=true] { color:var(--ink); font-weight:var(--weight-medium); opacity:1; }
+.server-gpu-list[data-vram-highlighting=true] .vram-user-label[data-vram-match=true] .vram-user-dot { transform:scale(1.25); }
+#vram-user-tooltip {
+  position:fixed; inset:auto; margin:0; padding:10px 12px; min-width:min(210px,calc(100vw - 20px)); max-width:min(260px,calc(100vw - 20px)); max-height:calc(100vh - 20px); box-sizing:border-box; z-index:200;
+  border:1px solid var(--card-border); border-radius:var(--radius-overlay); background:var(--solid); color:var(--ink); box-shadow:var(--shadow); pointer-events:none;
+  font-size:var(--font-caption); font-variant-numeric:tabular-nums; opacity:0; transform:translateY(4px) scale(.98);
+  transition:opacity var(--t-base) var(--ease), transform var(--t-base) var(--ease);
+}
+#vram-user-tooltip[data-side=bottom] { transform:translateY(-4px) scale(.98); }
+#vram-user-tooltip[data-show=true] { opacity:1; transform:none; }
+.vram-tip-head { display:flex; align-items:center; gap:6px; }
+.vram-tip-dot { flex:none; width:var(--chart-legend-dot); height:var(--chart-legend-dot); border-radius:50%; background:var(--gpu-user-color,var(--faint)); }
+.vram-tip-user { min-width:0; overflow-wrap:anywhere; font-size:var(--font-entry); }
+.vram-tip-total { flex:none; margin-left:auto; color:var(--muted); }
+.vram-tip-rows { display:grid; gap:3px; margin-top:7px; padding-top:7px; border-top:1px solid var(--border); }
+.vram-tip-row { display:grid; grid-template-columns:minmax(48px,1fr) auto minmax(44px,auto); align-items:baseline; gap:8px; padding:2px 5px; border-radius:var(--radius-control); overflow-wrap:anywhere; }
+.vram-tip-row[data-current=true] { background:color-mix(in srgb,var(--gpu-user-color,var(--accent)) 14%,transparent); font-weight:var(--weight-medium); }
+.vram-tip-pct { text-align:right; color:var(--muted); }
+.vram-tip-row[data-current=true] .vram-tip-pct { color:var(--ink); }
 .server-filesystem-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr)); gap:9px 16px; margin-top:6px; }
 .server-filesystem-list > div { min-width:0; }
 .quota-content .estimate-entry { display:flex; width:100%; gap:5px; min-height:30px; margin:0; font-size:var(--font-entry); line-height:max(var(--line-secondary),1.285em); border:0; background:none; box-shadow:none; padding:0; }
@@ -976,13 +1013,14 @@ body:not([data-platform=windows]):not([data-platform=linux]) .font-notice { disp
 @supports selector(::details-content) { @media (prefers-reduced-motion: reduce) { ::details-content { transition: none !important; } } }
 @media (prefers-reduced-transparency: reduce) {
   body::before { background: var(--solid); box-shadow: none; }
-  #editor-backdrop { backdrop-filter: none; } .multi-panel { backdrop-filter: none; } .hint { backdrop-filter: none; }
+  #editor-backdrop { backdrop-filter: none; } .multi-panel { backdrop-filter: none; } .hint,#vram-user-tooltip { backdrop-filter: none; }
 }
 @media (forced-colors: active) {
   body { background: Canvas; } body::before { display: none; }
-  .card, .stat, aside, #live-sessions, dialog, .multi-panel, .hint, button, input, select, textarea { background: Canvas; }
-  button { border: 1px solid ButtonText; } .multi-panel, dialog, .hint { border: 1px solid CanvasText; }
+  .card, .stat, aside, #live-sessions, dialog, .multi-panel, .hint, #vram-user-tooltip, button, input, select, textarea { background: Canvas; }
+  button { border: 1px solid ButtonText; } .multi-panel, dialog, .hint, #vram-user-tooltip { border: 1px solid CanvasText; }
   nav button.active { outline: 1px solid Highlight; }
+  .resource-bar-segmented > i,.vram-tip-dot,.vram-user-dot { background:Highlight; }
   .resource-bar { border: 1px solid CanvasText; } .resource-bar > span { background: Highlight !important; }
   .track { border: 1px solid CanvasText; } .track > span { background: Highlight !important; }
   .sampling-banner { border: 1px solid CanvasText; } .sampling-status .status-dot { forced-color-adjust: none; background: CanvasText; box-shadow: none; }

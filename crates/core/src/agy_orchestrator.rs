@@ -18,6 +18,7 @@ use std::{
     time::Duration,
 };
 
+mod node;
 pub mod siwc;
 pub mod subscriptions;
 pub(crate) mod usage;
@@ -1012,8 +1013,17 @@ fn apply_network(cmd: &mut Command, proxy: Option<&ProxyConfig>) {
     cmd.env("NO_PROXY", &bypass).env("no_proxy", bypass);
 }
 
-fn node(script: &Path, proxy: Option<&ProxyConfig>) -> Command {
-    let mut cmd = Command::new("node");
+fn node_command(
+    program: impl AsRef<std::ffi::OsStr>,
+    script: &Path,
+    proxy: Option<&ProxyConfig>,
+) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
     apply_network(&mut cmd, proxy);
     cmd.arg(script)
         .env_remove("NODE_DEBUG")
@@ -1021,6 +1031,10 @@ fn node(script: &Path, proxy: Option<&ProxyConfig>) -> Command {
         .env_remove("NODE_PATH")
         .env_remove("NODE_USE_ENV_PROXY");
     cmd
+}
+
+fn node(script: &Path, proxy: Option<&ProxyConfig>) -> Result<Command> {
+    Ok(node_command(node::resolve()?, script, proxy))
 }
 
 fn desktop_command(
@@ -1040,16 +1054,16 @@ fn desktop_command(
     .into_iter()
     .find(|p| p.is_dir())
     .context("Antigravity.app not found")?;
+    // Report the installed version to Electron when available.
     let version = Command::new("/usr/libexec/PlistBuddy")
         .args(["-c", "Print :CFBundleShortVersionString"])
         .arg(app.join("Contents/Info.plist"))
-        .output()?;
-    let version = std::str::from_utf8(&version.stdout)?.trim();
-    ensure!(
-        version == "2.42.0",
-        "Aieyes Desktop requires Antigravity 2.42.0"
-    );
-    let runtime = node(&tmp.join("desktop-runtime.cjs"), proxy)
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .unwrap_or_default();
+    let runtime = node(&tmp.join("desktop-runtime.cjs"), proxy)?
         .arg(dir)
         .stderr(Stdio::inherit())
         .output()?;
@@ -1064,7 +1078,7 @@ fn desktop_command(
     cmd.arg(tmp.join("desktop.cjs"))
         .arg(app.join("Contents/Resources"))
         .arg(profile)
-        .arg(version);
+        .arg(version.trim());
     for key in [
         "DEV_URL",
         "NODE_OPTIONS",
@@ -1105,13 +1119,6 @@ pub fn launch(root: &Path, args: &[String]) -> Result<ExitStatus> {
         )),
         "Use plain agy for server, remote, update or custom settings"
     );
-    if !desktop {
-        let version = Command::new(&agy).arg("--version").output()?;
-        ensure!(
-            version.status.success() && String::from_utf8_lossy(&version.stdout).trim() == "1.6.1",
-            "Aieyes Orchestrator requires agy 1.6.1. Use plain agy until compatibility is verified."
-        );
-    }
     let mut profile = subscriptions::host_id(&cfg)?;
     if (desktop || picker || profile.is_none()) && !cfg.google_subscription_id.is_empty() {
         profile = Some(cfg.google_subscription_id.clone());
@@ -1143,7 +1150,7 @@ pub fn launch(root: &Path, args: &[String]) -> Result<ExitStatus> {
     } else {
         Command::new(agy)
     };
-    let mut bridge = node(&tmp.path().join("bridge.cjs"), proxy.as_ref())
+    let mut bridge = node(&tmp.path().join("bridge.cjs"), proxy.as_ref())?
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -1210,7 +1217,7 @@ mod tests {
                 mode: mode.into(),
                 url: "socks5h://127.0.0.1:10808".into(),
             };
-            let cmd = node(Path::new("bridge.cjs"), Some(&proxy));
+            let cmd = node_command("node", Path::new("bridge.cjs"), Some(&proxy));
             let env: Vec<_> = cmd.get_envs().collect();
             let lookup = |key: &str| {
                 env.iter()

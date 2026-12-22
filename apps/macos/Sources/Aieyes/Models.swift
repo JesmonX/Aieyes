@@ -1008,13 +1008,69 @@ struct CodexBillingSummary: Codable, Equatable {
         return accountedTokens + otherTokens > 0 || (incompleteRequests ?? 0) > 0
     }
 }
+struct GPUMemoryUser: Codable, Equatable, Hashable, Identifiable {
+    var user: String, memoryUsedMiB: Double
+    var id: String { user }
+}
 struct DeviceMetric: Codable, Identifiable, Equatable {
     var id: String, name: String?, device: String?, type: String?
     var utilization: Double?, userPercent: Double?, systemPercent: Double?, iowaitPercent: Double?, stealPercent: Double?
     var total: Double?, available: Double?, used: Double?, inodes: Double?, inodesFree: Double?
     var memoryUsedMiB: Double?, memoryTotalMiB: Double?, temperature: Double?, powerWatts: Double?
+    var memoryUsers: [GPUMemoryUser]? = nil
     var rxBytes: Double?, txBytes: Double?, rxBytesPerSecond: Double?, txBytesPerSecond: Double?, rxErrors: Double?, txErrors: Double?, rxDrops: Double?, txDrops: Double?
     var readBytesPerSecond: Double?, writeBytesPerSecond: Double?, readIops: Double?, writeIops: Double?, busyMsPerSecond: Double?
+}
+struct GPUVRAMSegment: Identifiable {
+    let user: String?, memoryUsedMiB: Double, start: Double, fraction: Double
+    var id: String { user.map { "user:" + $0 } ?? "other" }
+    var label: String { user ?? L("其他") }
+    var amount: String { Format.bytes(memoryUsedMiB * 1048576) }
+    var percent: Double { fraction * 100 }
+    var title: String { label + " · " + amount + " · " + Format.percent(percent) }
+}
+struct GPUVRAMUserGPU: Identifiable {
+    let id: String, memoryUsedMiB: Double, percent: Double
+    var amount: String { Format.bytes(memoryUsedMiB * 1048576) }
+    var percentText: String { Format.percent(percent) }
+}
+struct GPUVRAMUserDetail: Identifiable {
+    let id: String, user: String?
+    var gpus: [GPUVRAMUserGPU] = []
+    var label: String { user ?? L("其他") }
+    var memoryUsedMiB: Double { gpus.reduce(0) { $0 + $1.memoryUsedMiB } }
+    var amount: String { Format.bytes(memoryUsedMiB * 1048576) }
+}
+struct GPUVRAMBreakdown {
+    let byGPU: [String: [GPUVRAMSegment]], byUser: [String: GPUVRAMUserDetail]
+    var users: [GPUVRAMUserDetail] { Array(byUser.values) }
+    static let highVRAMBytes: Double = 48_000_000_000
+    static func isHighVRAMHost(_ gpus: [DeviceMetric]) -> Bool {
+        gpus.count >= 2 || gpus.reduce(0.0) { $0 + ($1.memoryTotalMiB ?? 0) } * 1048576 >= highVRAMBytes
+    }
+    static func build(reported: [DeviceMetric], visible: [DeviceMetric], showMemory: Bool, highVramHost: Bool? = nil) -> GPUVRAMBreakdown? {
+        guard showMemory, highVramHost == true || isHighVRAMHost(reported) else { return nil }
+        var byGPU: [String: [GPUVRAMSegment]] = [:], byUser: [String: GPUVRAMUserDetail] = [:]
+        for gpu in visible {
+            guard let used = gpu.memoryUsedMiB, let total = gpu.memoryTotalMiB, used > 0, total > 0 else { continue }
+            let users = (gpu.memoryUsers ?? []).filter { !$0.user.isEmpty && $0.memoryUsedMiB.isFinite && $0.memoryUsedMiB > 0 }
+            let sum = users.reduce(0.0) { $0 + $1.memoryUsedMiB }
+            // A process may allocate memory between the device and process queries.
+            let scale = sum > used ? used / sum : 1
+            var start = 0.0
+            func append(_ user: String?, _ size: Double) {
+                let part = GPUVRAMSegment(user: user, memoryUsedMiB: size, start: start, fraction: size / total)
+                start += part.fraction
+                byGPU[gpu.id, default: []].append(part)
+                let row = GPUVRAMUserGPU(id: gpu.id, memoryUsedMiB: size, percent: part.percent)
+                byUser[part.id, default: .init(id: part.id, user: user)].gpus.append(row)
+            }
+            for row in users { append(row.user, row.memoryUsedMiB * scale) }
+            if used > sum { append(nil, used - sum) }
+        }
+        guard byUser.values.contains(where: { $0.user != nil }) else { return nil }
+        return GPUVRAMBreakdown(byGPU: byGPU, byUser: byUser)
+    }
 }
 struct MemoryMetric: Codable, Equatable {
     var total: Double?, available: Double?, cached: Double?, buffers: Double?, swapTotal: Double?, swapFree: Double?
@@ -1036,6 +1092,7 @@ struct MetricSample: Codable, Equatable {
     var cpu: [DeviceMetric]?, memory: MemoryMetric?, gpu: [DeviceMetric]?, filesystems: [DeviceMetric]?, disk: [DeviceMetric]?, network: [DeviceMetric]?
     /// Absent in samples from older cores; the card then shows no address row.
     var addresses: [HostAddress]? = nil
+    var highVramHost: Bool? = nil
 }
 struct HostResult: Codable, Identifiable, Equatable {
     var id: String, name: String, sample: MetricSample?, error: String?

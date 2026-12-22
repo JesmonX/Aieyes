@@ -2702,14 +2702,61 @@ struct MetricHeading: View {
     }
 }
 
+private struct HoveredVRAM: Hashable {
+    let userID: String, gpuID: String
+}
+private struct VRAMSegmentAnchorsKey: PreferenceKey {
+    static var defaultValue: [HoveredVRAM: Anchor<CGRect>] { [:] }
+    static func reduce(value: inout [HoveredVRAM: Anchor<CGRect>], nextValue: () -> [HoveredVRAM: Anchor<CGRect>]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+private struct VRAMUserHoverCard: View {
+    let detail: GPUVRAMUserDetail, gpuID: String, tint: Color
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Circle().fill(tint).frame(width: DesignTokens.chartLegendDot, height: DesignTokens.chartLegendDot)
+                Text(verbatim: detail.label).font(AppFont.secondary).fontWeight(.semibold).lineLimit(2)
+                Spacer(minLength: 4)
+                Text(detail.amount).foregroundStyle(.secondary).fixedSize()
+            }
+            Divider()
+            ForEach(detail.gpus) { row in
+                let current = row.id == gpuID
+                HStack(spacing: 8) {
+                    Text(verbatim: "GPU " + row.id).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text(row.amount).fixedSize()
+                    Text(row.percentText).frame(minWidth: 44, alignment: .trailing).foregroundStyle(current ? Color.primary : .secondary)
+                }.fontWeight(current ? .medium : .regular).padding(.horizontal, 5).padding(.vertical, 2)
+                    .background(tint.opacity(current ? 0.14 : 0), in: RoundedRectangle(cornerRadius: DesignTokens.radiusControl))
+            }
+        }.font(AppFont.caption).monospacedDigit().padding(11)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: DesignTokens.radiusOverlay))
+            .overlay(RoundedRectangle(cornerRadius: DesignTokens.radiusOverlay).strokeBorder(Palette.cardBorder.opacity(scheme == .dark ? 0.45 : 0.35)))
+            .shadow(color: .black.opacity(scheme == .dark ? 0.45 : 0.16), radius: 14, y: 6)
+    }
+}
+
 struct ServerResourceSummary: View {
     var host: Host, sample: MetricSample?
     /// Minute history behind the sparklines.
     var trend = HostTrend()
     var expanded = false
+    @AppStorage("appearance.chartPalette") private var chartPalette = "classic"
+    @AppStorage("appearance.chartContrast") private var chartContrast = "high"
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
+    @State private var hoveredBar: HoveredVRAM?
+    @State private var hoveredLabel: HoveredVRAM?
+    private var activeVRAMHover: HoveredVRAM? { hoveredBar ?? hoveredLabel }
     var body: some View {
-        let _ = interfaceLanguage;
+        let _ = interfaceLanguage
+        let gpus = host.selectedDevices("gpu", sample?.gpu)
+        let reported = sample?.gpu ?? []
+        let breakdown = GPUVRAMBreakdown.build(reported: reported, visible: gpus, showMemory: host.shows("gpuMemory"), highVramHost: sample?.highVramHost)
+        let _ = Palette.registerGPUUsers(breakdown?.users.compactMap(\.user) ?? [])
         VStack(alignment: .leading, spacing: 10) {
             Grid(alignment: .topLeading, horizontalSpacing: 10) {
                 GridRow {
@@ -2722,34 +2769,9 @@ struct ServerResourceSummary: View {
                 }
             }.fixedSize(horizontal: false, vertical: true)
             if host.metrics.contains("gpu") {
-                let gpus = host.selectedDevices("gpu", sample?.gpu)
-                // History keeps the busiest GPU of each minute. A host with one GPU shows that as
-                // the GPU's own trend; with several it is a row of its own above them.
-                let reported = sample?.gpu ?? []
                 let gpuTrend = trend.series(.gpu)
                 if reported.count > 1, !gpus.isEmpty, reported.contains(where: { $0.utilization != nil }) { busiestGPUTrend(gpuTrend) }
-                BalancedGridLayout(minimumWidth: 290, spacing: 10) {
-                    ForEach(gpus) { gpu in
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Text("GPU " + gpu.id).fontWeight(.medium).fixedSize()
-                                Text(gpu.name ?? "—").foregroundStyle(.secondary).lineLimit(1).help(gpu.name ?? "—")
-                                if reported.count == 1, gpuTrend.hasLine {
-                                    Spacer(minLength: 0)
-                                    // The line sits on the text line, so the header keeps its height; the end labels hang below it.
-                                    TrendLine(series: gpuTrend, tint: Palette.category("gpu"), axis: true).frame(width: 96).alignmentGuide(.firstTextBaseline) { _ in TrendLine.compactHeight - 3 }
-                                }
-                            }.font(AppFont.secondary)
-                            // The full label first, then the short one; narrow cards stack the strips instead of truncating.
-                            ViewThatFits(in: .horizontal) {
-                                gpuMetrics(gpu, title: L("利用率"))
-                                gpuMetrics(gpu, title: L("利用"))
-                                VStack(alignment: .leading, spacing: 6) { gpuUtilization(gpu, title: L("利用率")); gpuMemory(gpu) }
-                            }
-
-                        }.frame(maxWidth: .infinity, alignment: .leading).padding(10).background(Palette.category("gpu").opacity(Palette.tintSurfaceOpacity), in: RoundedRectangle(cornerRadius: DesignTokens.radiusOverlay))
-                    }
-                }
+                gpuGrid(gpus, single: reported.count == 1, gpuTrend: gpuTrend, breakdown: breakdown)
             }
             if host.metrics.contains("filesystems") {
                 let filesystems = host.selectedDevices("filesystems", sample?.filesystems)
@@ -2780,6 +2802,55 @@ struct ServerResourceSummary: View {
                 Text(L("连续运行 ") + Format.uptime(sample?.uptime)).font(AppFont.secondary).monospacedDigit().foregroundStyle(.secondary)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
+        .overlayPreferenceValue(VRAMSegmentAnchorsKey.self) { anchors in
+            if let active = activeVRAMHover, let anchor = anchors[active], let detail = breakdown?.byUser[active.userID] {
+                GeometryReader { proxy in
+                    let rect = proxy[anchor]
+                    let width = min(240, proxy.size.width)
+                    let x = min(max(width / 2, rect.midX), proxy.size.width - width / 2)
+                    let above = rect.minY >= 72 + CGFloat(detail.gpus.count) * 24
+                    Color.clear.frame(width: 1, height: 1)
+                        .overlay(alignment: above ? .bottom : .top) {
+                            VRAMUserHoverCard(detail: detail, gpuID: active.gpuID, tint: userColor(detail.user))
+                                .frame(width: width).fixedSize(horizontal: false, vertical: true)
+                        }
+                        .position(x: x, y: above ? rect.minY - 10 : rect.maxY + 28)
+                }.allowsHitTesting(false).zIndex(100)
+            }
+        }
+        .onChange(of: breakdown?.byGPU.mapValues { $0.map(\.id) }) { _, ids in
+            if let hit = hoveredBar, ids?[hit.gpuID]?.contains(hit.userID) != true { hoveredBar = nil }
+            if let hit = hoveredLabel, ids?[hit.gpuID]?.contains(hit.userID) != true { hoveredLabel = nil }
+        }
+        .onDisappear { hoveredBar = nil; hoveredLabel = nil }
+    }
+    private func userColor(_ user: String?) -> Color {
+        user.map { Palette.gpuUser($0, preset: chartPalette, contrast: chartContrast) } ?? Palette.otherModels
+    }
+    private func gpuGrid(_ gpus: [DeviceMetric], single: Bool, gpuTrend: TrendSeries, breakdown: GPUVRAMBreakdown?) -> some View {
+        BalancedGridLayout(minimumWidth: 290, spacing: 10) {
+            ForEach(gpus) { gpu in
+                let parts = breakdown?.byGPU[gpu.id]
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("GPU " + gpu.id).fontWeight(.medium).fixedSize()
+                        Text(gpu.name ?? "—").foregroundStyle(.secondary).lineLimit(1).help(gpu.name ?? "—")
+                        if single, gpuTrend.hasLine {
+                            Spacer(minLength: 0)
+                            // The line sits on the text line, so the header keeps its height; the end labels hang below it.
+                            TrendLine(series: gpuTrend, tint: Palette.category("gpu"), axis: true).frame(width: 96).alignmentGuide(.firstTextBaseline) { _ in TrendLine.compactHeight - 3 }
+                        }
+                    }.font(AppFont.secondary)
+                    // The full label first, then the short one; narrow cards stack the strips instead of truncating.
+                    ViewThatFits(in: .horizontal) {
+                        gpuMetrics(gpu, parts: parts, title: L("利用率"))
+                        gpuMetrics(gpu, parts: parts, title: L("利用"))
+                        VStack(alignment: .leading, spacing: 6) { gpuUtilization(gpu, title: L("利用率")); gpuMemory(gpu, parts: parts) }
+                    }
+
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(10).background(Palette.category("gpu").opacity(Palette.tintSurfaceOpacity), in: RoundedRectangle(cornerRadius: DesignTokens.radiusOverlay))
+            }
+        }
     }
     /// The row keeps its place from the first sample on; a dash stands in until two minutes join.
     private func busiestGPUTrend(_ series: TrendSeries) -> some View {
@@ -2793,17 +2864,29 @@ struct ServerResourceSummary: View {
     private func gpuUtilization(_ gpu: DeviceMetric, title: String) -> some View {
         ResourceStrip(title: title, percent: gpu.utilization, tint: Palette.category("gpu"), warnHigh: false, accessibilityTitle: L("利用率"))
     }
-    @ViewBuilder private func gpuMemory(_ gpu: DeviceMetric) -> some View {
+    @ViewBuilder private func gpuMemory(_ gpu: DeviceMetric, parts: [GPUVRAMSegment]?) -> some View {
         if host.shows("gpuMemory") {
             ResourceStrip(title: L("显存"), percent: Format.capacityPercent(gpu.memoryUsedMiB, gpu.memoryTotalMiB),
-                          detail: gpu.memoryUsedMiB == nil && (gpu.memoryTotalMiB ?? 0) <= 0 ? L("暂无读数") : Format.capacityPair(gpu.memoryUsedMiB.map { $0 * 1048576 }, gpu.memoryTotalMiB.map { $0 * 1048576 }), tint: Palette.category("gpu"))
+                          detail: gpu.memoryUsedMiB == nil && (gpu.memoryTotalMiB ?? 0) <= 0 ? L("暂无读数") : Format.capacityPair(gpu.memoryUsedMiB.map { $0 * 1048576 }, gpu.memoryTotalMiB.map { $0 * 1048576 }), tint: Palette.category("gpu"),
+                          segments: parts?.map { barSegment($0, gpuID: gpu.id) },
+                          tooltipDetail: parts?.map(\.title).joined(separator: "\n"))
         }
     }
+    private func barSegment(_ part: GPUVRAMSegment, gpuID: String) -> ResourceBarSegment {
+        let hit = HoveredVRAM(userID: part.id, gpuID: gpuID)
+        return ResourceBarSegment(id: part.id, user: part.user, label: part.label, start: part.start, fraction: part.fraction,
+                                  color: userColor(part.user), gpuID: gpuID, activeID: activeVRAMHover?.userID,
+                                  hoverBar: { inside in
+            if inside { hoveredBar = hit } else if hoveredBar == hit { hoveredBar = nil }
+        }, hoverLabel: { inside in
+            if inside { hoveredLabel = hit } else if hoveredLabel == hit { hoveredLabel = nil }
+        })
+    }
     /// Utilization sized to its own label so it never truncates; the memory strip takes the rest.
-    private func gpuMetrics(_ gpu: DeviceMetric, title: String) -> some View {
+    private func gpuMetrics(_ gpu: DeviceMetric, parts: [GPUVRAMSegment]?, title: String) -> some View {
         HStack(alignment: .top, spacing: 12) {
             gpuUtilization(gpu, title: title).frame(minWidth: 86).fixedSize(horizontal: true, vertical: false)
-            gpuMemory(gpu)
+            gpuMemory(gpu, parts: parts)
         }
     }
     @ViewBuilder private var missingResources: some View {
@@ -2854,6 +2937,42 @@ struct ResourceBlock: View {
     }
 }
 
+/// Only the strip heading determines the ideal width for ViewThatFits. Once the
+/// card has a width, wrap whole labels independently of the colored segments.
+private struct VRAMUserLabelFlow: Layout {
+    var horizontalSpacing: CGFloat = 10, verticalSpacing: CGFloat = 3
+
+    private func frames(_ subviews: Subviews, width: CGFloat) -> [CGRect] {
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0
+        return subviews.map { view in
+            let ideal = view.sizeThatFits(.unspecified)
+            let itemWidth = min(ideal.width, width)
+            if x > 0 && x + itemWidth > width {
+                x = 0
+                y += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+            let frame = CGRect(x: x, y: y, width: itemWidth, height: ideal.height)
+            x = frame.maxX + horizontalSpacing
+            rowHeight = max(rowHeight, ideal.height)
+            return frame
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let width = proposal.width, width.isFinite, width > 0 else { return .zero }
+        let height = frames(subviews, width: width).map(\.maxY).max() ?? 0
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (view, frame) in zip(subviews, frames(subviews, width: bounds.width)) {
+            view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                       anchor: .topLeading, proposal: ProposedViewSize(frame.size))
+        }
+    }
+}
+
 struct ResourceStrip: View {
     var title: String, percent: Double?
     var detail = ""
@@ -2861,7 +2980,10 @@ struct ResourceStrip: View {
     var warnHigh = true
     /// Spoken and tooltip title when the visible one is abbreviated.
     var accessibilityTitle: String? = nil
+    var segments: [ResourceBarSegment]? = nil
+    var tooltipDetail: String? = nil
     private var fullTitle: String { accessibilityTitle ?? title }
+    private var tooltip: String { fullTitle + " " + label + (tooltipDetail.map { "\n" + $0 } ?? "") }
     private var highLoad: Bool { warnHigh && (value ?? 0) >= 90 }
     private var value: Double? { percent.flatMap { $0.isFinite ? min(100, max(0, $0)) : nil } }
     private var label: String {
@@ -2871,22 +2993,52 @@ struct ResourceStrip: View {
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
         let _ = interfaceLanguage;
-        VStack(spacing: 3) {
+        let strip = VStack(spacing: 3) {
             HStack(spacing: 5) {
                 Text(title).font(AppFont.secondary).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
                 if highLoad { Image(systemName: "exclamationmark.triangle").font(.system(size: DesignTokens.fontCaption)).foregroundStyle(Palette.danger) }
                 Text(label).font(.system(size: DesignTokens.fontCaption)).monospacedDigit().lineLimit(1).fixedSize().foregroundStyle(highLoad ? Palette.danger : Color.primary).numericTransition(value: label)
             }.frame(height: 17)
-            ResourceBar(percent: value, tint: tint)
-        }.frame(maxWidth: .infinity, alignment: .leading).help(fullTitle + " " + label)
-            .accessibilityElement(children: .ignore).accessibilityLabel(fullTitle + " " + label + (highLoad ? L("，高负载") : ""))
+            if let segments, !segments.isEmpty {
+                ResourceBar(percent: value, tint: tint, segments: segments)
+                let named = segments.filter { $0.user != nil }
+                if !named.isEmpty { userLabels(named) }
+            } else {
+                ResourceBar(percent: value, tint: tint)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .ignore).accessibilityLabel(tooltip + (highLoad ? L("，高负载") : ""))
+        if segments?.isEmpty == false { strip } else { strip.help(tooltip) }
+    }
+    private func userLabels(_ named: [ResourceBarSegment]) -> some View {
+        VRAMUserLabelFlow {
+            ForEach(named) { part in
+                HStack(spacing: 4) {
+                    Circle().fill(part.color).frame(width: 6, height: 6).scaleEffect(part.matched ? 1.25 : 1)
+                    Text(verbatim: part.label).font(AppFont.caption).lineLimit(1).truncationMode(.tail)
+                        .fontWeight(part.matched ? .medium : .regular)
+                        .foregroundStyle(part.matched ? Color.primary : .secondary)
+                }
+                .opacity(part.dimmed ? 0.28 : 1)
+                .contentShape(Rectangle())
+                .onHover(perform: part.hoverLabel)
+            }
+        }.padding(.top, 2)
     }
 }
 
+struct ResourceBarSegment: Identifiable {
+    let id: String, user: String?, label: String, start: Double, fraction: Double, color: Color
+    let gpuID: String, activeID: String?
+    let hoverBar: (Bool) -> Void, hoverLabel: (Bool) -> Void
+    var matched: Bool { id == activeID }
+    var dimmed: Bool { activeID != nil && !matched }
+}
 struct ResourceBar: View {
     var percent: Double?
     var tint: Color? = nil
+    var segments: [ResourceBarSegment]? = nil
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
         let _ = interfaceLanguage;
@@ -2894,11 +3046,30 @@ struct ResourceBar: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(.primary.opacity(DesignTokens.progressTrackOpacity))
                 if let percent, percent.isFinite {
-                    Capsule().fill(tint ?? Palette.accent)
-                        .frame(width: proxy.size.width * min(1, max(0, percent / 100)))
+                    let width = proxy.size.width * min(1, max(0, percent / 100))
+                    if let segments, !segments.isEmpty {
+                        ForEach(segments) { part in
+                            let x = proxy.size.width * part.start
+                            let gap: CGFloat = part.id == segments.last?.id ? 0 : 1
+                            let w = max(0, min(proxy.size.width - x, max(2, proxy.size.width * part.fraction - gap)))
+                            RoundedRectangle(cornerRadius: 2).fill(part.color)
+                                .frame(width: w, height: 6)
+                                .scaleEffect(x: 1, y: part.matched ? 1.55 : 1)
+                                .shadow(color: part.color.opacity(part.matched ? 0.65 : 0), radius: 3)
+                                .opacity(part.dimmed ? 0.22 : 1)
+                                .anchorPreference(key: VRAMSegmentAnchorsKey.self, value: .bounds) {
+                                    [HoveredVRAM(userID: part.id, gpuID: part.gpuID): $0]
+                                }
+                                .frame(height: 14).contentShape(Rectangle()).onHover(perform: part.hoverBar)
+                                .offset(x: x).zIndex(part.matched ? 2 : 0)
+                        }
+                    } else {
+                        Capsule().fill(tint ?? Palette.accent).frame(width: width)
+                    }
                 }
             }
-        }.frame(height: DesignTokens.progressHeight)
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
+        }.frame(height: segments?.isEmpty == false ? 6 : DesignTokens.progressHeight)
             .motion(.slow, value: percent)
             .accessibilityLabel(percent.map { Format.percent($0) } ?? L("暂无数据"))
     }

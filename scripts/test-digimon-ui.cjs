@@ -11,12 +11,12 @@ function digimonFixture(data) {
   const listeners = new Map();
   const stages = [
     { index: 0, stageId: 'botamon', name: '黑球兽', nameEn: 'Botamon', level: '幼年期Ⅰ', levelEn: 'Baby I', threshold: 0, accentHex: '#6366f1', unlocked: true, active: false, skills: { working: '酸性泡泡', workingEn: 'Acid Bubbles', tool: '酸性泡泡连吐', toolEn: 'Bubble Barrage', thinking: '', thinkingEn: '' } },
-    { index: 1, stageId: 'koromon', name: '滚球兽', nameEn: 'Koromon', level: '幼年期Ⅱ', levelEn: 'Baby II', threshold: 150_000_000, accentHex: '#f472b6', unlocked: true, active: false, skills: { working: '泡泡', workingEn: 'Bubble Blow', tool: '滚球撞击', toolEn: 'Koromon Tackle', thinking: '', thinkingEn: '' } },
-    { index: 2, stageId: 'agumon', name: '亚古兽', nameEn: 'Agumon', level: '成长期', levelEn: 'Rookie', threshold: 500_000_000, accentHex: '#f59e0b', unlocked: true, active: true, skills: { working: '小型火焰', workingEn: 'Baby Flame', tool: '利爪斩击', toolEn: 'Sharp Claw', thinking: '', thinkingEn: '' } },
-    { index: 3, stageId: 'greymon', name: '暴龙兽', nameEn: 'Greymon', level: '成熟期', levelEn: 'Champion', threshold: 1_250_000_000, accentHex: '#ea580c', unlocked: false, active: false, skills: { working: '超级火焰', workingEn: 'Mega Flame', tool: '巨角冲撞', toolEn: 'Great Antler', thinking: '', thinkingEn: '' } },
-    { index: 4, stageId: 'metalgreymon', name: '机械暴龙兽', nameEn: 'MetalGreymon', level: '完全体', levelEn: 'Ultimate', threshold: 2_750_000_000, accentHex: '#8b5cf6', unlocked: false, active: false, skills: { working: '千兆破坏炮', workingEn: 'Giga Destroyer', workingAlt: '千兆风暴', workingAltEn: 'Giga Storm', workingAll: ['千兆破坏炮', '千兆风暴'], workingAllEn: ['Giga Destroyer', 'Giga Storm'], tool: '三叉戟臂', toolEn: 'Trident Arm', thinking: '', thinkingEn: '' } },
-    { index: 5, stageId: 'wargreymon', name: '战斗暴龙兽', nameEn: 'WarGreymon', level: '究极体', levelEn: 'Mega', threshold: 5_000_000_000, accentHex: '#eab308', unlocked: false, active: false, skills: { working: '盖亚能量炮', workingEn: 'Gaia Force', workingAlt: '恐龙克星', workingAltEn: 'Dramon Killer', workingAll: ['盖亚能量炮', '恐龙克星'], workingAllEn: ['Gaia Force', 'Dramon Killer'], tool: '战斗龙卷风', toolEn: 'Brave Tornado', thinking: '', thinkingEn: '' } },
-    { index: 6, stageId: 'wargreymon-x', name: '战斗暴龙兽X', nameEn: 'WarGreymon X', level: '究极体', levelEn: 'Mega', threshold: 7_500_000_000, accentHex: '#0ea5e9', unlocked: false, active: false, skills: { working: '盖亚能量炮 ZERO', workingEn: 'Gaia Force ZERO', workingAlt: '波塞冬能量炮', workingAltEn: 'Poseidon Force', workingAll: ['盖亚能量炮 ZERO', '波塞冬能量炮', '后爆发'], workingAllEn: ['Gaia Force ZERO', 'Poseidon Force', 'Afterburst'], tool: '战斗龙卷风', toolEn: 'Brave Tornado', thinking: '', thinkingEn: '' } },
+    { index: 1, stageId: 'koromon', name: '滚球兽', nameEn: 'Koromon', level: '幼年期Ⅱ', levelEn: 'Baby II', threshold: 90_000_000, accentHex: '#f472b6', unlocked: true, active: false, skills: { working: '泡泡', workingEn: 'Bubble Blow', tool: '滚球撞击', toolEn: 'Koromon Tackle', thinking: '', thinkingEn: '' } },
+    { index: 2, stageId: 'agumon', name: '亚古兽', nameEn: 'Agumon', level: '成长期', levelEn: 'Rookie', threshold: 300_000_000, accentHex: '#f59e0b', unlocked: true, active: true, skills: { working: '小型火焰', workingEn: 'Baby Flame', tool: '利爪斩击', toolEn: 'Sharp Claw', thinking: '', thinkingEn: '' } },
+    { index: 3, stageId: 'greymon', name: '暴龙兽', nameEn: 'Greymon', level: '成熟期', levelEn: 'Champion', threshold: 750_000_000, accentHex: '#ea580c', unlocked: false, active: false, skills: { working: '超级火焰', workingEn: 'Mega Flame', tool: '巨角冲撞', toolEn: 'Great Antler', thinking: '', thinkingEn: '' } },
+    { index: 4, stageId: 'metalgreymon', name: '机械暴龙兽', nameEn: 'MetalGreymon', level: '完全体', levelEn: 'Ultimate', threshold: 1_650_000_000, accentHex: '#8b5cf6', unlocked: false, active: false, skills: { working: '千兆破坏炮', workingEn: 'Giga Destroyer', workingAlt: '千兆风暴', workingAltEn: 'Giga Storm', workingAll: ['千兆破坏炮', '千兆风暴'], workingAllEn: ['Giga Destroyer', 'Giga Storm'], tool: '三叉戟臂', toolEn: 'Trident Arm', thinking: '', thinkingEn: '' } },
+    { index: 5, stageId: 'wargreymon', name: '战斗暴龙兽', nameEn: 'WarGreymon', level: '究极体', levelEn: 'Mega', threshold: 3_000_000_000, accentHex: '#eab308', unlocked: false, active: false, skills: { working: '盖亚能量炮', workingEn: 'Gaia Force', workingAlt: '恐龙克星', workingAltEn: 'Dramon Killer', workingAll: ['盖亚能量炮', '恐龙克星'], workingAllEn: ['Gaia Force', 'Dramon Killer'], tool: '战斗龙卷风', toolEn: 'Brave Tornado', thinking: '', thinkingEn: '' } },
+    { index: 6, stageId: 'wargreymon-x', name: '战斗暴龙兽X', nameEn: 'WarGreymon X', level: '究极体', levelEn: 'Mega', threshold: 4_500_000_000, accentHex: '#0ea5e9', unlocked: false, active: false, skills: { working: '盖亚能量炮 ZERO', workingEn: 'Gaia Force ZERO', workingAlt: '波塞冬能量炮', workingAltEn: 'Poseidon Force', workingAll: ['盖亚能量炮 ZERO', '波塞冬能量炮', '后爆发'], workingAllEn: ['Gaia Force ZERO', 'Poseidon Force', 'Afterburst'], tool: '战斗龙卷风', toolEn: 'Brave Tornado', thinking: '', thinkingEn: '' } },
   ];
   const makeStatus = (enabled, alwaysShowProgress, previewStage = null, stageIdx = 2, lineId = 'agumon', previousProgress = {}) => {
     const active = previewStage ?? stageIdx;
@@ -42,7 +42,7 @@ function digimonFixture(data) {
       })),
       alwaysShowProgress,
       previewStage,
-      lifetimeTokens: isMax ? 7_750_000_000 : stageIdx === 0 ? 0 : 875_000_000,
+      lifetimeTokens: isMax ? 4_650_000_000 : stageIdx === 0 ? 0 : 525_000_000,
       naturalStageIndex: stageIdx,
       activeStageIndex: active,
       stageId: st.stageId,
@@ -57,8 +57,8 @@ function digimonFixture(data) {
       nextStageNameEn: next ? next.nameEn : null,
       nextStageLevel: next ? next.level : null,
       nextStageLevelEn: next ? next.levelEn : null,
-      tokensInStage: isMax || stageIdx === 0 ? 0 : 375_000_000,
-      tokensToNext: isMax ? 0 : stageIdx === 0 ? next.threshold : 375_000_000,
+      tokensInStage: isMax || stageIdx === 0 ? 0 : 225_000_000,
+      tokensToNext: isMax ? 0 : stageIdx === 0 ? next.threshold : 225_000_000,
       progress: isMax ? 1 : stageIdx === 0 ? 0 : 0.5,
       isMaxStage: isMax,
       skills: st.skills,
@@ -260,7 +260,7 @@ function digimonFixture(data) {
     const hoverText = await page.locator('#digimon-hover-card').textContent();
     assert.match(hoverText, /成长期 · 亚古兽/);
     assert.match(hoverText, /50%/);
-    assert.match(hoverText, /875M/);
+    assert.match(hoverText, /525M/);
     assert.match(hoverText, /暴龙兽/);
     assert.match(hoverText, /小型火焰/);
 
@@ -386,7 +386,7 @@ function digimonFixture(data) {
     assert.deepEqual(await settingsPage.locator('[data-digimon-line] > span:first-of-type').allTextContents(),
       ['亚古兽进化路线', '迪路兽进化路线', '加布兽进化路线', '奥米加兽进化路线']);
     assert(await settingsPage.locator('[data-digimon-line="omegamon"]').isDisabled());
-    assert.match(await settingsPage.locator('#digimon-settings').textContent(), /1B 解锁 AS，2B 解锁慈悲形态/);
+    assert.match(await settingsPage.locator('#digimon-settings').textContent(), /600M 解锁 AS，1\.2B 解锁慈悲形态/);
     const agumon = settingsPage.locator('[data-digimon-line="agumon"]');
     const tailmon = settingsPage.locator('[data-digimon-line="tailmon"]');
     const gabumon = settingsPage.locator('[data-digimon-line="gabumon"]');

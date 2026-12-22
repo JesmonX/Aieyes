@@ -474,7 +474,7 @@ html[data-style=hud][data-platform] .sampling-banner {
 html[data-style=hud][data-platform] .sampling-manage { color:var(--hud-cyan); background:transparent; border-color:transparent; }
 
 /* ---------- 浮层 ----------------------------------------------------------- */
-html[data-style=hud][data-platform] :where(dialog,.multi-panel,.win-select-menu,.panel-menu,.panel-more-menu,.refresh-menu,.machine-menu-body,.wake-more-menu,.workspace-help-menu,.theme-menu-body,#token-popover,#refresh-status-popover,#quota-failures-popover,.hint,#heat-tooltip) {
+html[data-style=hud][data-platform] :where(dialog,.multi-panel,.win-select-menu,.panel-menu,.panel-more-menu,.refresh-menu,.machine-menu-body,.wake-more-menu,.workspace-help-menu,.theme-menu-body,#token-popover,#refresh-status-popover,#quota-failures-popover,.hint,#heat-tooltip,#vram-user-tooltip) {
   background-color:var(--hud-panel); border-color:var(--hud-line-2); border-radius:var(--style-radius-4);
   box-shadow:0 0 0 1px rgb(0 0 0 / .2),0 18px 40px -12px rgb(0 0 0 / calc(.25 + var(--hud-glow) * .4));
 }

@@ -95,32 +95,45 @@ enum Palette {
     static let tintSurfaceOpacity = 0.08
     /// Solid card fill in the detail window, shared with the Web build's --detail-card.
     static let detailCard = adaptive(DesignTokens.detailCardLight, DesignTokens.detailCardDark)
-    private static var modelSlots: [String: [String: Int]] = [:]
-    private static var modelUsedSlots: [String: Set<Int>] = [:]
-    private static let modelLock = NSLock()
+    // Assignments are stable across refreshes, but GPU users never consume model colors.
+    private final class ColorSlots {
+        private var slots: [String: [String: Int]] = [:]
+        private var usedSlots: [String: Set<Int>] = [:]
+        private let lock = NSLock()
+        func slot(_ name: String, preset: ChartPreset) -> Int {
+            lock.lock(); defer { lock.unlock() }
+            if let slot = slots[preset.id]?[name] { return slot }
+            let hash = name.utf8.reduce(UInt32(2166136261)) { ($0 ^ UInt32($1)) &* 16777619 }
+            let count = preset.lightHigh.count
+            var slot = Int(hash % UInt32(count))
+            let used = usedSlots[preset.id] ?? []
+            for _ in 0..<count { if !used.contains(slot) { break }; slot = (slot + 1) % count }
+            slots[preset.id, default: [:]][name] = slot
+            usedSlots[preset.id, default: []].insert(slot)
+            return slot
+        }
+        func register(_ names: [String]) {
+            let ordered = Set(names).sorted()
+            for preset in Palette.chartPresets { for name in ordered { _ = slot(name, preset: preset) } }
+        }
+        func color(_ name: String, preset: String?, contrast: String?) -> Color {
+            let family = Palette.chartPreset(named: preset ?? UserDefaults.standard.string(forKey: "appearance.chartPalette") ?? "classic")
+            let level = contrast ?? UserDefaults.standard.string(forKey: "appearance.chartContrast") ?? "high"
+            let index = slot(name, preset: family)
+            return Palette.adaptive(family.colors(dark: false, contrast: level)[index], family.colors(dark: true, contrast: level)[index])
+        }
+    }
+    private static let modelSlots = ColorSlots(), gpuUserSlots = ColorSlots()
     static func chartPreset(named name: String) -> ChartPreset {
         chartPresets.first { $0.id == name } ?? chartPresets[0]
     }
-    static func registerModels(_ names: [String]) {
-        for preset in chartPresets { for name in Set(names).sorted() { _ = modelSlot(name, preset: preset) } }
-    }
-    private static func modelSlot(_ name: String, preset: ChartPreset) -> Int {
-        modelLock.lock(); defer { modelLock.unlock() }
-        if let slot = modelSlots[preset.id]?[name] { return slot }
-        let hash = name.utf8.reduce(UInt32(2166136261)) { ($0 ^ UInt32($1)) &* 16777619 }
-        let count = preset.lightHigh.count
-        var slot = Int(hash % UInt32(count))
-        let used = modelUsedSlots[preset.id] ?? []
-        for _ in 0..<count { if !used.contains(slot) { break }; slot = (slot + 1) % count }
-        modelSlots[preset.id, default: [:]][name] = slot
-        modelUsedSlots[preset.id, default: []].insert(slot)
-        return slot
-    }
+    static func registerModels(_ names: [String]) { modelSlots.register(names) }
+    static func registerGPUUsers(_ names: [String]) { gpuUserSlots.register(names) }
     static func model(_ name: String, preset: String? = nil, contrast: String? = nil) -> Color {
-        let family = chartPreset(named: preset ?? UserDefaults.standard.string(forKey: "appearance.chartPalette") ?? "classic")
-        let level = contrast ?? UserDefaults.standard.string(forKey: "appearance.chartContrast") ?? "high"
-        let slot = modelSlot(name, preset: family)
-        return adaptive(family.colors(dark: false, contrast: level)[slot], family.colors(dark: true, contrast: level)[slot])
+        modelSlots.color(name, preset: preset, contrast: contrast)
+    }
+    static func gpuUser(_ name: String, preset: String? = nil, contrast: String? = nil) -> Color {
+        gpuUserSlots.color(name, preset: preset, contrast: contrast)
     }
     /// Fixed 4-color sequence for Token composition parts: input, output, cacheRead, cacheWrite.
     static func tokenPartColors(preset: String? = nil, contrast: String? = nil) -> [Color] {

@@ -1,9 +1,15 @@
 import json
+import math
 import os
 import re
 import subprocess
 import sys
 import time
+
+try:
+    import pwd
+except ImportError:
+    pwd = None
 
 enabled = set(json.loads(sys.argv[1]))
 out = {"timestamp": time.time(), "monotonic": time.monotonic(), "errors": {}}
@@ -84,8 +90,57 @@ def network():
                        "rxDrops": int(f[3]), "txBytes": int(f[8]), "txPackets": int(f[9]), "txErrors": int(f[10]), "txDrops": int(f[11])})
     return result
 
-def gpu():
-    fields = "index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw"
+def _query_gpu_apps(kind):
+    try:
+        process = subprocess.run(["nvidia-smi", "--query-" + kind + "=gpu_uuid,pid,used_gpu_memory",
+                                  "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5, check=True)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return  # Process queries are optional; retain the device totals.
+    for line in process.stdout.splitlines():
+        try:
+            uuid, pid, mib = (part.strip() for part in line.split(","))
+            pid, mib = int(pid), float(mib)
+        except ValueError:
+            continue
+        if 0 < pid <= 2147483647 and math.isfinite(mib) and mib > 0:
+            yield uuid, pid, mib
+
+def _gpu_users(devices):
+    by_gpu_pid = {}
+    for kind in ("compute-apps", "graphics-apps"):
+        for uuid, pid, mib in _query_gpu_apps(kind):
+            if uuid in devices:
+                # A C+G process may appear in both queries.
+                by_gpu_pid[uuid, pid] = max(mib, by_gpu_pid.get((uuid, pid), 0))
+        if not any((gpu["memoryUsedMiB"] or 0) - sum(size for (key, _), size in by_gpu_pid.items() if key == uuid) > 128
+                   for uuid, gpu in devices.items()):
+            break
+
+    owners, names = {}, {}
+    for pid in {pid for _, pid in by_gpu_pid}:
+        try:
+            uid = os.stat(f"/proc/{pid}").st_uid
+        except OSError:
+            continue  # Exited or hidden by /proc permissions.
+        if uid not in names:
+            try:
+                names[uid] = pwd.getpwuid(uid).pw_name if pwd else f"uid:{uid}"
+            except (KeyError, OSError, OverflowError):
+                names[uid] = f"uid:{uid}"
+        owners[pid] = names[uid]
+    totals = {}
+    for (uuid, pid), mib in by_gpu_pid.items():
+        user = owners.get(pid)
+        if user:
+            users = totals.setdefault(uuid, {})
+            users[user] = users.get(user, 0) + mib
+    for uuid, users in totals.items():
+        devices[uuid]["memoryUsers"] = [{"user": name, "memoryUsedMiB": size}
+                                        for name, size in sorted(users.items(), key=lambda item: (-item[1], item[0]))]
+
+def gpu(include_users=True):
+    fields = "index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,uuid"
+    devices = {}
     process = subprocess.run(["nvidia-smi", "--query-gpu=" + fields, "--format=csv,noheader,nounits"],
                              capture_output=True, text=True, timeout=5, check=True)
     result = []
@@ -94,6 +149,12 @@ def gpu():
         number = lambda index: float(f[index]) if re.fullmatch(r"[0-9.]+", f[index]) else None
         result.append({"id": f[0], "name": f[1], "utilization": number(2), "memoryUsedMiB": number(3),
                        "memoryTotalMiB": number(4), "temperature": number(5), "powerWatts": number(6)})
+        if len(f) == 8 and f[7] not in ("", "N/A", "[N/A]"):
+            devices[f[7]] = result[-1]
+    if (include_users and devices and (len(result) >= 2 or
+            sum(g["memoryTotalMiB"] or 0 for g in result) * 1048576 >= 48_000_000_000)
+            and any((g["memoryUsedMiB"] or 0) > 0 for g in result)):
+        _gpu_users(devices)
     return result
 
 def addresses():
@@ -137,10 +198,11 @@ def addresses():
         pass
     return rows
 
-for key, function in (("cpu", cpu), ("memory", memory), ("filesystems", filesystems), ("disk", disks), ("network", network), ("gpu", gpu)):
+warm = len(sys.argv) > 2 and sys.argv[2] == "true"
+for key, function in (("cpu", cpu), ("memory", memory), ("filesystems", filesystems), ("disk", disks), ("network", network), ("gpu", lambda: gpu(include_users=not warm))):
     collect(key, function)
 host_addresses = addresses()
-if len(sys.argv) > 2 and sys.argv[2] == "true":
+if warm:
     previous = dict(out)
     time.sleep(0.25)
     out = {"timestamp": time.time(), "monotonic": time.monotonic(), "errors": {},

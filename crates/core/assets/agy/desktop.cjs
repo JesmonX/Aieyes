@@ -20,7 +20,7 @@ delete process.env.AIEYES_AGY_HOST_HOME;
 process.env.HOME = home;
 app.setPath('home',home);
 app.setName('Antigravity Aieyes');
-app.setVersion(version);
+if (version) app.setVersion(version);
 app.setPath('userData',profile);
 app.setPath('sessionData',profile);
 app.setAppLogsPath(path.join(profile,'logs'));

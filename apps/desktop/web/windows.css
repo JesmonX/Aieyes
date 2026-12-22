@@ -73,13 +73,13 @@ html:is([data-platform=windows],[data-platform=linux])[data-theme=dark]:is([data
   html:is([data-platform=windows],[data-platform=linux]) :is(.heading-refresh,.estimate-entry,#token-summary,#sidebar-toggle,.panel-actions > button,#panel-refresh,.window-controls button) { background-image:none; }
   /* Keep the shared finish at low specificity: IDs in :is() otherwise give
      every menu an ID-level rule that defeats the opaque menu policy below. */
-  html:is([data-platform=windows],[data-platform=linux]) :where(dialog,.multi-panel,.win-select-menu,.panel-menu,.panel-more-menu,.refresh-menu,.machine-menu-body,.wake-more-menu,.workspace-help-menu,.theme-menu-body,#token-popover,#refresh-status-popover,#quota-failures-popover,.hint) {
+  html:is([data-platform=windows],[data-platform=linux]) :where(dialog,.multi-panel,.win-select-menu,.panel-menu,.panel-more-menu,.refresh-menu,.machine-menu-body,.wake-more-menu,.workspace-help-menu,.theme-menu-body,#token-popover,#refresh-status-popover,#quota-failures-popover,.hint,#vram-user-tooltip) {
     background-color:var(--win-overlay-fill); background-image:var(--win-sheen);
     border-color:var(--border); box-shadow:var(--win-overlay-shadow);
     backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px);
   }
   html:is([data-platform=windows],[data-platform=linux]) :is(.panel-menu,.panel-more-menu,.refresh-menu,.machine-menu-body,.wake-more-menu,.workspace-help-menu,.theme-menu-body) button { background-image:none; }
-  html:is([data-platform=windows],[data-platform=linux])[data-material=opaque] :is(dialog,.multi-panel,.win-select-menu,.panel-menu,.panel-more-menu,.refresh-menu,.machine-menu-body,#token-popover,#refresh-status-popover,#quota-failures-popover,.hint) { backdrop-filter:none; -webkit-backdrop-filter:none; }
+  html:is([data-platform=windows],[data-platform=linux])[data-material=opaque] :is(dialog,.multi-panel,.win-select-menu,.panel-menu,.panel-more-menu,.refresh-menu,.machine-menu-body,#token-popover,#refresh-status-popover,#quota-failures-popover,.hint,#vram-user-tooltip) { backdrop-filter:none; -webkit-backdrop-filter:none; }
   html:is([data-platform=windows],[data-platform=linux]) #token-popover .card { background:transparent; box-shadow:none; }
   html:is([data-platform=windows],[data-platform=linux]) #editor-backdrop,html:is([data-platform=windows],[data-platform=linux]) dialog::backdrop { background:rgb(12 18 32 / 20%); backdrop-filter:blur(3px); }
   /* Opaque text menus are independent of the selected native window material.
@@ -129,7 +129,7 @@ html:is([data-platform=windows],[data-platform=linux])[data-theme=dark]:is([data
 }
 @media (prefers-reduced-transparency:reduce) {
   html:is([data-platform=windows],[data-platform=linux]):is([data-material=mica],[data-material=acrylic],[data-material=blur]) :is(.overview-usage,.quota-card,.quota-placeholder,.resource-block,.server-gpu,.server-filesystems,.server-network-rates) { background:var(--solid); }
-  html:is([data-platform=windows],[data-platform=linux]) :is(dialog,.multi-panel,.win-select-menu,.panel-menu,.panel-more-menu,.refresh-menu,.machine-menu-body,#token-popover,#refresh-status-popover,#quota-failures-popover,.hint) { backdrop-filter:none; -webkit-backdrop-filter:none; }
+  html:is([data-platform=windows],[data-platform=linux]) :is(dialog,.multi-panel,.win-select-menu,.panel-menu,.panel-more-menu,.refresh-menu,.machine-menu-body,#token-popover,#refresh-status-popover,#quota-failures-popover,.hint,#vram-user-tooltip) { backdrop-filter:none; -webkit-backdrop-filter:none; }
 }
 }
 

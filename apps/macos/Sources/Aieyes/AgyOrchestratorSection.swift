@@ -695,15 +695,9 @@ struct AgyOrchestratorSection: View {
 
     private func openDesktop(_ config: OrchestratorConfig) {
         let process = Process()
-        let files = FileManager.default
-        let home = files.homeDirectoryForCurrentUser
+        let home = FileManager.default.homeDirectoryForCurrentUser
         var env = ProcessInfo.processInfo.environment
-        let nvm = home.appendingPathComponent(".nvm/versions/node")
-        let versions = (try? files.contentsOfDirectory(atPath: nvm.path)) ?? []
-        let paths = versions.filter { $0.hasPrefix("v") }.sorted {
-            $0.compare($1, options: .numeric) == .orderedDescending
-        }.map { nvm.appendingPathComponent($0).appendingPathComponent("bin").path }
-        env["PATH"] = (paths + [home.path + "/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", env["PATH"] ?? "/usr/bin:/bin"]).joined(separator: ":")
+        env["PATH"] = EngineClient.enrichedPath(existing: env["PATH"])
         process.environment = env
         process.currentDirectoryURL = home
         process.executableURL = env["AIEYES_CORE_PATH"].map { URL(fileURLWithPath: $0) }

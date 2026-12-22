@@ -399,7 +399,7 @@ html[data-platform=windows] :is(.dialog-foot,.dialog-actions) > [role=status] { 
 /* The global reduced-motion switch lives once, in style.css overrides. */
 @media(forced-colors:active) {
   button.danger,button.danger:enabled:hover,button.danger:enabled:active { background:Canvas; color:ButtonText; border-color:ButtonText; }
-  button,input,select,textarea,dialog,.panel-menu,.panel-more-menu,.refresh-menu,.multi-panel,.hint,#heat-tooltip { background:Canvas; color:CanvasText; border-color:ButtonText; }
+  button,input,select,textarea,dialog,.panel-menu,.panel-more-menu,.refresh-menu,.multi-panel,.hint,#heat-tooltip,#vram-user-tooltip { background:Canvas; color:CanvasText; border-color:ButtonText; }
   nav button.active,aside nav button.active,.panel-tabs button.active,.settings-tabs button.active,.metric-picker button[aria-pressed=true] { forced-color-adjust:none; background:Highlight; color:HighlightText; box-shadow:none; }
   .primary,.primary:enabled:hover,.primary:enabled:active { forced-color-adjust:none; background:Highlight; color:HighlightText; border-color:ButtonText; box-shadow:none; }
   .primary:disabled { background:Canvas; color:GrayText; border-color:GrayText; }

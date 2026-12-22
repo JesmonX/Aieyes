@@ -36,6 +36,46 @@ typealias Host = Aieyes.Host
         precondition(defaulted.shows("uptime"))
         let gpus = [DeviceMetric(id: "0", name: nil, device: nil, type: nil, memoryUsedMiB: 0, memoryTotalMiB: 8192), DeviceMetric(id: "1", name: nil, device: nil, type: nil, memoryUsedMiB: 24576, memoryTotalMiB: 49152)]
         precondition(host.selectedDevices("gpu", gpus).count == 2)
+        let sample = try decoder.decode(MetricSample.self, from: Data(#"{"timestamp":1,"load":[],"errors":{},"highVramHost":true,"gpu":[{"id":"0","memoryUsedMiB":2048,"memoryTotalMiB":24576,"memoryUsers":[{"user":"alice","memoryUsedMiB":1024},{"user":"bob","memoryUsedMiB":512}]}]}"#.utf8))
+        var gpu = sample.gpu![0]
+        precondition(gpu.memoryUsers?.first?.user == "alice")
+        precondition(!GPUVRAMBreakdown.isHighVRAMHost([gpu]))
+        precondition(GPUVRAMBreakdown.isHighVRAMHost([gpu, gpus[0]]))
+        func breakdown(_ card: DeviceMetric, enabled: Bool = true, flag: Bool? = nil) -> GPUVRAMBreakdown? {
+            GPUVRAMBreakdown.build(reported: [card], visible: [card], showMemory: enabled, highVramHost: flag)
+        }
+        precondition(breakdown(gpu) == nil)
+        let filtered = breakdown(gpu, flag: sample.highVramHost)!
+        precondition(filtered.byGPU["0"]!.map(\.user) == ["alice", "bob", nil])
+        precondition(filtered.byUser["other"]?.memoryUsedMiB == 512)
+        precondition(filtered.byGPU["0"]!.map(\.fraction) == [1.0 / 24, 1.0 / 48, 1.0 / 48])
+        precondition(filtered.byGPU["0"]!.map(\.start) == [0, 1.0 / 24, 1.0 / 16])
+        var first = gpus[1], second = gpu
+        first.memoryTotalMiB = 81920; first.memoryUsedMiB = 61440
+        first.memoryUsers = [.init(user: "alice", memoryUsedMiB: 40960), .init(user: "bob", memoryUsedMiB: 16384)]
+        second.id = "3"; second.memoryUsedMiB = 4096
+        second.memoryUsers = [.init(user: "bob", memoryUsedMiB: 4096)]
+        let combined = GPUVRAMBreakdown.build(reported: [first, second], visible: [first, second], showMemory: true)!
+        let bob = combined.byUser["user:bob"]!
+        precondition(combined.users.count == 3 && bob.memoryUsedMiB == 20480)
+        precondition(bob.gpus.map(\.id) == ["1", "3"] && bob.gpus.map(\.percentText) == ["20.0%", "16.7%"])
+        precondition(combined.byGPU["1"]![1].start == 0.5 && combined.byGPU["1"]![1].percent == 20)
+        precondition(combined.byUser["other"]?.gpus.first?.percent == 5)
+        let onlyFirst = GPUVRAMBreakdown.build(reported: [first, second], visible: [first], showMemory: true)!
+        precondition(onlyFirst.byUser["user:bob"]?.memoryUsedMiB == 16384)
+        gpu.memoryTotalMiB = 46068
+        precondition(GPUVRAMBreakdown.isHighVRAMHost([gpu]))
+        precondition(breakdown(gpu, enabled: false) == nil)
+        gpu.memoryUsedMiB = 768
+        let scaled = breakdown(gpu)!
+        precondition(scaled.byGPU["0"]!.map(\.memoryUsedMiB) == [512, 256])
+        precondition(abs(scaled.byGPU["0"]!.reduce(0.0) { $0 + $1.fraction } - 768.0 / 46068) < 1e-10)
+        gpu.memoryUsedMiB = 1600
+        precondition(breakdown(gpu)?.byUser["other"]?.memoryUsedMiB == 64 && breakdown(gpu)?.byGPU["0"]?.count == 3)
+        gpu.memoryUsedMiB = 0
+        precondition(breakdown(gpu) == nil)
+        gpu.memoryUsedMiB = 2048; gpu.memoryUsers = nil
+        precondition(breakdown(gpu) == nil)
         host.devices = ["gpu:1", "network:eth1", "cpu:__none__"]
         precondition(host.selectedDevices("gpu", gpus).map(\.id) == ["1"])
         precondition(host.selectedDevices("cpu", [DeviceMetric(id: "cpu", name: nil, device: nil, type: nil), DeviceMetric(id: "cpu0", name: nil, device: nil, type: nil)]).map(\.id) == ["cpu"])

@@ -74,10 +74,10 @@ const modelSlots = new Map(),modelUsedSlots = new Map();
 function chartColors(preset = document.documentElement.dataset.chartPalette, contrast = document.documentElement.dataset.chartContrast, theme = document.documentElement.dataset.theme) {
   return (window.AieyesChartPalettes.find((p) => p.id === preset) ?? window.AieyesChartPalettes[0]).variants[(theme === 'dark' ? 'dark' : 'light') + '-' + (contrast === 'low' ? 'low' : 'high')].map((c) => '#' + c);
 }
-const color = (name, preset = document.documentElement.dataset.chartPalette || 'classic') => {
+function categoryColor(name, preset, slotMap, usedMap) {
   const colors = chartColors(preset);
-  if (!modelSlots.has(preset)) {modelSlots.set(preset, new Map());modelUsedSlots.set(preset, new Set());}
-  const slots = modelSlots.get(preset),used = modelUsedSlots.get(preset);
+  if (!slotMap.has(preset)) {slotMap.set(preset, new Map());usedMap.set(preset, new Set());}
+  const slots = slotMap.get(preset),used = usedMap.get(preset);
   if (!slots.has(name)) {
     let hash = 2166136261;for (const c of new TextEncoder().encode(name)) hash = Math.imul(hash ^ c, 16777619) >>> 0;
     let slot = hash % colors.length;
@@ -85,7 +85,16 @@ const color = (name, preset = document.documentElement.dataset.chartPalette || '
     slots.set(name, slot);used.add(slot);
   }
   return colors[slots.get(name)];
-};
+}
+const color = (name, preset = document.documentElement.dataset.chartPalette || 'classic') => categoryColor(name, preset, modelSlots, modelUsedSlots);
+// Keep user assignments independent of the analysis charts.
+const gpuUserSlots = new Map(),gpuUserUsedSlots = new Map();
+function gpuUserColor(name, preset = document.documentElement.dataset.chartPalette || 'classic') {
+  return categoryColor(name, preset, gpuUserSlots, gpuUserUsedSlots);
+}
+function registerGpuUsers(names) {
+  for (const name of [...new Set(names)].sort()) gpuUserColor(name);
+}
 function chartPalettePreview() {
   const form = $('#general-form');if (!form) return '';
   const preset = form.elements.namedItem('appearanceChartPalette')?.value ?? 'classic',contrast = form.elements.namedItem('appearanceChartContrast')?.value ?? 'high';
@@ -1800,11 +1809,141 @@ function capacityPair(used, total) {
   const number = (n) => Number.isFinite(n) ? (n / 1024 ** power).toFixed(1).replace(/\.0$/, '') : '—';
   return number(used) + '/' + number(total) + ' ' + units[power];
 }
-// Usage bars always keep their category color; 90% and above shows as a danger value with a warning mark.
+const HIGH_VRAM_BYTES = 48_000_000_000;
+function isHighVramGpus(gpus) {
+  return gpus.length >= 2 || gpus.reduce((sum, g) => sum + (g.memoryTotalMiB ?? 0), 0) * 1048576 >= HIGH_VRAM_BYTES;
+}
+function isHighVramHost(sample, reported) {
+  return sample?.highVramHost === true || isHighVramGpus(reported);
+}
+const vramBreakdowns = new Map();
+function gpuVramSummary(sample, reported, visible, showMemory) {
+  if (!showMemory || !isHighVramHost(sample, reported)) return null;
+  const byGPU = new Map(), byUser = new Map();
+  for (const gpu of visible) {
+    const used = gpu.memoryUsedMiB, total = gpu.memoryTotalMiB;
+    if (!(used > 0 && total > 0)) continue;
+    const users = (gpu.memoryUsers ?? []).filter(u => u.user && Number.isFinite(u.memoryUsedMiB) && u.memoryUsedMiB > 0);
+    const sum = users.reduce((n, u) => n + u.memoryUsedMiB, 0);
+    // Device and process counters are sampled separately. Never overfill the device reading.
+    const scale = sum > used ? used / sum : 1;
+    const segments = [];
+    let start = 0;
+    function append(user, size) {
+      const key = user == null ? 'other' : 'user:' + user, name = user ?? AieyesI18n.t("其他");
+      const fraction = size / total, percent = fraction * 100, amount = bytes(size * 1048576);
+      const title = name + ' · ' + amount + ' · ' + pct(percent);
+      segments.push({key, user, name, size, total, start, fraction, percent, amount, title});
+      start += fraction;
+      if (!byUser.has(key)) byUser.set(key, {key, user, name, totalMiB: 0, gpus: []});
+      const entry = byUser.get(key);
+      entry.totalMiB += size;
+      entry.gpus.push({gpuId: String(gpu.id), gpuName: gpu.name, sizeMiB: size, totalMiB: total, amount, percent});
+    }
+    for (const row of users) append(row.user, row.memoryUsedMiB * scale);
+    if (used > sum) append(null, used - sum);
+    byGPU.set(gpu.id, segments);
+  }
+  const names = [...byUser.values()].map(entry => entry.user).filter(Boolean);
+  if (!names.length) return null;
+  registerGpuUsers(names);
+  for (const entry of byUser.values()) {
+    entry.color = entry.user == null ? 'var(--faint)' : gpuUserColor(entry.user);
+    entry.amount = bytes(entry.totalMiB * 1048576);
+  }
+  for (const segments of byGPU.values()) for (const segment of segments) segment.color = byUser.get(segment.key).color;
+  return {byGPU, byUser};
+}
+function segmentedResourceBar(value, label, segments, gpuId) {
+  if (value == null || !segments?.length) return resourceBar(value, label);
+  const attrs = (s, width) => `data-vram-user="${escapeHTML(s.key)}" data-vram-gpu="${escapeHTML(gpuId)}" style="left:${s.start * 100}%;width:${width * 100}%;--gpu-user-color:${s.color}"`;
+  const fills = segments.map(s => `<i ${attrs(s, s.fraction)} tabindex="0" aria-label="${escapeHTML(s.title)}"></i>`).join('');
+  const named = segments.filter(s => s.user != null);
+  const labels = named.map(s => `<span class="vram-user-label" data-vram-user="${escapeHTML(s.key)}" data-vram-gpu="${escapeHTML(gpuId)}" style="--gpu-user-color:${s.color}"><i class="vram-user-dot" aria-hidden="true"></i><span class="vram-user-name" data-user-text>${escapeHTML(s.name)}</span></span>`).join('');
+  return `<div class="resource-bar resource-bar-segmented" role="progressbar" aria-label="${escapeHTML(label)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${value}">${fills}</div>${labels ? `<div class="vram-user-labels">${labels}</div>` : ''}`;
+}
+
+let vramHover = null, vramTip = null;
+function applyVramHover(list, userKey) {
+  list.dataset.vramHighlighting = 'true';
+  for (const el of list.querySelectorAll('[data-vram-user]')) {
+    if (el.dataset.vramUser === userKey) el.dataset.vramMatch = 'true';
+    else delete el.dataset.vramMatch;
+  }
+}
+function clearVramHover() {
+  if (!vramHover) return;
+  for (const list of document.querySelectorAll('[data-vram-highlighting]')) {
+    delete list.dataset.vramHighlighting;
+    for (const el of list.querySelectorAll('[data-vram-match]')) delete el.dataset.vramMatch;
+  }
+  vramHover = null;
+  if (vramTip) {
+    vramTip.dataset.show = 'false';
+    if (vramTip.hidePopover && vramTip.matches(':popover-open')) vramTip.hidePopover();
+    vramTip.hidden = true;
+  }
+}
+function showVramHover(hostId, gpuId, userKey, fallbackEl) {
+  const entry = vramBreakdowns.get(hostId)?.byUser.get(userKey);
+  const list = [...document.querySelectorAll('.server-gpu-list[data-vram-host]')].find(el => el.dataset.vramHost === hostId);
+  const anchor = list && ([...list.querySelectorAll('i[data-vram-user]')].find(el => el.dataset.vramGpu === gpuId && el.dataset.vramUser === userKey) ?? fallbackEl);
+  if (!entry || !anchor?.isConnected) return clearVramHover();
+  if (vramHover && vramHover.hostId !== hostId) clearVramHover();
+  window.AieyesHint?.hide();
+  vramHover = {hostId, gpuId, userKey};
+  applyVramHover(list, userKey);
+  if (!vramTip?.isConnected) {
+    vramTip = document.createElement('div');
+    vramTip.id = 'vram-user-tooltip';
+    vramTip.setAttribute('role', 'tooltip');
+    if (vramTip.showPopover) vramTip.popover = 'manual';
+    vramTip.hidden = true;
+    document.body.appendChild(vramTip);
+  }
+  const tip = vramTip;
+  tip.style.setProperty('--gpu-user-color', entry.color);
+  const rows = entry.gpus.map(g => `<div class="vram-tip-row" data-current="${g.gpuId === gpuId}"><span>GPU ${escapeHTML(g.gpuId)}</span><span>${g.amount}</span><span class="vram-tip-pct">${pct(g.percent)}</span></div>`).join('');
+  tip.innerHTML = `<div class="vram-tip-head"><i class="vram-tip-dot"></i><strong class="vram-tip-user" data-user-text>${escapeHTML(entry.name)}</strong><span class="vram-tip-total">${entry.amount}</span></div><div class="vram-tip-rows">${rows}</div>`;
+  tip.hidden = false;
+  if (tip.showPopover && !tip.matches(':popover-open')) tip.showPopover();
+  const box = anchor.getBoundingClientRect(), edge = 10, gap = 10;
+  const above = box.top - gap - tip.offsetHeight >= edge;
+  const bottom = anchor.closest('.server-resource-strip').getBoundingClientRect().bottom;
+  const top = above ? box.top - gap - tip.offsetHeight : Math.min(innerHeight - tip.offsetHeight - edge, bottom + gap);
+  tip.style.left = Math.max(edge, Math.min(innerWidth - tip.offsetWidth - edge, box.left + (box.width - tip.offsetWidth) / 2)) + 'px';
+  tip.style.top = Math.max(edge, top) + 'px';
+  tip.dataset.side = above ? 'top' : 'bottom';
+  tip.dataset.show = 'true';
+}
+function syncVramHover() {
+  if (vramHover) showVramHover(vramHover.hostId, vramHover.gpuId, vramHover.userKey);
+}
+function enterVram(event) {
+  const el = event.target.closest?.('[data-vram-user]'), list = el?.closest('[data-vram-host]');
+  if (list && !el.contains(event.relatedTarget)) showVramHover(list.dataset.vramHost, el.dataset.vramGpu, el.dataset.vramUser, el);
+}
+function leaveVram(event) {
+  const el = event.target.closest?.('[data-vram-user]');
+  if (!el || !vramHover) return;
+  const next = event.relatedTarget?.closest?.('[data-vram-user]');
+  if (!next || next.closest('[data-vram-host]') !== el.closest('[data-vram-host]')) clearVramHover();
+}
+document.addEventListener('pointerover', enterVram);
+document.addEventListener('pointerout', leaveVram);
+document.addEventListener('focusin', enterVram);
+document.addEventListener('focusout', leaveVram);
+document.addEventListener('keydown', event => { if (event.key === 'Escape') clearVramHover(); });
+document.addEventListener('scroll', clearVramHover, true);
+window.addEventListener('resize', clearVramHover);
+window.addEventListener('blur', clearVramHover);
+window.AieyesVramHover = {sync: syncVramHover, clear: clearVramHover};
+// The warning remains independent of the bar colors.
 function highLoadMark() {return `<span class="high-load-mark" role="img" title="${AieyesI18n.t("高负载")}" aria-label="${AieyesI18n.t("高负载")}">${uiIcon('warning')}</span>`;}
-function resourceStrip(title, percent, detail = '', warnHigh = true) {
+function resourceStrip(title, percent, detail = '', warnHigh = true, segments = null, gpuId = '') {
   const value = resourcePercent(percent),label = value == null ? detail || '—' : (detail ? detail + ' · ' : '') + Math.round(value) + '%';
-  return `<div class="server-resource-strip" title="${escapeHTML(title + ' ' + label)}"><div class="resource-strip-heading"><span>${escapeHTML(title)}</span><strong${warnHigh && value >= 90 ? ' class="high-load"' : ''}>${warnHigh && value >= 90 ? highLoadMark() : ''}${escapeHTML(label)}</strong></div>${resourceBar(value, title + ' ' + label)}</div>`;
+  const tooltip = [title + ' ' + label, segments?.map(s => s.title).join('\n')].filter(Boolean).join('\n');
+  return `<div class="server-resource-strip"${segments?.length ? '' : ` title="${escapeHTML(tooltip)}"`}><div class="resource-strip-heading"><span>${escapeHTML(title)}</span><strong${warnHigh && value >= 90 ? ' class="high-load"' : ''}>${warnHigh && value >= 90 ? highLoadMark() : ''}${escapeHTML(label)}</strong></div>${segmentedResourceBar(value, tooltip, segments, gpuId)}</div>`;
 }
 // `trend` is the tile's last hour (host-trend.js), drawn between the title and the value.
 function resourceBlock(label, percent, detail = '', kind = 'cpu', trend = '') {
@@ -1824,9 +1963,17 @@ function serverSummary(host, sample) {
   // a row of their own above them that stays in place, with a dash until two minutes join.
   const reported = sample?.gpu ?? [],gpuTrend = enabled('gpu') ? trend('gpu') : '';
   const busiest = reported.length > 1 && gpus.length && reported.some((g) => g.utilization != null) ? `<div class="host-trend-row" data-resource="gpu"><span>${AieyesI18n.t("GPU 最高利用率 · 近 60 分钟")}</span>${gpuTrend || '<span class="host-trend-empty" aria-hidden="true">—</span>'}</div>` : '';
-  const gpuCards = gpus.map((g) => `<div class="server-gpu" data-resource="gpu" data-gpu="${escapeHTML(g.id)}"><div class="server-gpu-title"><strong>GPU ${escapeHTML(g.id)}</strong><span title="${escapeHTML(g.name ?? '—')}">${escapeHTML(g.name ?? '—')}</span>${reported.length === 1 ? gpuTrend : ''}</div><div class="server-gpu-metrics" data-memory="${hostShows(host, 'gpuMemory')}">${resourceStrip(AieyesI18n.t("利用率"), g.utilization, '', false)}${hostShows(host, 'gpuMemory') ? resourceStrip(AieyesI18n.t("显存"), capacityPercent(g.memoryUsedMiB, g.memoryTotalMiB), g.memoryUsedMiB == null && !(g.memoryTotalMiB > 0) ? AieyesI18n.t("暂无读数") : capacityPair(g.memoryUsedMiB == null ? null : g.memoryUsedMiB * 1048576, g.memoryTotalMiB == null ? null : g.memoryTotalMiB * 1048576)) : ''}</div></div>`).join('');
+  const showMemory = hostShows(host, 'gpuMemory'),vram = gpuVramSummary(sample, reported, gpus, showMemory);
+  if (vram) vramBreakdowns.set(host.id, vram); else vramBreakdowns.delete(host.id);
+  const gpuCards = gpus.map((g) => {
+    const segments = vram?.byGPU.get(g.id);
+    const detail = g.memoryUsedMiB == null && !(g.memoryTotalMiB > 0) ? AieyesI18n.t("暂无读数") : capacityPair(g.memoryUsedMiB == null ? null : g.memoryUsedMiB * 1048576, g.memoryTotalMiB == null ? null : g.memoryTotalMiB * 1048576);
+    const memoryStrip = showMemory ? resourceStrip(AieyesI18n.t("显存"), capacityPercent(g.memoryUsedMiB, g.memoryTotalMiB), detail, true, segments, g.id) : '';
+    return `<div class="server-gpu" data-resource="gpu" data-gpu="${escapeHTML(g.id)}"><div class="server-gpu-title"><strong>GPU ${escapeHTML(g.id)}</strong><span title="${escapeHTML(g.name ?? '—')}">${escapeHTML(g.name ?? '—')}</span>${reported.length === 1 ? gpuTrend : ''}</div><div class="server-gpu-metrics" data-memory="${showMemory}">${resourceStrip(AieyesI18n.t("利用率"), g.utilization, '', false)}${memoryStrip}</div></div>`;
+  }).join('');
+  const gpuList = `<div class="server-gpu-list balanced-grid"${vram ? ` data-vram-host="${escapeHTML(host.id)}"` : ''}>${gpuCards}</div>`;
   const filesystems = hostDevices(host, 'filesystems', sample?.filesystems),fsSummary = enabled('filesystems') ? `<div class="server-filesystems" data-resource="storage"><span class="muted">${AieyesI18n.t("文件系统")}</span><div class="server-filesystem-list balanced-grid">${filesystems.length ? filesystems.map((fs) => `<div data-filesystem="${escapeHTML(fs.id)}">${resourceStrip(fs.id, capacityPercent(fs.used, fs.total), capacityPair(fs.used, fs.total))}</div>`).join('') : `<span class="muted">${sample?.filesystems ? AieyesI18n.t("无已选挂载点") : '—'}</span>`}</div></div>` : '';
-  return `<div class="server-summary-metrics">${system ? `<div class="server-system-metrics">${system}</div>` : ''}${busiest}${gpuCards ? `<div class="server-gpu-list balanced-grid">${gpuCards}</div>` : enabled('gpu') ? `<span class="muted">GPU ${sample?.gpu ? AieyesI18n.t("无已选设备") : '—'}</span>` : ''}${fsSummary}${enabled('network') ? `<div class="server-network-rates balanced-grid" data-resource="network">${networks.length ? [primaryNetwork(networks)].map((n) => `<div><span>${escapeHTML(n.id)}</span><strong>↓ ${speed(n.rxBytesPerSecond)} · ↑ ${speed(n.txBytesPerSecond)}</strong></div>`).join('') : `<span>${AieyesI18n.t("网络 —")}</span>`}</div>` : ''}<div class="server-summary-facts">${hostShows(host, 'uptime') ? `<span data-host-uptime>${AieyesI18n.t("连续运行 ")}<strong>${uptimeText(sample?.uptime)}</strong></span>` : ''}<span class="server-sample-time muted">${AieyesI18n.t("采样 {0}{1}", date(sample?.timestamp), !host.enabled ? AieyesI18n.t(" · 已暂停，保留旧读数") : '')}</span></div></div>`;
+  return `<div class="server-summary-metrics">${system ? `<div class="server-system-metrics">${system}</div>` : ''}${busiest}${gpuCards ? gpuList : enabled('gpu') ? `<span class="muted">GPU ${sample?.gpu ? AieyesI18n.t("无已选设备") : '—'}</span>` : ''}${fsSummary}${enabled('network') ? `<div class="server-network-rates balanced-grid" data-resource="network">${networks.length ? [primaryNetwork(networks)].map((n) => `<div><span>${escapeHTML(n.id)}</span><strong>↓ ${speed(n.rxBytesPerSecond)} · ↑ ${speed(n.txBytesPerSecond)}</strong></div>`).join('') : `<span>${AieyesI18n.t("网络 —")}</span>`}</div>` : ''}<div class="server-summary-facts">${hostShows(host, 'uptime') ? `<span data-host-uptime>${AieyesI18n.t("连续运行 ")}<strong>${uptimeText(sample?.uptime)}</strong></span>` : ''}<span class="server-sample-time muted">${AieyesI18n.t("采样 {0}{1}", date(sample?.timestamp), !host.enabled ? AieyesI18n.t(" · 已暂停，保留旧读数") : '')}</span></div></div>`;
 }
 function renderServers() {window.AieyesMotion?.captureNavigation();window.AieyesServers.render();window.AieyesSingleSelect?.mountAll($('#content'));window.AieyesMotion?.didRender('servers');}
 function serverGroupContent(key, value, host) {

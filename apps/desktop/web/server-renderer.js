@@ -29,7 +29,7 @@
     if (paint) {savePanelView();render();document.querySelector(`[data-server-view="${CSS.escape(value)}"]`)?.focus({ preventScroll: true });}
   }
   function request() {if (!frame && !document.hidden) frame = requestAnimationFrame(() => {frame = 0;if (state.page === 'servers') render();else clear();});}
-  function clear() {for (const list of lists) list.dispose();cards.clear();root = null;}
+  function clear() {window.AieyesVramHover?.clear();vramBreakdowns.clear();for (const list of lists) list.dispose();cards.clear();root = null;}
   class DeviceList {
     constructor(element, key, host) {this.el = element;this.key = key;this.host = host;this.rows = [];this.heights = new Map();this.nodes = new Map();this.before = document.createElement('div');this.after = document.createElement('div');this.before.className = this.after.className = 'metric-spacer';element.replaceChildren(this.before, this.after);element.setAttribute('role', 'list');element.setAttribute('aria-label', AieyesI18n.t("{0}设备", groups[key]));this.observer = new ResizeObserver((entries) => {let changed = false;for (const entry of entries) {const id = entry.target.dataset.deviceID,h = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height;if (h > 0 && Math.abs((this.heights.get(id) ?? this.estimate()) - h) > 1) {this.heights.set(id, h);changed = true;}}if (changed) request();});lists.add(this);}
     estimate() {return this.key === 'cpu' ? 60 : 72;}
@@ -56,7 +56,8 @@
     dispose() {this.observer.disconnect();lists.delete(this);this.nodes.clear();}
   }
   function paintCard(card, host, result) {
-    const signature = JSON.stringify([host, result?.sampleSession && result?.sampleVersion != null ? [result.sampleSession, result.sampleVersion] : result, window.AieyesHostTrend?.revision ?? 0]);if (card.signature === signature) return;
+    const {theme, chartPalette, chartContrast} = document.documentElement.dataset;
+    const signature = JSON.stringify([theme, chartPalette, chartContrast, window.AieyesI18n?.language, host, result?.sampleSession && result?.sampleVersion != null ? [result.sampleSession, result.sampleVersion] : result, window.AieyesHostTrend?.revision ?? 0]);if (card.signature === signature) return;
     card.signature = signature;
     const sample = result?.sample;
     // Status is text under the name (with the sample age or failure reason); refreshing is its own button.
@@ -66,7 +67,9 @@
     patch(card.heading, `<div class="server-identity"><h2 style="margin:0">${name}</h2><div class="sub"><span class="server-target">${escapeHTML(host.target)}</span><span class="host-status" data-host-status="${escapeHTML(host.id)}"><i aria-hidden="true"></i><span data-host-status-label></span></span></div>${addressHTML}</div><div class="server-card-actions"><button type="button" class="host-reason" data-host-reason="${escapeHTML(host.id)}" hidden>${AieyesI18n.t("查看原因")}</button><button type="button" data-host-settings="${escapeHTML(host.id)}" aria-label="${AieyesI18n.t("{0}的监控设置", name)}">${AieyesI18n.t("监控设置")}</button><button type="button" class="host-refresh" data-host-refresh="${escapeHTML(host.id)}" aria-label="${AieyesI18n.t("立即采样这台主机")}" title="${AieyesI18n.t("立即采样这台主机")}">${uiIcon('refresh')}</button></div>`);
     // A host without any reading is one row: name, status/refresh and settings; errors stay expandable below.
     card.el.toggleAttribute('data-compact', !sample);
+    if (!sample) vramBreakdowns.delete(host.id);
     patch(card.summary, sample ? serverSummary(host, sample) : '');
+    window.AieyesVramHover?.sync();
     patch(card.health, `${result?.error ? `<div class="server-feedback-summary">${AieyesUI.errorHTML(result.error, AieyesI18n.t("服务器连接失败"))}</div>` : ''}${Object.keys(sample?.errors ?? {}).filter((k) => (host.metrics ?? Object.keys(groups)).includes(k)).map((k) => `<p class="server-feedback-summary">${AieyesI18n.t("{0} · 采集失败", escapeHTML(groups[k] ?? k))}</p>`).join('')}`);
     if (!card.disclosure.open) return;
     const enabled = (host.metrics ?? Object.keys(groups)).filter((key) => sample?.[key]);
@@ -93,7 +96,7 @@
     patch(tabs, `<div class="tab-scroller">${choice('all', AieyesI18n.t("全部"))}${choice('errors', AieyesI18n.t("异常"), issues)}${choice('paused', AieyesI18n.t("已暂停"), paused)}${hosts.length ? '<span class="server-view-divider" aria-hidden="true"></span>' : ''}${hosts.map((h) => choice(h.id, h.name || h.target)).join('')}</div>`);
     const ids = new Set(selected.map((h) => h.id));
     patch(document.querySelector('[data-server-count]'), (view === 'all' ? AieyesI18n.t("共 {0} 台主机", hosts.length) : AieyesI18n.t("显示 {0} 台，共 {1} 台", selected.length, hosts.length)) + ' ' + refreshIndicator('hosts'));
-    for (const [id, card] of cards) if (!ids.has(id)) {for (const g of card.groups.values()) g.list?.dispose();card.el.remove();cards.delete(id);}
+    for (const [id, card] of cards) if (!ids.has(id)) {for (const g of card.groups.values()) g.list?.dispose();card.el.remove();cards.delete(id);vramBreakdowns.delete(id);window.AieyesVramHover?.sync();}
     let previous = null;
     for (const host of selected) {
       let card = cards.get(host.id);
@@ -122,6 +125,8 @@
     const reason = event.target.closest('[data-host-reason]');
     if (reason) {const card = reason.closest('.server-card'),details = card?.querySelector('[data-server-health] .error-details') ?? card?.querySelector('.server-more');if (details) {details.open = true;details.scrollIntoView({ block: 'nearest' });details.querySelector('summary')?.focus({ preventScroll: true });}}
   });
+  window.addEventListener('aieyes:appearance', request);
+  window.addEventListener('aieyes:language', request);
   document.addEventListener('scroll', request, { capture: true, passive: true });window.addEventListener('resize', request);
   document.addEventListener('visibilitychange', () => {if (!document.hidden) request();});
   new MutationObserver(() => {if (root && !root.isConnected) clear();}).observe(document.body, { childList: true, subtree: true });

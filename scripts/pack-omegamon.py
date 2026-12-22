@@ -28,7 +28,7 @@ with TemporaryDirectory(dir=assets.parent) as directory:
                         if row in (0, data["dragRow"], data["alternateDragRow"]):
                             assert b >= 48 and c <= 192, (sheet, row, frame, a, b, c, d)
                 buffer = BytesIO()
-                im.save(buffer, "WEBP", lossless=True, method=4)
+                im.save(buffer, "WEBP", lossless=True, exact=True, method=4)
                 archive.writestr(sheet.parent.name + "/spritesheet.webp", buffer.getvalue())
                 archive.write(manifest, sheet.parent.name + "/stage.json")
     if not check_pack(candidate, minimum=4):

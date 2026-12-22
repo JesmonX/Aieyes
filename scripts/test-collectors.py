@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -85,6 +86,66 @@ class Collectors(unittest.TestCase):
         self.assertEqual(len(data["gpu"]), 2)
         self.assertIsNone(data["gpu"][1]["temperature"])
         self.assertNotIn("filesystems", data)
+
+    def gpu_sample(self, devices, compute='', graphics='', warm=False):
+        files = {'/proc/sys/kernel/random/boot_id': 'boot', '/proc/uptime': '1 0', '/proc/loadavg': '0 0 0'}
+        queries = []
+        original_open, original_stat = open, os.stat
+        def fake_open(path, *args, **kwargs):
+            return io.StringIO(files[path]) if path in files else original_open(path, *args, **kwargs)
+        def stat(path, *args, **kwargs):
+            if str(path).startswith('/proc/'):
+                pid = int(path.split('/')[-1])
+                if pid == 99:
+                    raise PermissionError()
+                return types.SimpleNamespace(st_uid=1 if pid in (10, 11) else pid)
+            return original_stat(path, *args, **kwargs)
+        def run(args, **kwargs):
+            if args[0] == 'ip':
+                return types.SimpleNamespace(stdout='1: eth0 inet 10.0.0.1/24 scope global')
+            self.assertEqual(args[0], 'nvidia-smi')
+            self.assertEqual(kwargs['timeout'], 5)
+            query = args[1].split('=')[0]
+            queries.append(query)
+            result = {'--query-gpu': devices, '--query-compute-apps': compute, '--query-graphics-apps': graphics}[query]
+            if isinstance(result, Exception):
+                raise result
+            return types.SimpleNamespace(stdout=result)
+        def lookup(uid):
+            return types.SimpleNamespace(pw_name={1: 'alice', 20: 'bob'}[uid])
+        output = io.StringIO()
+        with patch('builtins.open', side_effect=fake_open), patch('os.stat', side_effect=stat), \
+                patch.dict(sys.modules, pwd=types.SimpleNamespace(getpwuid=lookup)), patch('subprocess.run', side_effect=run), \
+                patch('time.sleep'), patch('sys.argv', ['collector', '["gpu"]', str(warm).lower()]), contextlib.redirect_stdout(output):
+            runpy.run_path(str(SCRIPTS / 'linux_metrics.py'))
+        sample = json.loads(output.getvalue())
+        self.assertEqual(sample['errors'], {})
+        return sample, queries
+
+    def test_gpu_user_attribution_by_device(self):
+        sample, queries = self.gpu_sample('0, A, 12, 2000, 8192, 55, 80, GPU-A\n1, B, 1, 500, 8192, 42, 30, GPU-B',
+            'GPU-A, 10, 500\nGPU-A, 11, 400\nGPU-A, 20, 800\nGPU-B, 10, 200\nGPU-B, 99, 300\nGPU-B, 22, N/A\nbad',
+            'GPU-A, 10, 600\nGPU-A, 30, 200\nGPU-C, 20, 512')
+        self.assertEqual(queries, ['--query-gpu', '--query-compute-apps', '--query-graphics-apps'])
+        self.assertEqual(sample['gpu'][0]['memoryUsers'], [{'user': 'alice', 'memoryUsedMiB': 1000},
+            {'user': 'bob', 'memoryUsedMiB': 800}, {'user': 'uid:30', 'memoryUsedMiB': 200}])
+        self.assertEqual(sample['gpu'][1]['memoryUsers'], [{'user': 'alice', 'memoryUsedMiB': 200}])
+        self.assertNotIn('GPU-A', json.dumps(sample))
+        self.assertNotIn('pid', json.dumps(sample))
+
+    def test_gpu_user_threshold_and_warmup(self):
+        card = '0, L40S, 40, 1024, 46068, 45, 60, GPU-A'
+        sample, queries = self.gpu_sample(card, 'GPU-A, 10, 1024', warm=True)
+        self.assertEqual(queries, ['--query-gpu', '--query-gpu', '--query-compute-apps'])
+        self.assertNotIn('memoryUsers', sample['previous']['gpu'][0])
+        self.assertEqual(sample['gpu'][0]['memoryUsers'][0]['user'], 'alice')
+        for device in (card.replace('46068', '24576'), card.replace('1024', '0')):
+            sample, queries = self.gpu_sample(device)
+            self.assertEqual(queries, ['--query-gpu'])
+            self.assertNotIn('memoryUsers', sample['gpu'][0])
+        sample, _ = self.gpu_sample(card, subprocess.TimeoutExpired('nvidia-smi', 5), OSError())
+        self.assertEqual(sample['gpu'][0]['memoryUsedMiB'], 1024)
+        self.assertNotIn('memoryUsers', sample['gpu'][0])
 
     def test_linux_addresses_from_ip_and_proc_fallback(self):
         files = {"/proc/sys/kernel/random/boot_id": "boot-a", "/proc/uptime": "1 0", "/proc/loadavg": "0 0 0"}

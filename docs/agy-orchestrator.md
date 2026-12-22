@@ -4,7 +4,7 @@
 
 在 Aieyes 设置 → Antigravity → Orchestrator 点击「添加本机订阅」或「添加第三方」，读取模型列表并添加要显示在 AGY 中的模型，即可启动。可随时为已添加的订阅或第三方接口重新读取模型列表，并添加或移除显示在 AGY 中的模型。
 
-- macOS 点击「打开 Antigravity」，在输入框的模型菜单中选择模型和推理强度。当前适配已安装的 Antigravity 2.42.0，首次启动会下载并校验官方 Electron 44.9.1。启动器在独立进程内加载本机应用的界面和语言服务，使用单独的数据目录，不改写已安装的程序。优先使用「AGY 登录账号」指定的 Google 账号，其次使用与当前本机登录匹配的托管档案。没有匹配档案时可能需要 Google 登录。
+- macOS 点击「打开 Antigravity」，在输入框的模型菜单中选择模型和推理强度。已验证的桌面版本为 Antigravity 2.42.0，首次启动会下载并校验官方 Electron 44.9.1。启动器在独立进程内加载本机应用的界面和语言服务，使用单独的数据目录，不改写已安装的程序。优先使用「AGY 登录账号」指定的 Google 账号，其次使用与当前本机登录匹配的托管档案。没有匹配档案时可能需要 Google 登录。
 - 点击「复制 CLI 命令」并在项目终端运行。在 CLI 中用 `/model` 选择模型和推理强度。命令末尾加 `models` 可列出所有可选 ID。也可以追加 `--model <列表中的完整 ID>` 指定模型档位。此入口使用 `--aieyes-picker`，保留原生选模流程。直接打开原版应用不会加载扩展列表。更改 Aieyes 的连接后，退出对应的扩展进程再重新启动。
 
 ## macOS 开发版快捷入口
@@ -57,7 +57,7 @@ python3 scripts/agy-launchers/install.py install "$stage/Antigravity Aieyes.app"
 
 代理依赖来自 [agy-lab b55f280](https://github.com/Fanch-hui/agy-lab/tree/b55f28053801e5a22748b1b3dee0ef9a6d12e7c7/lab)，保留 [MIT 许可](../crates/core/assets/agy/vendor/LICENSE)。仅打包协议适配器及其依赖。Aieyes 增加了本地随机路径校验，并让所选 API 协议优先。未集成上游的安装器、二进制补丁、登录管理和订阅登录。Rust 构建时嵌入资源，运行时不需要下载脚本或 npm 包。
 
-更新 AGY 后，未验证的版本会停止扩展启动，可运行 `command agy` 使用原版。维护时在测试分支更新 `crates/core/src/agy_orchestrator.rs` 版本检查，核对官方目录、实验配置、会话角色及工具交接，再发布。使用下列命令复验。
+Orchestrator 不限制 AGY CLI 或 Antigravity 桌面版的版本号。升级后如遇兼容性问题，可运行 `command agy` 使用原版 CLI。维护时需核对官方目录、实验配置、会话角色及工具交接，再发布。使用下列命令复验。
 
 ```sh
 cargo test -p aieyes-core --lib agy_orchestrator
