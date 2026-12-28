@@ -1,7 +1,8 @@
 // Local launcher only. Secret fields never come back from the engine.
 window.AgyOrchestrator = (() => {
   const t = AieyesI18n.t;
-  const describe = c => [c.accountName || (c.subscriptionId ? t("订阅不可用") : ""), c.model, c.effort, c.baseUrl, c.wireApi, c.wireApi === "antigravity" ? null : c.contextTokens, c.id.slice(0, 8)].filter(Boolean).join(' · ');
+  const contextLabel = tokens => t("{0} 上下文", tokens >= 1000 ? `${tokens / 1000}K` : tokens);
+  const describe = c => [c.accountName || (c.subscriptionId ? t("订阅不可用") : ""), c.model, c.effort, c.baseUrl, c.wireApi, c.wireApi === "antigravity" ? null : contextLabel(c.contextTokens), c.id.slice(0, 8)].filter(Boolean).join(' · ');
   const call = (action, params) => api('agyOrchestrator.' + action, params);
   const isSiwcReady = a => a?.siwcStatus === 'connected' && a?.siwcSharing !== false;
   let snapshot;
@@ -9,7 +10,9 @@ window.AgyOrchestrator = (() => {
 
   function render(view) {
     if (!Array.isArray(view?.connections)) throw new Error('Invalid AGY configuration');
-    snapshot = view;
+    // Mutation responses omit preflight; retain the most recent local inspection.
+    const runtime = view.runtime ?? snapshot?.runtime;
+    snapshot = { ...view, runtime };
     const panel = document.querySelector('[data-agy-orchestrator]');
     if (!panel) return;
     const { connections, command, linkedAccounts = [], apiProviders = [] } = view;
@@ -56,7 +59,7 @@ window.AgyOrchestrator = (() => {
       const label = escapeHTML(p.displayName || p.name || p.baseUrl);
       const meta = escapeHTML([p.baseUrl, p.wireApi].filter(Boolean).join(' · '));
       const modelRows = items.length
-        ? items.map(c => `<div class="between" style="padding-left:14px"><span style="overflow-wrap:anywhere">${escapeHTML(c.model)} · ${escapeHTML(String(c.contextTokens))}</span><button type="button" data-remove-model="${escapeHTML(c.id)}">${t("移除")}</button></div>`).join('')
+        ? items.map(c => `<div class="between" style="padding-left:14px"><span style="overflow-wrap:anywhere">${escapeHTML(c.model)} · ${escapeHTML(contextLabel(c.contextTokens))}</span><button type="button" data-remove-model="${escapeHTML(c.id)}">${t("移除")}</button></div>`).join('')
         : `<p class="muted" style="padding-left:14px">${t("尚未添加显示在 AGY 中的模型，点击“管理模型”读取并添加。")}</p>`;
       return `<div>
         <div class="between">
@@ -77,6 +80,8 @@ window.AgyOrchestrator = (() => {
       <button type="button" data-remove-model="${escapeHTML(c.id)}">${t("移除")}</button></div>`).join('');
 
     const hasAny = connections.length || linkedAccounts.length || apiProviders.length;
+    const launchCommand = command + ' --aieyes-picker';
+    const windows = document.documentElement.dataset.platform === 'windows' || document.body.dataset.platform === 'windows';
     panel.innerHTML = `
       <p class="muted">${t("仅用于本机 Google 登录。第三方服务会收到对话、代码和工具结果。密钥保存在系统凭据库。")}</p>
       ${accountRows}
@@ -87,8 +92,17 @@ window.AgyOrchestrator = (() => {
         <button type="button" data-add-provider>${t("添加第三方")}</button>
         <button type="button" data-add-subscription>${t("添加本机订阅")}</button>
       </div>
-      ${hasAny ? `<p class="muted">${t("在 Antigravity 的模型菜单或 CLI 的 /model 中选择已添加的模型和推理强度。")}</p>
-        <button type="button" data-picker>${t("复制 CLI 命令")}</button>` : ''}`;
+      ${hasAny ? `<section class="agy-launcher">
+        <strong>${t("启动方式")}</strong>
+        <p>${t("需通过下方入口启动才会加载扩展模型（直接打开原版 Antigravity 不会生效；增删模型后请重启会话）")}</p>
+        ${runtime ? `<div class="actions agy-runtime">
+          <span data-ok="${runtime.agyOk}">${runtime.agyOk ? '✓ agy CLI' : t("✗ 未找到 agy")}</span>
+          <span data-ok="${runtime.nodeOk}">${runtime.nodeOk ? '✓ Node.js 22+' : t("✗ 需 Node.js 22+")}</span>
+        </div>` : ''}
+        <div class="agy-command"><code tabindex="0">${escapeHTML(launchCommand)}</code><button type="button" data-picker aria-live="polite">${t("复制")}</button></div>
+        ${windows ? `<p class="tiny muted">${t("请在 PowerShell 中运行此命令。")}</p>` : ''}
+        <p class="tiny muted">${t("在 Antigravity 的模型菜单或 CLI 的 /model 中选择已添加的模型和推理强度。")}</p>
+      </section>` : ''}`;
 
     panel.querySelector('[data-add-subscription]').onclick = () => {
       const accounts = (view.subscriptions ?? []).filter(a => !linked.has(a.id));
@@ -149,18 +163,18 @@ window.AgyOrchestrator = (() => {
         const prompt = account.provider === 'codex'
           ? t("同时清除该订阅在 AGY 中显示的模型和 ChatGPT 授权。Aieyes 中的账号会保留。")
           : t("同时清除该订阅在 AGY 中显示的模型。Aieyes 中的账号会保留。");
-        showEditor(t("移除订阅"),
+        confirmDestructive(t("移除订阅"),
           `${escapeHTML(account.name)}<p>${prompt}</p>`,
-          async () => render(await call('remove', { subscriptionId: button.dataset.unlink })));
+          async () => render(await call('remove', { subscriptionId: button.dataset.unlink })), t("确认移除"));
       };
     });
 
     panel.querySelectorAll('[data-remove-provider]').forEach(button => {
       button.onclick = () => {
         const provider = apiProviders.find(p => p.id === button.dataset.removeProvider);
-        showEditor(t("移除第三方"),
+        confirmDestructive(t("移除第三方"),
           `${escapeHTML(provider.displayName || provider.baseUrl)}<p>${t("同时移除该第三方接口下的所有已添加模型和凭据。")}</p>`,
-          async () => render(await call('remove', { providerId: button.dataset.removeProvider })));
+          async () => render(await call('remove', { providerId: button.dataset.removeProvider })), t("确认移除"));
       };
     });
 
@@ -195,14 +209,21 @@ window.AgyOrchestrator = (() => {
           catch (e) { notify(String(e), 'error'); button.disabled = false; }
           return;
         }
-        showEditor(t("移除"), escapeHTML(describe(item)),
-          async () => render(await call('remove', { id: button.dataset.removeModel })));
+        confirmDestructive(t("移除"), escapeHTML(describe(item)),
+          async () => render(await call('remove', { id: button.dataset.removeModel })), t("确认移除"));
       };
     });
 
     if (!hasAny) return;
-    panel.querySelector('[data-picker]').onclick = async () => {
-      try { await navigator.clipboard.writeText(command + ' --aieyes-picker'); notify(t("已复制")); }
+    const copy = panel.querySelector('[data-picker]');
+    let copiedTimer;
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(launchCommand);
+        clearTimeout(copiedTimer);
+        copy.textContent = t("✓ 已复制");
+        copiedTimer = setTimeout(() => { copy.textContent = t("复制"); }, 2000);
+      }
       catch { notify(t("复制失败，请重试"), 'error'); }
     };
   }
@@ -218,22 +239,47 @@ window.AgyOrchestrator = (() => {
     dialog.id = 'agy-siwc-dialog';
     dialog.innerHTML = `
       <div class="dialog-head"><h2>${t("ChatGPT 订阅授权")}</h2></div>
-      <div style="display:grid;gap:10px;padding:12px 0">
+      <div class="agy-siwc-body">
+        <p class="agy-info">${t("为何需要再次授权？此授权使用独立凭据（SIWC）直连官方接口，不会顶掉你在终端中的日常 Codex 登录。")}</p>
         <div class="muted" style="overflow-wrap:anywhere">${escapeHTML(account.name || t("订阅不可用"))}</div>
-        <p class="muted">${t("请复制下方授权链接，在登录了目标 ChatGPT 账号的浏览器中手动打开并允许订阅共享。授权完成后本窗口会自动继续。")}</p>
+        <ol class="agy-siwc-steps">
+          <li>${t("① 打开授权链接")}</li><li>${t("② 在浏览器确认共享")}</li><li>${t("③ 自动读取模型")}</li>
+        </ol>
         <p id="agy-siwc-status" role="status">${t("正在生成授权链接…")}</p>
-        <textarea id="agy-siwc-url" readonly rows="3" style="width:100%;font-family:monospace;font-size:12px;resize:none" hidden></textarea>
+        <div class="agy-command" id="agy-siwc-link" hidden>
+          <code id="agy-siwc-url" tabindex="0"></code>
+          <button type="button" id="agy-siwc-expand" aria-expanded="false" aria-controls="agy-siwc-url">${t("展开")}</button>
+        </div>
+        <div class="actions">
+          <button type="button" class="primary" id="agy-siwc-copy" disabled>${t("复制授权链接")}</button>
+          <button type="button" id="agy-siwc-open" disabled>${t("用默认浏览器打开 ↗")}</button>
+        </div>
+        <p class="tiny muted">${t("如果使用多个浏览器配置，请复制链接，在已登录目标 ChatGPT 账号的窗口中打开。")}</p>
         <div id="agy-siwc-error" class="error" role="alert" hidden></div>
       </div>
       <div class="dialog-foot">
         <button type="button" id="agy-siwc-retry" hidden>${t("重试")}</button>
         <button type="button" id="agy-siwc-cancel">${t("取消")}</button>
-        <button type="button" class="primary" id="agy-siwc-copy" disabled>${t("复制授权链接")}</button>
       </div>`;
     document.body.appendChild(dialog);
 
     const statusEl = dialog.querySelector('#agy-siwc-status');
     const urlEl = dialog.querySelector('#agy-siwc-url');
+    const linkEl = dialog.querySelector('#agy-siwc-link');
+    const expandBtn = dialog.querySelector('#agy-siwc-expand');
+    const openBtn = dialog.querySelector('#agy-siwc-open');
+    function setStep(step) {
+      dialog.querySelectorAll('.agy-siwc-steps li').forEach((item, i) => {
+        if (i + 1 === step) item.setAttribute('aria-current', 'step');
+        else item.removeAttribute('aria-current');
+      });
+    }
+    function expand(value) {
+      expandBtn.setAttribute('aria-expanded', String(value));
+      expandBtn.textContent = value ? t("收起") : t("展开");
+      urlEl.classList.toggle('expanded', value);
+    }
+    expandBtn.onclick = () => expand(expandBtn.getAttribute('aria-expanded') !== 'true');
     const errorEl = dialog.querySelector('#agy-siwc-error');
     const copyBtn = dialog.querySelector('#agy-siwc-copy');
     const retryBtn = dialog.querySelector('#agy-siwc-retry');
@@ -257,15 +303,31 @@ window.AgyOrchestrator = (() => {
       cleanup(true);
     });
     cancelBtn.onclick = () => cleanup(true);
+    openBtn.onclick = async () => {
+      const url = authUrl;
+      if (!url) return;
+      openBtn.disabled = true;
+      try {
+        // The core checks the HTTPS host against its OpenAI sign-in allowlist.
+        await api('codexAuth.openUrl', { url });
+        if (!closed && url === authUrl) setStep(2);
+      } catch (error) {
+        if (!closed && url === authUrl) notify(AieyesI18n.message(error.message ?? String(error)), 'error');
+      } finally {
+        if (!closed && url === authUrl) openBtn.disabled = copyBtn.disabled;
+      }
+    };
     copyBtn.onclick = async () => {
       if (!authUrl) return;
       try {
         await navigator.clipboard.writeText(authUrl);
+        setStep(2);
         copyBtn.textContent = t("已复制");
         notify(t("已复制"));
       } catch {
+        expand(true);
         urlEl.focus();
-        urlEl.select();
+        window.getSelection()?.selectAllChildren(urlEl);
         notify(t("复制失败，请重试"), 'error');
       }
     };
@@ -276,8 +338,12 @@ window.AgyOrchestrator = (() => {
         const res = await call('siwc.status', { operationId });
         if (closed) return;
         if (res.status === 'succeeded') {
-          cleanup(false);
+          setStep(3);
+          openBtn.disabled = copyBtn.disabled = true;
+          statusEl.textContent = t("正在读取…");
           const refreshed = await call('inspect');
+          if (closed) return;
+          cleanup(false);
           render(refreshed);
           notify(t("ChatGPT 订阅授权成功"));
           const updated = (refreshed.linkedAccounts ?? []).find(a => a.id === account.id);
@@ -291,7 +357,7 @@ window.AgyOrchestrator = (() => {
           errorEl.textContent = res.error || t("ChatGPT 授权未完成，请重试。");
           errorEl.hidden = false;
           retryBtn.hidden = false;
-          copyBtn.disabled = true;
+          openBtn.disabled = copyBtn.disabled = true;
           return;
         }
         pollTimer = setTimeout(poll, 1200);
@@ -308,8 +374,11 @@ window.AgyOrchestrator = (() => {
       operationId = '';
       authUrl = '';
       statusEl.textContent = t("正在生成授权链接…");
-      urlEl.value = '';
-      urlEl.hidden = true;
+      setStep(1);
+      expand(false);
+      urlEl.textContent = '';
+      linkEl.hidden = true;
+      openBtn.disabled = true;
       errorEl.textContent = '';
       errorEl.hidden = true;
       retryBtn.hidden = true;
@@ -328,9 +397,9 @@ window.AgyOrchestrator = (() => {
           return;
         }
         if (authUrl) {
-          urlEl.value = authUrl;
-          urlEl.hidden = false;
-          copyBtn.disabled = false;
+          urlEl.textContent = authUrl;
+          linkEl.hidden = false;
+          openBtn.disabled = copyBtn.disabled = false;
           statusEl.textContent = t("等待浏览器完成授权…");
         }
         pollTimer = setTimeout(poll, 1200);
@@ -352,10 +421,13 @@ window.AgyOrchestrator = (() => {
     const isSub = kind === 'subscription';
     const currentView = snapshot ?? { linkedAccounts: [], connections: [] };
     const latestAccount = isSub ? (currentView.linkedAccounts ?? []).find(a => a.id === target.id) ?? target : null;
-    let legacyAll = isSub && !Array.isArray(latestAccount?.models);
+    const autoSync = isSub && !Array.isArray(latestAccount?.models);
+    let legacyAll = autoSync;
+    const existing = new Map(currentView.connections.filter(c => c.providerId === target.id).map(c => [c.model, c.contextTokens]));
     const selected = new Set(isSub
       ? (Array.isArray(latestAccount?.models) ? latestAccount.models : [])
-      : (currentView.connections ?? []).filter(c => c.providerId === target.id).map(c => c.model));
+      : existing.keys());
+    const initial = [...selected];
     let fetched = [];
     const manual = [];
     const subtitle = isSub ? (target.name || t("订阅不可用")) : [target.displayName || target.name, target.baseUrl].filter(Boolean).join(' · ');
@@ -368,21 +440,28 @@ window.AgyOrchestrator = (() => {
       </div>
       ${isSub ? '' : `<div class="actions" style="align-items:center">
         <input type="text" id="agy-manual-model" placeholder="${escapeHTML(t("手动输入模型 ID"))}" style="flex:1">
-        <input type="number" id="agy-manual-context" value="128000" min="8000" max="10000000" title="${escapeHTML(t("上下文上限"))}" style="width:110px">
+        <label for="agy-manual-context">${t("上下文上限 (Token)")}</label>
+        <input type="number" id="agy-manual-context" name="contextTokens" value="128000" min="8000" max="10000000" required style="width:110px">
         <button type="button" id="agy-manual-add">${t("添加")}</button>
-      </div>`}
+      </div><p class="tiny muted">${t("上下文上限仅应用于本次新增的模型。")}</p>`}
       <input type="search" id="agy-model-search" placeholder="${escapeHTML(t("搜索模型"))}">
       <p class="muted" id="agy-model-summary"></p>
+      <p class="agent-config-warning" id="agy-model-warning" role="status" hidden></p>
       <div id="agy-model-list" style="max-height:260px;overflow:auto;display:grid;gap:6px"></div>`,
-      async () => {
+      async form => {
+        // An absent subscription list means “all, including future models”. Never
+        // turn inspection, searching, or a failed fetch into an explicit allowlist.
+        if (legacyAll || (!autoSync && initial.length === selected.size && initial.every(name => selected.has(name)))) return;
         if (isSub) {
           render(await call('add', { subscriptionId: target.id, models: [...selected] }));
         } else {
-          const contextTokens = Number(document.querySelector('#agy-manual-context')?.value || 128000);
+          const contextTokens = Number(form.get('contextTokens'));
           render(await call('add', { providerId: target.id, models: [...selected], contextTokens }));
         }
       });
 
+    editorExtraSnapshot = () => legacyAll ? null : [...selected].sort();
+    const warning = document.querySelector('#agy-model-warning');
     const fetchButton = document.querySelector('#agy-fetch-models');
     const clearButton = document.querySelector('#agy-clear-models');
     const searchInput = document.querySelector('#agy-model-search');
@@ -391,20 +470,23 @@ window.AgyOrchestrator = (() => {
     const manualInput = document.querySelector('#agy-manual-model');
     const manualAdd = document.querySelector('#agy-manual-add');
 
+    function updateSummary() {
+      summaryEl.textContent = legacyAll ? t("当前显示全部可用模型") : t("已添加 {0} 个模型", selected.size);
+      warning.hidden = !autoSync || legacyAll;
+      if (!warning.hidden) warning.textContent = t("保存后将改为仅显示已勾选的 {0} 个模型，不再自动同步后续新增模型", selected.size);
+    }
     function renderList() {
       if (!listEl?.isConnected) return;
       const query = (searchInput?.value || '').trim().toLowerCase();
-      const all = [...new Set([...fetched, ...manual, ...selected])];
+      const all = [...new Set([...fetched, ...manual, ...initial, ...selected])];
       const filtered = query ? all.filter(name => name.toLowerCase().includes(query)) : all;
-      summaryEl.textContent = legacyAll && !fetched.length
-        ? t("当前显示全部可用模型")
-        : t("已添加 {0} 个模型", selected.size);
+      updateSummary();
       if (!filtered.length) {
         listEl.innerHTML = `<p class="muted">${t("暂无可选模型，可点击“读取模型列表”或手动输入。")}</p>`;
         return;
       }
       listEl.innerHTML = filtered.map(name => `<label class="between" style="gap:8px;cursor:pointer">
-        <span style="overflow-wrap:anywhere">${escapeHTML(name)}</span>
+        <span style="overflow-wrap:anywhere">${escapeHTML(name)}${existing.has(name) ? ` · ${escapeHTML(contextLabel(existing.get(name)))}` : ''}</span>
         <input type="checkbox" data-agy-model-toggle value="${escapeHTML(name)}" ${selected.has(name) ? 'checked' : ''}>
       </label>`).join('');
       listEl.querySelectorAll('[data-agy-model-toggle]').forEach(box => {
@@ -412,7 +494,7 @@ window.AgyOrchestrator = (() => {
           legacyAll = false;
           if (box.checked) selected.add(box.value);
           else selected.delete(box.value);
-          summaryEl.textContent = t("已添加 {0} 个模型", selected.size);
+          updateSummary();
         };
       });
     }
@@ -441,8 +523,8 @@ window.AgyOrchestrator = (() => {
         if (!listEl.isConnected) return;
         fetched = isSub ? (result.subscriptionModels ?? []) : (result.providerModels ?? []);
         if (legacyAll) {
+          selected.clear();
           fetched.forEach(name => selected.add(name));
-          legacyAll = false;
         }
         renderList();
       } catch (error) {

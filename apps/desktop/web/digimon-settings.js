@@ -5,10 +5,11 @@ window.AieyesDigimonSettings = (() => {
 
   function compactTokens(value) {
     const abs = Math.max(0, Number(value) || 0);
-    if (abs >= 1e9) { const s = abs / 1e9; return (s >= 10 ? s.toFixed(1) : s.toFixed(2)) + 'B'; }
-    if (abs >= 1e6) { const s = abs / 1e6; return (s >= 100 ? s.toFixed(0) : s.toFixed(1)) + 'M'; }
-    if (abs >= 1e3) return (abs / 1e3).toFixed(1) + 'K';
-    return String(Math.round(abs));
+    const format = (n, digits) => n.toLocaleString(AieyesI18n.locale, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+    if (abs >= 1e9) return format(abs / 1e9, abs >= 1e10 ? 1 : 2) + 'B';
+    if (abs >= 1e6) return format(abs / 1e6, abs >= 1e8 ? 0 : 1) + 'M';
+    if (abs >= 1e3) return format(abs / 1e3, 1) + 'K';
+    return format(abs, 0);
   }
 
   function localized(enVal, zhVal) {
@@ -77,7 +78,6 @@ window.AieyesDigimonSettings = (() => {
     const lines = Array.isArray(status.availableLines) ? status.availableLines : [];
     const devMode = !!status.devMode;
     const unlockedStages = stages.filter((stage) => stage && stage.unlocked);
-    const visibleStages = devMode ? stages : unlockedStages;
     const previewStage = status.previewStage ?? null;
     const lineHeading = AieyesI18n.t("数码兽选择");
     const lineStateLabels = {
@@ -102,6 +102,20 @@ window.AieyesDigimonSettings = (() => {
       <span>${status.trainingCanEvolve ? AieyesI18n.t("可进化") : Number.isFinite(status.trainingTokensToNext) ? AieyesI18n.t("距下一阶段还差 {0}",compactTokens(status.trainingTokensToNext)) : ''}</span>
     </div>`;
     const fusion = lines.find(line => line.id === 'omegamon');
+    const requirement = (met, text) => `<span class="digimon-requirement" data-met="${!!met}">${met ? '✓' : '○'} ${esc(text)}</span>`;
+    const fusionRequirements = [
+      requirement(lines.find(line => line.id === 'agumon')?.reachedMega, AieyesI18n.t("亚古兽究极体")),
+      requirement(lines.find(line => line.id === 'gabumon')?.reachedMega, AieyesI18n.t("加布兽究极体")),
+    ].join('');
+    // Unlocking another regular line requires every started non-fusion line, not the displayed skin.
+    const regularRequirements = lines.filter(line => line.id !== 'omegamon' && ['inProgress', 'completed'].includes(line.state)).map(line => {
+      const name = localized(line.nameEn, line.name);
+      const mega = line.megaStage || 5;
+      const stage = line.evolvedStage ?? (line.id === status.lineId ? status.evolvedStageIndex : null);
+      const reached = line.reachedMega ?? (stage != null && stage >= mega);
+      const progress = reached ? mega : stage;
+      return requirement(reached, progress == null ? AieyesI18n.t("{0}达究极体", name) : AieyesI18n.t("{0}达究极体 ({1}/{2})", name, progress, mega));
+    }).join('');
     const lineSwitchHTML = status.enabled && lines.length > 1
       ? `<div class="setting-item">
           <div class="pet-line-selection">
@@ -109,7 +123,10 @@ window.AieyesDigimonSettings = (() => {
             <div class="digimon-line-pills" role="group" aria-labelledby="digimon-line-heading">${lines.map((line) => {
               const active = line.id === status.lineId;
               const label = (active || line.id === target) && line.state === 'inProgress' ? '' : lineStateLabels[line.state];
-              return `<button type="button" class="digimon-auto-btn" data-digimon-line="${esc(line.id)}" data-line-state="${esc(line.state)}" data-active="${active}" ${line.state === 'available' ? '' : `aria-pressed="${active}"`} ${busy || line.state === 'locked' ? 'disabled' : ''}><img width="60" height="60" src="rookie-${esc(line.id)}.png" alt=""><span>${esc(AieyesI18n.t("{0}进化路线", localized(line.nameEn, line.name)))}</span>${label ? `<span class="muted tiny">${label}</span>` : ''}</button>`;
+              const displayBadge = active ? `<span class="digimon-line-badge">${esc(AieyesI18n.t("👁 展示中"))}</span>` : '';
+              const trainingBadge = line.id === target ? `<span class="digimon-line-badge">${esc(AieyesI18n.t("⚡ 吸收 Token"))}</span>` : '';
+              const requirements = line.state !== 'locked' ? '' : line.id === 'omegamon' ? fusionRequirements : regularRequirements;
+              return `<button type="button" class="digimon-auto-btn" data-digimon-line="${esc(line.id)}" data-line-state="${esc(line.state)}" data-active="${active}" ${line.state === 'available' ? '' : `aria-pressed="${active}"`} ${busy || line.state === 'locked' ? 'disabled' : ''}><img width="60" height="60" src="rookie-${esc(line.id)}.png" alt=""><span>${esc(AieyesI18n.t("{0}进化路线", localized(line.nameEn, line.name)))}</span>${label ? `<span class="muted tiny">${esc(label)}</span>` : ''}${displayBadge}${trainingBadge}${requirements}</button>`;
             }).join('')}</div>
             ${fusion ? `<div class="muted tiny">${esc(localized(fusion.descriptionEn, fusion.description))}</div>` : ''}
           </div>
@@ -140,13 +157,14 @@ window.AieyesDigimonSettings = (() => {
         </div>`
       : '';
 
-    const ladderHTML = visibleStages.map((stage) => {
-      const name = localized(stage.nameEn, stage.name);
+    const ladderHTML = stages.map((stage) => {
+      const locked = !stage.unlocked && !devMode;
+      const name = locked ? '???' : localized(stage.nameEn, stage.name);
       const level = localized(stage.levelEn, stage.level);
       const threshold = Number(stage.threshold) === 0 ? '0' : compactTokens(stage.threshold);
       const isPreview = previewStage === stage.index;
-      return `<button type="button" class="digimon-stage-pill" data-digimon-stage="${stage.index}" data-unlocked="${!!stage.unlocked}" data-active="${!!stage.active}" data-preview="${isPreview}" aria-pressed="${!!stage.active}" ${busy || !status.enabled ? 'disabled' : ''}>
-        <span class="digimon-stage-level">${esc(level)}${!stage.unlocked && devMode ? ' · DEV' : ''}</span>
+      return `<button type="button" class="digimon-stage-pill" data-digimon-stage="${stage.index}" data-unlocked="${!!stage.unlocked}" data-active="${!!stage.active}" data-preview="${isPreview}" aria-pressed="${!!stage.active}" ${locked || busy || !status.enabled ? 'disabled' : ''}>
+        <span class="digimon-stage-level">${locked ? '🔒 ' : ''}${esc(level)}${!stage.unlocked && devMode ? ' · DEV' : ''}</span>
         <strong>${esc(name)}</strong>
         <small>${esc(threshold)}</small>
       </button>`;
@@ -178,7 +196,7 @@ window.AieyesDigimonSettings = (() => {
         </div>
       </div>
       <div class="digimon-ladder-head between">
-        <span class="muted tiny">${devMode ? AieyesI18n.t("全部阶段（开发调试，点击可预览任意数码兽）") : AieyesI18n.t("已解锁阶段（{0}/{1}，点击可切换外观）", unlockedStages.length, stages.length)}</span>
+        <span class="muted tiny">${devMode ? AieyesI18n.t("全部阶段（开发调试，点击可预览任意数码兽）") : AieyesI18n.t("进化里程碑（已解锁 {0}/{1}，点击已解锁项切换外观）", unlockedStages.length.toLocaleString(AieyesI18n.locale), stages.length.toLocaleString(AieyesI18n.locale))}</span>
         ${previewStage != null ? `<button type="button" id="digimon-clear-preview" class="digimon-auto-btn" ${busy ? 'disabled' : ''}>${AieyesI18n.t("恢复自动进化")}</button>` : ''}
       </div>
       <div class="digimon-stage-grid">${ladderHTML}</div>
@@ -222,6 +240,7 @@ window.AieyesDigimonSettings = (() => {
     }
     for (const btn of details.querySelectorAll('[data-digimon-stage]')) {
       btn.onclick = () => {
+        if (btn.disabled || (!devMode && btn.dataset.unlocked !== 'true')) return;
         const index = Number(btn.dataset.digimonStage);
         if (!Number.isInteger(index)) return;
         const naturalIndex = Number(status?.naturalStageIndex ?? 0);

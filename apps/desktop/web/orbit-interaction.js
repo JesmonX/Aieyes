@@ -3,6 +3,8 @@
   const esc = (v) => (window.AieyesUI ? window.AieyesUI.escapeHTML(v) : String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
   const tr = (text, ...args) => (window.AieyesI18n ? window.AieyesI18n.t(text, ...args) : text);
 
+  const count = (value) => value.toLocaleString(window.AieyesI18n?.locale);
+
   async function callCore(method, params = {}) {
     if (typeof window.api === 'function') return window.api(method, params);
     return window.__TAURI__.core.invoke('engine_call', { method, params });
@@ -58,7 +60,7 @@
   let focusOnLoad = false;
   // sessionId -> requestId picked in the request stepper (adapters that list `pendingRequests`).
   const pickedRequest = new Map();
-  // sessionId -> { key, at, can }: whether a running local session takes a follow-up or an interrupt.
+  // Keep follow-up and interrupt capabilities separate: some adapters only support stopping.
   const followProbes = new Map();
   let probing = false;
   const drafts = new Map(); // draftKey -> see getDraft
@@ -238,15 +240,18 @@
     return '';
   }
   /* Required questions are answered, optional ones may stay empty, and something is answered. */
-  function allQuestionsAnswered(payload, draft) {
-    if (!payload.questions.length) return false;
-    let answered = 0;
+  function questionProgress(payload, draft) {
+    let answered = 0, missing = 0, invalid = false;
     for (const q of payload.questions) {
-      if (questionError(q, draft)) return false;
-      if (answerOf(q, draft) !== undefined) answered += 1;
-      else if (q.required !== false) return false;
+      if (questionError(q, draft)) invalid = true;
+      else if (answerOf(q, draft) !== undefined) answered += 1;
+      else if (q.required !== false) missing += 1;
     }
-    return answered > 0;
+    const ready = !invalid && !missing && answered > 0;
+    const parts = [tr('已回答 {0}/{1}', count(answered), count(payload.questions.length))];
+    if (missing) parts.push(tr('还有 {0} 项必答未填写', count(missing)));
+    else if (!answered && !invalid) parts.push(tr('请至少回答一项'));
+    return { ready, text: parts.join(' · ') };
   }
   function buildAnswers(payload, draft) {
     const out = {};
@@ -377,10 +382,10 @@
     if (requests.length > 1) {
       const index = Math.max(0, requests.findIndex((item) => item.requestId === payload.requestId));
       const step = (dir, label, mark) => `<button type="button" class="orbit-icon-btn" data-istep="${dir}" title="${esc(label)}" aria-label="${esc(label)}" ${submitting || index + dir < 0 || index + dir >= requests.length ? 'disabled' : ''}>${mark}</button>`;
-      return `<div class="orbit-ipending" role="group" aria-label="${esc(tr('待处理请求'))}">${step(-1, tr('上一个请求'), '‹')}<span class="orbit-ipending-count" aria-live="polite">${esc(tr('第 {0} 个请求，共 {1} 个', index + 1, requests.length))}</span>${step(1, tr('下一个请求'), '›')}<span class="orbit-ipending-title">${esc(requests[index]?.title || '')}</span></div>`;
+      return `<div class="orbit-ipending" role="group" aria-label="${esc(tr('待处理请求'))}">${step(-1, tr('上一个请求'), '‹')}<span class="orbit-ipending-count" aria-live="polite">${esc(tr('第 {0} 个请求，共 {1} 个', count(index + 1), count(requests.length)))}</span>${step(1, tr('下一个请求'), '›')}<span class="orbit-ipending-title">${esc(requests[index]?.title || '')}</span></div>`;
     }
     if (payload.pendingCount > 1) {
-      return `<div class="orbit-ipending"><span class="orbit-ipending-count">${esc(tr('此会话共有 {0} 个待处理请求，按顺序逐个处理', payload.pendingCount))}</span></div>`;
+      return `<div class="orbit-ipending"><span class="orbit-ipending-count">${esc(tr('此会话共有 {0} 个待处理请求，按顺序逐个处理', count(payload.pendingCount)))}</span></div>`;
     }
     return '';
   }
@@ -406,7 +411,9 @@
 
   function interruptButton(payload) {
     if (!payload.followUp.canInterrupt) return '';
-    return `<button type="button" class="orbit-btn danger" data-iaction="interrupt" data-armed="${interruptArmed}" title="${esc(tr('中断会撤销本轮未完成的操作和待处理请求'))}" ${submitting ? 'disabled' : ''}>${esc(interruptArmed ? tr('确认中断') : tr('中断本轮'))}</button>`;
+    const confirmation = interruptArmed ? `<span class="orbit-iadapter" role="status" id="orbit-interrupt-note">${esc(tr('将撤销本轮未完成操作'))}</span>
+      <button type="button" class="orbit-btn" data-iaction="cancel-interrupt">${esc(tr('取消'))}</button>` : '';
+    return `${confirmation}<button type="button" class="orbit-btn danger" data-iaction="interrupt" ${interruptArmed ? 'aria-describedby="orbit-interrupt-note"' : ''} data-armed="${interruptArmed}" title="${esc(tr('中断会撤销本轮未完成的操作和待处理请求'))}" ${submitting ? 'disabled' : ''}>${esc(interruptArmed ? tr('确认中断') : tr('中断本轮'))}</button>`;
   }
 
   function approvalHTML(p, session, parts) {
@@ -428,7 +435,7 @@
     const actions = p.canRespond
       ? `<div class="orbit-iactions">${decisions.map((d) => {
           const cls = d.style === 'primary' ? 'primary' : d.style === 'danger' ? 'danger' : '';
-          return `<button type="button" class="orbit-btn orbit-decision ${cls}" data-idecision="${esc(d.id)}" ${d.acceptsReason ? `aria-expanded="${noted?.id === d.id}"` : ''} ${off ? 'disabled' : ''}><span>${esc(d.label || d.id)}</span>${d.description ? `<small>${esc(d.description)}</small>` : ''}</button>`;
+          return `<button type="button" class="orbit-btn orbit-decision ${cls}" data-idecision="${esc(d.id)}" ${d.acceptsReason ? `aria-expanded="${noted?.id === d.id}"` : ''} ${off ? 'disabled' : ''}><span>${esc(d.label || d.id)}${d.acceptsReason && !/(?:…|\.\.\.)$/.test(d.label || d.id) ? '…' : ''}</span>${d.description ? `<small>${esc(d.description)}</small>` : ''}</button>`;
         }).join('')}<span class="orbit-ispacer"></span>${interruptButton(p)}${p.canHandoff ? `<button type="button" class="orbit-btn ghost" data-iaction="handoff" title="${esc(tr('释放弹窗拦截并在原终端显示确认框'))}" ${off ? 'disabled' : ''}>${esc(tr('回原终端'))}</button>` : ''}</div>`
       : `${readonlyNote(p, session, parts.canFocus)}<div class="orbit-iactions">${parts.approvalHook}<span class="orbit-ispacer"></span>${interruptButton(p)}${parts.focus}</div>`;
     return `<div class="orbit-iapproval" data-ikind="approval" data-approval="${esc(a.kind || 'generic')}">
@@ -485,6 +492,8 @@
     const draft = getDraft(p);
     const off = locked();
     const direct = singleDirect(p);
+    const progress = p.canRespond && !direct ? questionProgress(p, draft) : null;
+    const counter = progress && p.questions.length > 1 ? `<small class="orbit-qhelp" data-question-progress role="status">${esc(progress.text)}</small>` : '';
     const blocks = p.questions.map((q) => questionBlock(p, q, draft, direct)).join('');
     const formActions = p.canRespond && p.form
       ? `${p.form.canSkip ? `<button type="button" class="orbit-btn" data-iaction="skip-form" title="${esc(tr('告诉 Agent 不提供这些信息'))}" ${off ? 'disabled' : ''}>${esc(tr('拒绝填写'))}</button>` : ''}${p.form.canCancel ? `<button type="button" class="orbit-btn ghost" data-iaction="cancel-form" title="${esc(tr('关闭这个表单，不提交任何内容'))}" ${off ? 'disabled' : ''}>${esc(tr('取消表单'))}</button>` : ''}`
@@ -495,12 +504,12 @@
       footer = `${readonlyNote(p, session, parts.canFocus)}<div class="orbit-iactions">${parts.questionHook}<span class="orbit-ispacer"></span>${interrupt}${parts.focus}</div>`;
     } else if (!direct || p.canHandoff || formActions || interrupt) {
       footer = `<div class="orbit-iactions">
-        ${!direct ? `<button type="button" class="orbit-btn primary" data-iaction="submit-questions" ${off || !allQuestionsAnswered(p, draft) ? 'disabled' : ''}>${esc(submitting ? tr('提交中…') : tr('提交回答'))}</button>` : ''}
+        ${!direct ? `<button type="button" class="orbit-btn primary" data-iaction="submit-questions" ${off || !progress.ready ? 'disabled' : ''}>${esc(submitting ? tr('提交中…') : tr('提交回答'))}</button>` : ''}
         ${formActions}<span class="orbit-ispacer"></span>${interrupt}
         ${p.canHandoff ? `<button type="button" class="orbit-btn ghost" data-iaction="handoff" ${off ? 'disabled' : ''}>${esc(tr('回原终端'))}</button>` : ''}
       </div>`;
     }
-    return `<div class="orbit-iquestions" data-ikind="questions">${formHTML(p)}${blocks}${footer}</div>`;
+    return `<div class="orbit-iquestions" data-ikind="questions">${formHTML(p)}${blocks}${counter}${footer}</div>`;
   }
 
   function textHTML(p) {
@@ -517,6 +526,7 @@
     return `<div class="orbit-itext" data-ikind="${follow ? 'followup' : 'text'}">
       ${promptHTML(p)}${missing}
       <textarea class="orbit-textarea" rows="3" data-ifield="text-reply" aria-label="${esc(label)}" placeholder="${esc(follow ? tr('输入后续指令…') : tr('输入回复内容…'))}" ${isResolved(p) ? 'disabled' : ''}>${esc(draft.text)}</textarea>
+      ${isResolved(p) ? '' : `<small class="orbit-qhelp">${esc(tr('Ctrl+Enter 发送'))}</small>`}
       <div class="orbit-iactions">
         <span class="orbit-iadapter">${p.adapter === 'tmux' && note !== via ? esc(via) + ' · ' : ''}${esc(note)}</span>
         <span class="orbit-ispacer"></span>${interruptButton(p)}
@@ -707,6 +717,7 @@
   }
 
   function beginSubmit() {
+    disarmInterrupt();
     submitting = true;
     submitToken += 1;
     return submitToken;
@@ -777,7 +788,7 @@
   function submitAnswers() {
     if (!currentPayload || locked()) return;
     const draft = getDraft(currentPayload);
-    if (!allQuestionsAnswered(currentPayload, draft)) return;
+    if (!questionProgress(currentPayload, draft).ready) return;
     void submitResponse({ action: 'answer', answers: buildAnswers(currentPayload, draft) });
   }
 
@@ -814,10 +825,14 @@
     draft.touched = true;
     const submitBtn = container.querySelector('[data-iaction=submit-questions]');
     if (submitBtn) {
-      const ready = singleDirect(currentPayload)
-        ? !!String(draft.custom[currentPayload.questions[0].id] || '').trim()
-        : allQuestionsAnswered(currentPayload, draft);
+      const progress = questionProgress(currentPayload, draft);
+      const ready = singleDirect(currentPayload) ? !!String(draft.custom[currentPayload.questions[0].id] || '').trim() : progress.ready;
       submitBtn.disabled = locked() || !ready;
+      const counter = container.querySelector('[data-question-progress]');
+      if (counter && counter.textContent !== progress.text) {
+        counter.textContent = progress.text;
+        notifyLayout();
+      }
     }
     for (const node of container.querySelectorAll('[data-ierror]')) {
       const q = currentPayload.questions.find((item) => item.id === node.dataset.ierror);
@@ -857,6 +872,11 @@
     });
     on('[data-iaction=handoff]', () => { void handoff(); });
     on('[data-iaction=interrupt]', interrupt);
+    on('[data-iaction=cancel-interrupt]', () => {
+      disarmInterrupt();
+      renderCard();
+      container.querySelector('[data-iaction=interrupt]')?.focus({ preventScroll: true });
+    });
     on('[data-iaction=skip-form]', () => { if (currentPayload?.form?.canSkip) void submitResponse({ action: 'skip' }); });
     on('[data-iaction=cancel-form]', () => { if (currentPayload?.form?.canCancel) void submitResponse({ action: 'cancel' }); });
     for (const btn of container.querySelectorAll('[data-istep]')) {
@@ -1219,11 +1239,11 @@
      takes an instruction or can be stopped. Remote sessions are not probed; each probe is one
      inspect, cached per turn, and probes run one after another. */
   const probeKey = (session) => `${session.turnId || ''}|${session.phase === 'needsInput'}`;
-  const followCapable = (payload) => !!payload.followUp.available || !!payload.followUp.canInterrupt;
   function noteFollowUp(session, payload) {
-    const before = followProbes.get(session.id)?.can;
-    followProbes.set(session.id, { key: probeKey(session), at: Date.now(), can: followCapable(payload) });
-    if (before !== followCapable(payload)) window.dispatchEvent(new CustomEvent('aieyes:orbit-followup'));
+    const before = followProbes.get(session.id);
+    const available = !!payload.followUp.available, canInterrupt = !!payload.followUp.canInterrupt;
+    followProbes.set(session.id, { key: probeKey(session), at: Date.now(), available, canInterrupt });
+    if (before?.available !== available || before?.canInterrupt !== canInterrupt) window.dispatchEvent(new CustomEvent('aieyes:orbit-followup'));
   }
   async function probeFollowUps(active) {
     if (probing || !statusLoaded || !statusCache.enabled) return;
@@ -1236,7 +1256,7 @@
     try {
       noteFollowUp(due, normalize(await callCore('sessions.interaction.inspect', { sessionId: due.id, capabilities: CAPABILITIES }), due.id));
     } catch {
-      followProbes.set(due.id, { key: probeKey(due), at: Date.now(), can: false });
+      noteFollowUp(due, { followUp: {} });
     } finally {
       probing = false;
     }
@@ -1245,9 +1265,10 @@
   }
   /* Markup of the follow-up button for a running session row, or '' when it has none. */
   function followUpHTML(session) {
-    if (!statusCache.enabled || waitingPhase(session) || !followProbes.get(session.id)?.can) return '';
-    const label = tr('发送后续指令或中断本轮');
-    return `<button type="button" class="orbit-btn orbit-follow-btn" data-ifollow="${esc(session.id)}" aria-pressed="${followTarget === session.id}" title="${esc(label)}" aria-label="${esc(label)}">${esc(tr('指令'))}</button>`;
+    const probe = followProbes.get(session.id);
+    if (!statusCache.enabled || waitingPhase(session) || probe?.key !== probeKey(session) || (!probe.available && !probe.canInterrupt)) return '';
+    const label = !probe.available ? tr('中断本轮') : probe.canInterrupt ? tr('发送后续指令或中断本轮') : tr('发送后续指令');
+    return `<button type="button" class="orbit-btn orbit-follow-btn" data-ifollow="${esc(session.id)}" aria-pressed="${followTarget === session.id}" title="${esc(label)}" aria-label="${esc(label)}">${esc(probe.available ? tr('💬 追问') : tr('中断本轮'))}</button>`;
   }
   function openFollowUp(sessionId) {
     if (followTarget === sessionId && activeSessionId === sessionId) {
@@ -1435,7 +1456,7 @@
     const lockOptions = (enabled) => {
       if (optsWrap) optsWrap.toggleAttribute('data-disabled', !enabled);
       if (optsHint) optsHint.hidden = enabled;
-      subControls.forEach((el) => { el.disabled = !enabled; });
+      subControls.forEach((el) => { el.disabled = !enabled || el.hasAttribute('data-unsupported'); });
     };
 
     const capabilityBox=document.querySelector('#interaction-capabilities');
@@ -1515,7 +1536,7 @@
     if (claudeQEl) claudeQEl.onchange = () => save({ claudeQuestions: claudeQEl.checked, claudeApprovals: claudeQEl.checked ? !!claudeAEl?.checked : false });
     if (claudeAEl) claudeAEl.onchange = () => save({ claudeApprovals: claudeAEl.checked });
     if (kiroAEl) kiroAEl.onchange = () => save({ kiroApprovals: kiroAEl.checked });
-    if (termEl) termEl.onchange = () => save({ allowTerminal: termEl.checked });
+    if (termEl && !termEl.hasAttribute('data-unsupported')) termEl.onchange = () => save({ allowTerminal: termEl.checked });
   }
 
   window.AieyesOrbitInteraction = {

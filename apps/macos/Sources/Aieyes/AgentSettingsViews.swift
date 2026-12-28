@@ -5,15 +5,18 @@ struct AgentDirectorySelection: Identifiable {
     var id: String { provider + ":" + machine }
 }
 struct AgentsSettingsView: View {
+    @State private var selectingAgent = false
     @SurfaceModel var model: AppModel
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
         let _ = interfaceLanguage;
         VStack(alignment: .leading, spacing: 12) {
             CapabilityMatrix(model: model)
-            AgentEntrySelector(model: model)
+            AgentEntrySelector(model: model, selecting: $selectingAgent)
             if model.settingsAgentIDs.isEmpty && model.requestedAccountKey == nil {
-                Text(L("添加要接入的 Agent")).foregroundStyle(.secondary)
+                EmptyState(icon: "square.grid.2x2", title: L("添加要接入的 Agent"),
+                           message: L("选择一个 Agent，配置账户和采集目录。"), actionTitle: L("添加 Agent"),
+                           action: { selectingAgent = true })
             } else {
                 AccountsSettingsView(model: model, provider: model.settingsAgent) { model.requestedAccountKey = $0.key }.id(model.settingsAgent)
             }
@@ -29,46 +32,93 @@ struct CapabilityMatrix: View {
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     static func title(_ capability: String) -> String { ["history": L("历史用量"), "quota": L("账户额度"), "api": L("API 配置"), "sessions": L("会话状态"), "wakeup": L("定时唤醒")][capability] ?? capability }
     static func label(_ state: Settings.CapabilityState) -> String { [.ready: L("已启用"), .setup: L("支持"), .unsupported: L("不支持"), .unneeded: L("无需")][state]! }
+    @State private var joinedOnly = true
+    @State private var pendingJoin: (provider: String, capability: String)?
     var body: some View {
-        let _ = interfaceLanguage;
+        let _ = interfaceLanguage
+        let joined = model.settingsAgentIDs.filter(CoreContract.agentProviders.contains)
+        let providers = joinedOnly ? joined : CoreContract.agentProviders
         DisclosureGroup(isExpanded: $expanded) {
-            ScrollView(.horizontal) {
-                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
-                    GridRow {
-                        Text("Agent").foregroundStyle(.secondary)
-                        ForEach(Settings.capabilityColumns, id: \.self) { Text(Self.title($0)).foregroundStyle(.secondary) }
-                    }.font(AppFont.caption)
-                    ForEach(CoreContract.agentProviders, id: \.self) { provider in
-                        GridRow {
-                            Text(Format.provider(provider)).lineLimit(1)
-                            ForEach(Settings.capabilityColumns, id: \.self) { capability in cell(provider, capability) }
-                        }.font(AppFont.secondary)
-                    }
-                }.padding(.vertical, 6)
-            }
+            VStack(alignment: .leading, spacing: 10) {
+                Picker(L("筛选 Agent"), selection: $joinedOnly) {
+                    Text(L("已加入")).tag(true)
+                    Text(L("全部")).tag(false)
+                }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                FlowLayout(spacing: 12) {
+                    Text(L("✓ 已启用")).foregroundStyle(Palette.ok)
+                    Text(L("支持 ↗")).foregroundStyle(Palette.accent)
+                    Text(L("— 不支持"))
+                    Text(L("无需"))
+                }.font(AppFont.caption).foregroundStyle(.secondary)
+                if providers.isEmpty {
+                    Button(L("查看全部 Agent")) { joinedOnly = false }
+                } else {
+                    matrix(providers)
+                }
+                if let message = model.settingsMessage { Text(message).foregroundStyle(Palette.danger) }
+            }.padding(.top, 8)
         } label: {
-            Text(L("接入能力一览")).font(AppFont.section)
+            HStack {
+                Text(L("接入能力一览")).font(AppFont.section)
+                Spacer()
+                Text(L("已加入 {0} / {1} 个 Agent", joined.count, CoreContract.agentProviders.count))
+                    .font(AppFont.secondary).foregroundStyle(.secondary)
+            }
         }.accessibilityIdentifier("settings.capabilityMatrix")
+        .alert(L("添加 Agent"), isPresented: Binding(get: { pendingJoin != nil }, set: { if !$0 { pendingJoin = nil } }), presenting: pendingJoin) { item in
+            Button(L("添加")) {
+                Task {
+                    await model.manageAgent(item.provider, visible: true)
+                    if model.settingsAgentIDs.contains(item.provider) { open(item.provider, item.capability) }
+                }
+            }
+            Button(L("取消"), role: .cancel) {}
+        } message: { item in Text(L("将 {0} 加入列表并打开对应设置？", Format.provider(item.provider))) }
+    }
+    private func matrix(_ providers: [String]) -> some View {
+        ScrollView(.horizontal) {
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
+                GridRow {
+                    Text("Agent").foregroundStyle(.secondary)
+                    ForEach(Settings.capabilityColumns, id: \.self) { Text(Self.title($0)).foregroundStyle(.secondary) }
+                }.font(AppFont.caption)
+                ForEach(providers, id: \.self) { provider in
+                    GridRow {
+                        Text(Format.provider(provider)).lineLimit(1)
+                        ForEach(Settings.capabilityColumns, id: \.self) { capability in cell(provider, capability) }
+                    }.font(AppFont.secondary)
+                }
+            }.padding(.vertical, 6)
+        }
     }
     @ViewBuilder private func cell(_ provider: String, _ capability: String) -> some View {
         let state = model.settings.capabilityState(provider, capability, quotas: model.dashboard.quotas)
         let name = Format.provider(provider) + " · " + Self.title(capability) + " · " + Self.label(state)
         if state == .unsupported || state == .unneeded {
-            Text(Self.label(state)).foregroundStyle(.secondary).accessibilityLabel(name)
+            Text(state == .unsupported ? "—" : Self.label(state)).foregroundStyle(.secondary).accessibilityLabel(name).help(name)
         } else {
-            Button(Self.label(state)) { open(provider, capability) }.buttonStyle(.plain)
-                .foregroundStyle(state == .ready ? Palette.accent : Color.primary).accessibilityLabel(name).help(name)
+            let tint = state == .ready ? Palette.ok : Palette.accent
+            Button {
+                if capability != "wakeup" && !model.settingsAgentIDs.contains(provider) { pendingJoin = (provider, capability) }
+                else { open(provider, capability) }
+            } label: {
+                Text(state == .ready ? L("✓ 已启用") : L("支持 ↗"))
+                    .foregroundStyle(tint).padding(.horizontal, 9).padding(.vertical, 4)
+                    .background(tint.opacity(DesignTokens.controlTintOpacity), in: Capsule())
+            }.buttonStyle(.plain).accessibilityLabel(name).help(name).disabled(model.settingsSaving)
         }
     }
     private func open(_ provider: String, _ capability: String) {
         if capability == "wakeup" { model.openSettings(.init(category: "wakeups")); return }
-        model.openSettings(.init(provider: provider, section: ["history": "machines", "sessions": "machines", "quota": "accounts", "api": "api"][capability]))
+        let section = ["history": "machines", "sessions": "machines", "quota": "accounts", "api": "api"][capability]
+        if let section { UserDefaults.standard.set(true, forKey: "settings.section.\(provider).\(section)") }
+        model.openSettings(.init(provider: provider, section: section))
     }
 }
 
 private struct AgentEntrySelector: View {
     @SurfaceModel var model: AppModel
-    @State private var selecting = false
+    @Binding var selecting: Bool
     @State private var managing = false
     @State private var pickerSearch = ""
     @State private var managementSearch = ""
@@ -459,8 +509,8 @@ struct AccountsSettingsView: View {
                         else { NativeAPISettingsSection(model: model, provider: apiProvider) }
                     }.id("api")
                 }
-                if let provider, (model.settings.nativeConnections ?? []).contains(where: { CoreContract.sameAgent($0.provider, provider) && $0.kind == "api" }) {
-                    PersistentSection(key: sectionKey("native-api"), title: L("原生 API 连接"), initiallyExpanded: false) { NativeConnectionsSection(model: model, provider: provider, kind: "api") }
+                if let provider {
+                    NativeConnectionsSection(model: model, provider: provider, kind: "api").id("native-api")
                 }
                 if let provider, let agent = model.machineConfiguration(provider) {
                     PersistentSection(key: sectionKey("machines"), title: L("机器与目录"), detail: machinesSummary(agent), initiallyExpanded: false) {
@@ -481,7 +531,9 @@ struct AccountsSettingsView: View {
         .task { if visibleAgents.contains(where: { $0.provider == "copilot" }) { let status = try? await model.engine.call("copilotAuth.status", as: CopilotAuthState.self); copilotDeviceFlow = status?.deviceFlow == true } }
         .task { for agent in visibleAgents where ["qoder", "qoder-cn"].contains(agent.provider) { qoderCLI[agent.provider] = try? await model.engine.call("qoderCli.status", params: ["provider": agent.provider], as: QoderCLIStatus.self) } }
         .sheet(item: $adding, onDismiss: { Task { await model.loadAccountStatuses(refresh: true, dueOnly: true) } }) { agent in AccountConnectionView(model: model, initialProvider: agent.provider) }
-        .sheet(item: $selectedAccount) { account in AccountDevicesView(model: model, account: account) }
+        .sheet(item: $selectedAccount, onDismiss: { Task { cleanup = (try? await model.engine.call("accounts.cleanup.list")) ?? [] } }) { account in
+            AccountDevicesView(model: model, account: account)
+        }
         .sheet(isPresented: $copilotAuth) { CopilotAuthView(model: model) }
         .sheet(isPresented: $qoderInstall) { QoderCLIInstallView(model: model, provider: qoderProvider) { qoderCLI[qoderProvider] = $0 } }
 
@@ -510,12 +562,15 @@ struct AccountsSettingsView: View {
     }
     private func agentSection(_ agent: AgentConfiguration) -> some View {
         let accounts = model.settings.accounts.filter { CoreContract.sameAgent($0.provider, agent.provider) && $0.archived != true }
+        let allowsAdd = CoreContract.subscriptionModes[agent.provider]?.isEmpty != true
         return Section {
-            HStack {
-                if provider == nil { Label { Text(Format.provider(agent.provider)).font(AppFont.section) } icon: { ProviderMark(provider: agent.provider) } }
-                Spacer()
-                if CoreContract.subscriptionModes[agent.provider]?.isEmpty != true {
-                    Button(L("添加账户"), systemImage: "plus") { adding = agent }.disabled(!agent.enabled)
+            if provider == nil || (!accounts.isEmpty && allowsAdd) {
+                HStack {
+                    if provider == nil { Label { Text(Format.provider(agent.provider)).font(AppFont.section) } icon: { ProviderMark(provider: agent.provider) } }
+                    Spacer()
+                    if !accounts.isEmpty && allowsAdd {
+                        Button(L("添加账户"), systemImage: "plus") { adding = agent }.disabled(!agent.enabled)
+                    }
                 }
             }
             ForEach(accounts, id: \.key) { account in
@@ -524,8 +579,14 @@ struct AccountsSettingsView: View {
                     Button(L("设置")) { selectedAccount = account }
                 }
             }
-            if accounts.isEmpty { Text(L("尚未添加账户")).foregroundStyle(.secondary) }
-            if !agent.enabled && CoreContract.subscriptionModes[agent.provider]?.isEmpty != true {
+            if accounts.isEmpty && allowsAdd {
+                EmptyState(icon: "person.crop.circle.badge.plus", title: L("尚未添加账户"),
+                           message: agent.enabled ? L("添加账户以连接 {0}。", Format.provider(agent.provider)) : L("请先在上方开启此 Agent 后再添加账户。"),
+                           actionTitle: agent.enabled ? L("添加账户") : L("启用 ") + Format.provider(agent.provider), action: {
+                    if agent.enabled { adding = agent }
+                    else { Task { await model.configureAgent(agent.provider, enabled: true, machines: agent.machineIds.isEmpty ? ["local"] : nil, group: true) } }
+                }, compact: true).disabled(model.settingsSaving)
+            } else if !agent.enabled && allowsAdd {
                 Text(L("请先在上方开启此 Agent 后再添加账户。")).font(AppFont.secondary).foregroundStyle(.secondary)
             }
             if agent.provider == "claude" { claudeKeychainRow }
@@ -533,8 +594,13 @@ struct AccountsSettingsView: View {
             if ["qoder", "qoder-cn"].contains(agent.provider), let status = qoderCLI[agent.provider] { QoderCLIRow(model: model, status: status, enabled: agent.enabled, provider: agent.provider) { qoderProvider = agent.provider; qoderInstall = true } }
             ForEach(CoreContract.subscriptionModes.keys.sorted().filter { CoreContract.sameAgent($0, agent.provider) && CoreContract.subscriptionModes[$0]?.isEmpty == true }, id: \.self) { edition in
                 if let raw = CoreContract.subscriptionLoginURLs[edition], let url = URL(string: raw) {
-                    Text(L(CoreContract.subscriptionHints[edition] ?? "")).font(AppFont.secondary).foregroundStyle(.secondary)
-                    Link(L("{0} 官方用量页", Format.provider(edition)), destination: url)
+                    if accounts.isEmpty {
+                        EmptyState(icon: "safari", title: L("尚未添加账户"), message: L(CoreContract.subscriptionHints[edition] ?? ""),
+                                   actionTitle: L("{0} 官方用量页", Format.provider(edition)), action: { NSWorkspace.shared.open(url) }, compact: true)
+                    } else {
+                        Text(L(CoreContract.subscriptionHints[edition] ?? "")).font(AppFont.secondary).foregroundStyle(.secondary)
+                        Link(L("{0} 官方用量页", Format.provider(edition)), destination: url)
+                    }
                 }
             }
             if ["workbuddy", "codebuddy"].contains(agent.provider) {
@@ -654,6 +720,7 @@ struct AccountDevicesView: View {
     @State private var intervalText = ""
     @State private var queryExpanded = false
     @State private var showingConnection = false
+    @State private var showingDeletion = false
     @FocusState private var focusedField: String?
     @AppStorage(NativePanelKey.accounts.rawValue) private var panelPreference = "{}"
     private var current: AgentAccount { model.settings.accounts.first { $0.key == account.key } ?? account }
@@ -665,10 +732,16 @@ struct AccountDevicesView: View {
             ScrollViewReader { scroll in
             Form {
                 Section {
+                    LabeledContent(L("账户名称")) { TextField(L("账户名称"), text: $account.name).labelsHidden().focused($focusedField, equals: "name") }
                     if model.settings.supports(account.provider, "quota") {
                     Toggle(L("显示并查询额度"), isOn: Binding(get: { account.quotaEnabled }, set: { value in account.quotaEnabled = value; save { $0.quotaEnabled = value } }))
                     if model.settings.hidesFreeQuota(current, quotas: model.dashboard.quotas) { Text(L("免费账户的额度卡片已按“高级”设置隐藏，仍会查询额度")).font(AppFont.secondary).foregroundStyle(.secondary) }
                     if let message = model.dashboard.quotas.first(where: { $0.id == account.key })?.error { ErrorNotice(message: message, context: L("额度查询失败")) }
+                    Toggle(L("在面板显示"), isOn: panelBinding).disabled(!current.quotaEnabled)
+                    HStack { Text(L("已选 {0} 个账户", panelSelectionCount)).font(AppFont.secondary).foregroundStyle(.secondary); HelpNote(title: L("面板账户"), text: L("自动模式显示每类前 5 个账户。手动模式可留空；新增账户默认加入面板，可随时取消。")) }
+                    if !PanelAccountPreference.automatic(panelPreference, provider: account.provider) {
+                        Button(L("恢复自动选择")) { var pref = PanelAccountPreference.decode(panelPreference); pref.providers[account.provider] = .init(); panelPreference = String(data: (try? JSONEncoder().encode(pref)) ?? Data(), encoding: .utf8) ?? "{}" }
+                    }
                     DisclosureGroup(L("查询与提醒"), isExpanded: $queryExpanded) {
                     Picker(L("优先查询位置"), selection: Binding(get: { account.quotaSourceId ?? "" }, set: { value in account.quotaSourceId = value.isEmpty ? nil : value; save { $0.quotaSourceId = value.isEmpty ? nil : value } })) {
                         Text(L("自动 · 优先本机")).tag("")
@@ -690,15 +763,7 @@ struct AccountDevicesView: View {
                     if ["qoder", "qoder-cn"].contains(account.provider) { Text(L("Qoder 系列额度查询会启动对应 CLI，最少每 10 分钟一次")).font(AppFont.secondary).foregroundStyle(.secondary) }
                     }
                     }
-                    LabeledContent(L("账户名称")) { TextField(L("账户名称"), text: $account.name).labelsHidden().focused($focusedField, equals: "name") }
-                    Toggle(L("归档账户"), isOn: Binding(get: { account.archived == true }, set: { value in account.archived = value; save { $0.archived = value } }))
-                    if model.settings.supports(account.provider, "quota") {
-                    Toggle(L("在面板显示"), isOn: panelBinding).disabled(!current.quotaEnabled)
-                    HStack { Text(L("已选 {0} 个账户", panelSelectionCount)).font(AppFont.secondary).foregroundStyle(.secondary); HelpNote(title: L("面板账户"), text: L("自动模式显示每类前 5 个账户。手动模式可留空；新增账户默认加入面板，可随时取消。")) }
-                    if !PanelAccountPreference.automatic(panelPreference, provider: account.provider) {
-                        Button(L("恢复自动选择")) { var pref = PanelAccountPreference.decode(panelPreference); pref.providers[account.provider] = .init(); panelPreference = String(data: (try? JSONEncoder().encode(pref)) ?? Data(), encoding: .utf8) ?? "{}" }
-                    }
-                    }
+                    archiveControls
                     if !["codex", "antigravity"].contains(account.provider) {
                         Button(account.provider == "deepseek" ? L("更新 API Key") : CoreContract.subscriptionModes[account.provider] != nil ? L("更新额度凭据") : L("连接机器")) {
                             focusedField = nil
@@ -769,9 +834,26 @@ struct AccountDevicesView: View {
         .onAppear { intervalText = account.quotaRefreshSeconds.map(String.init) ?? "" }
         .onChange(of: current.name) { old, value in if focusedField != "name" && account.name == old { account.name = value } }
         .onChange(of: focusedField) { old, _ in if old != nil { saveEditedText() } }
+        .sheet(isPresented: $showingDeletion, onDismiss: {
+            // A failed cleanup may already have archived the account. Never undo it on the next edit.
+            guard let saved = model.settings.accounts.first(where: { $0.key == account.key }) else { dismiss(); return }
+            account.archived = saved.archived
+        }) { DeleteArchivedAccountView(model: model, account: current) }
         .sheet(item: $agySource) { source in AntigravityLoginView(model: model, source: source) }
         .sheet(isPresented: $showingConnection, onDismiss: { Task { await model.loadAccountStatuses(refresh: true, dueOnly: true) } }) { AccountConnectionView(model: model, account: current) }
         .sheet(item: $loginSource, onDismiss: { Task { await model.loadAccountStatuses(refresh: true, dueOnly: true) } }) { source in AccountConnectionView(model: model, account: current, initialSourceID: source.id, intent: authIntent) }
+    }
+    @ViewBuilder private var archiveControls: some View {
+        Toggle(L("归档账户"), isOn: Binding(get: { account.archived == true }, set: { value in
+            account.archived = value; save { $0.archived = value }
+        }))
+        Text(L("归档后不再显示实时额度，历史用量和账户配置会保留，可从“已归档账户”恢复。"))
+            .font(AppFont.secondary).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Button(L("删除账户"), role: .destructive) {
+            focusedField = nil
+            guard saveEditedText(force: error != nil) else { return }
+            Task { await saveTask?.value; if error == nil { showingDeletion = true } }
+        }.disabled(busy)
     }
     private func openLogin(_ source: AgentSource, intent: String) {
         focusedField = nil
@@ -849,13 +931,19 @@ struct DeleteArchivedAccountView: View {
     var body: some View {
         let _ = interfaceLanguage;
         VStack(alignment: .leading, spacing: 16) {
-            Text(L("删除归档账户「") + account.name + "」").font(AppFont.title)
-            Text(L("账户配置与关联任务将移除；历史记录和机器上的凭证保留，不退出 Agent。"))
+            Text(L("删除账户「{0}」？", account.name)).font(AppFont.title)
+            Text(L("将删除：账户配置和关联的定时唤醒任务。此操作无法撤销。"))
+            Text(L("将保留：历史用量和机器上的凭据。不会退出 Agent。"))
+                .font(AppFont.secondary).foregroundStyle(.secondary)
+            if account.archived != true {
+                Text(L("确认后会先归档账户。若任务清理失败，账户将保留在归档中。"))
+                    .font(AppFont.secondary).foregroundStyle(Palette.warn)
+            }
             taskList
             deletionStatus
             deletionControls
         }.padding(DesignTokens.dialogPadding).frame(width: 600, height: 430).interactiveDismissDisabled(busy)
-        .updateDraftGuard(L("删除归档账户"), snapshot: "", dirty: false, saving: busy, save: { false }, discard: { dismiss() })
+        .updateDraftGuard(L("删除账户"), snapshot: "", dirty: false, saving: busy, save: { false }, discard: { dismiss() })
         .task { await loadPreview() }
     }
     private var taskList: some View {
@@ -880,7 +968,7 @@ struct DeleteArchivedAccountView: View {
         HStack {
             Button(L("取消")) { dismiss() }.disabled(busy)
             Spacer()
-            Button(force ? L("确认强制删除") : L("停止任务并删除账户"), role: .destructive) { remove() }.disabled(busy || !loaded)
+            Button(force ? L("确认强制删除") : tasks.isEmpty ? L("删除账户") : L("停止任务并删除账户"), role: .destructive) { remove() }.disabled(busy || !loaded)
         }
     }
     private func loadPreview() async {

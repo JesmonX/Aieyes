@@ -19,7 +19,7 @@
   const formatNote = (format) => ({ text: AieyesI18n.t("以 POST 发送纯文本，标题与内容各占一行。"), bark: AieyesI18n.t("填写 Bark 推送地址，以设备密钥结尾。"), slack: AieyesI18n.t("填写 Slack Incoming Webhook 地址。"), wechat: AieyesI18n.t("填写企业微信群机器人的 Webhook 地址。"), feishu: AieyesI18n.t("填写飞书群机器人的 Webhook 地址。") })[format] ?? AieyesI18n.t("以 POST 发送 JSON，含 event、title、text、at 与 data 字段。");
   function host(url) {try {return new URL(String(url).trim()).hostname;} catch (_) {return '';}}
   function valid(url) {try {const parsed = new URL(String(url).trim());return ['http:', 'https:'].includes(parsed.protocol) && Boolean(parsed.hostname);} catch (_) {return false;}}
-  const toggle = (attribute, checked, label, disabled = false) => `<div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" ${attribute} ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''}>${label}</label></div>`;
+  const toggle = (attribute, checked, label, trailing = '') => `<div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" ${attribute} ${checked ? 'checked' : ''}>${label}</label>${trailing}</div>`;
   function testHTML(id) {
     const test = tests.get(id);
     if (test === 'delivered') return `<p class="webhook-test ok" role="status">${uiIcon('checked')}${AieyesI18n.t("测试消息已送达")}</p>`;
@@ -28,13 +28,40 @@
   }
   function rowHTML(target) {
     const name = target.name?.trim() || host(target.url),sending = tests.get(target.id)?.sending;
-    return `<div class="webhook-row" data-webhook-target="${escape(target.id)}"><label class="webhook-target"><input type="checkbox" role="switch" data-webhook-enable ${target.enabled ? 'checked' : ''} aria-label="${escape(name)}"><span><strong data-user-text>${escape(name)}</strong><small class="muted">${escape(formatTitle(target.format))} · ${escape(host(target.url))}</small></span></label><div class="webhook-actions"><button type="button" data-webhook-test ${sending ? 'disabled aria-busy="true"' : ''}>${AieyesI18n.t("发送测试")}</button><button type="button" class="icon-button" data-webhook-edit title="${AieyesI18n.t("编辑")}" aria-label="${AieyesI18n.t("编辑")}">${uiIcon('settings')}</button><button type="button" class="icon-button" data-webhook-remove title="${AieyesI18n.t("移除")}" aria-label="${AieyesI18n.t("移除")}">${uiIcon('x')}</button></div>${testHTML(target.id)}</div>`;
+    return `<div class="webhook-row" data-webhook-target="${escape(target.id)}"><label class="webhook-target"><input type="checkbox" role="switch" data-webhook-enable ${target.enabled ? 'checked' : ''} aria-label="${escape(name)}"><span><strong data-user-text>${escape(name)}</strong><small class="muted">${escape(formatTitle(target.format))} · ${escape(host(target.url))}</small></span></label><div class="webhook-actions"><button type="button" data-webhook-test ${sending ? 'disabled aria-busy="true"' : ''}>${AieyesI18n.t("发送测试")}</button><button type="button" class="icon-button" data-webhook-edit title="${AieyesI18n.t("编辑")}" aria-label="${AieyesI18n.t("编辑")}">${uiIcon('edit')}</button><button type="button" class="icon-button" data-webhook-remove title="${AieyesI18n.t("移除")}" aria-label="${AieyesI18n.t("移除")}">${uiIcon('trash')}</button></div>${testHTML(target.id)}</div>`;
+  }
+  function deliveryStatus(p) {
+    const endpoints = p.targets.filter(target => target.enabled && valid(target.url)).length;
+    const events = EVENTS.filter(([key]) => p[key]).length;
+    const text = !p.enabled ? AieyesI18n.t("已暂停推送")
+      : !endpoints ? AieyesI18n.t("尚未生效：请启用至少 1 个接收地址")
+      : !events ? AieyesI18n.t("尚未生效：请启用至少 1 类通知事件")
+      : AieyesI18n.t("运行中 · {0} 类事件 → {1} 个地址", events, endpoints);
+    return `<span class="webhook-status" role="status" data-tone="${!p.enabled ? 'neutral' : endpoints && events ? 'ok' : 'warn'}">${escape(text)}</span>`;
+  }
+  function thresholdHTML() {
+    const {cpuPercent = 90, memoryPercent = 90, durationSeconds = 300} = state.settings?.serverAlerts ?? {};
+    const duration = durationSeconds % 60 ? AieyesI18n.t("{0} 秒", durationSeconds) : AieyesI18n.t("{0} 分钟", durationSeconds / 60);
+    return `<div class="webhook-threshold tiny muted">${escape(AieyesI18n.t("当前：CPU ≥ {0}% 或 内存 ≥ {1}%，持续 {2}", cpuPercent, memoryPercent, duration))}<button type="button" class="link" data-webhook-threshold>${AieyesI18n.t("去修改阈值 ›")}</button></div>`;
+  }
+  // Mirror the native test POST shapes without reading a receiver, account or session into the example.
+  function exampleBody(format) {
+    const title = AieyesI18n.t("Aieyes 测试通知"), text = AieyesI18n.t("Webhook 已连接"), line = `${title}\n${text}`;
+    if (format === 'text') return line;
+    const examples = {
+      bark: {title, body: text, group: 'Aieyes'},
+      slack: {text: `*${title}*\n${text}`},
+      wechat: {msgtype: 'text', text: {content: line}},
+      feishu: {msg_type: 'text', content: {text: line}},
+      json: {app: 'Aieyes', version: 'x.y.z', event: 'test', at: Math.floor(Date.now() / 1000), title, text, data: {app: 'Aieyes'}}
+    };
+    return JSON.stringify(examples[format] ?? examples.json, null, 2);
   }
   function body() {
     const p = preferences(),full = p.targets.length >= MAX;
-    return `<section class="card webhook-settings" data-settings-section="webhook"><h2>Webhook</h2>${toggle('id="webhooks-enabled"', p.enabled, AieyesI18n.t("发送 Webhook 通知"))}<p class="muted tiny">${AieyesI18n.t("事件发生时向接收地址发送一条消息：会话消息包含 Agent、机器与项目文件夹名，额度消息包含账户与额度窗口，服务器消息包含主机与使用率。")}</p></section>`
+    return `<section class="card webhook-settings" data-settings-section="webhook"><h2>Webhook</h2>${toggle('id="webhooks-enabled"', p.enabled, AieyesI18n.t("发送 Webhook 通知"), deliveryStatus(p))}<p class="muted tiny">${AieyesI18n.t("事件发生时向接收地址发送一条消息：会话消息包含 Agent、机器与项目文件夹名，额度消息包含账户与额度窗口，服务器消息包含主机与使用率。")}</p></section>`
       + `<section class="card webhook-targets" data-settings-section="targets"><h2>${AieyesI18n.t("接收地址")}</h2>${p.targets.length ? `<div class="webhook-list">${p.targets.map(rowHTML).join('')}</div>` : `<p class="muted">${AieyesI18n.t("尚未添加接收地址")}</p>`}<div class="actions"><button type="button" id="webhook-add" ${full ? 'disabled' : ''}>${AieyesI18n.t("添加地址")}</button>${full ? `<span class="muted tiny">${AieyesI18n.t("最多 8 个接收地址")}</span>` : ''}</div></section>`
-      + `<section class="card webhook-events" data-settings-section="events"><h2>${AieyesI18n.t("通知事件")}</h2><div class="setting-rows-list">${EVENTS.map(([key, label]) => toggle(`data-webhook-event="${key}"`, p[key], AieyesI18n.t(label))).join('')}</div><p class="muted tiny">${AieyesI18n.t("额度重置发送每一次已确认的重置；服务器告警使用“通知”中的阈值与持续时间。")}</p></section>`;
+      + `<section class="card webhook-events" data-settings-section="events" data-paused="${!p.enabled}"><h2>${AieyesI18n.t("通知事件")}</h2>${p.enabled ? '' : `<p class="tiny muted">${AieyesI18n.t("开启上方开关后生效（测试按钮仍可单独使用）")}</p>`}<div class="setting-rows-list">${EVENTS.map(([key, label]) => toggle(`data-webhook-event="${key}"`, p[key], AieyesI18n.t(label)) + (key === 'serverAlert' ? thresholdHTML() : '')).join('')}</div><p class="muted tiny">${AieyesI18n.t("额度重置发送每一次已确认的重置；服务器告警使用“通知”中的阈值与持续时间。")}</p></section>`;
   }
   // Saves one change on top of the stored settings; the page repaints from the saved value.
   async function save(change) {
@@ -49,7 +76,8 @@
     const html = field('webhookName', AieyesI18n.t("名称"), current.name, AieyesI18n.t("可选"))
       + select('webhookFormat', AieyesI18n.t("格式"), FORMATS.map((format) => [format, formatTitle(format)]), current.format)
       + `<p class="muted tiny" id="webhook-format-note">${escape(formatNote(current.format))}</p>`
-      + field('webhookUrl', AieyesI18n.t("地址"), current.url, 'https://', 'url');
+      + field('webhookUrl', AieyesI18n.t("地址"), current.url, 'https://', 'url')
+      + `<details class="settings-details webhook-example"><summary>${AieyesI18n.t("查看请求体示例")}</summary><pre data-user-text>${escape(exampleBody(current.format))}</pre></details>`;
     showEditor(target ? AieyesI18n.t("编辑接收地址") : AieyesI18n.t("添加接收地址"), html, async (form) => {
       const url = String(form.get('webhookUrl') ?? '').trim();
       if (!valid(url)) throw new Error(AieyesI18n.t("请输入以 http:// 或 https:// 开头的完整地址"));
@@ -62,7 +90,10 @@
       if (state.page === 'settings') renderSettings(false);
     });
     const format = document.querySelector('#field-webhookFormat');
-    if (format) format.addEventListener('change', () => {document.querySelector('#webhook-format-note').textContent = formatNote(format.value);});
+    if (format) format.addEventListener('change', () => {
+      document.querySelector('#webhook-format-note').textContent = formatNote(format.value);
+      document.querySelector('.webhook-example pre').textContent = exampleBody(format.value);
+    });
   }
   function remove(target) {
     confirmDestructive(AieyesI18n.t("移除此接收地址？"), `<p>${AieyesI18n.t("移除后不再向该地址发送消息。")}</p>`, async () => {
@@ -100,6 +131,8 @@
     document.querySelectorAll('[data-webhook-test]').forEach((button) => button.onclick = () => {const t = target(button);if (t) void test(t);});
     document.querySelectorAll('[data-webhook-edit]').forEach((button) => button.onclick = () => {const t = target(button);if (t) edit(t);});
     document.querySelectorAll('[data-webhook-remove]').forEach((button) => button.onclick = () => {const t = target(button);if (t) remove(t);});
+    const threshold = document.querySelector('[data-webhook-threshold]');
+    if (threshold) threshold.onclick = () => void openSettings({category: 'general', section: 'notifications'});
     const add = document.querySelector('#webhook-add');
     if (add) add.onclick = () => edit();
     lockControls();

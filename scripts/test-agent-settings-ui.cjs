@@ -237,7 +237,8 @@ await page.locator('[data-agent-enable="claude"]').check();await page.waitForFun
     assert.equal(await cell('codex','history').innerText(),'已启用');
     assert.equal(await cell('kimi','history').innerText(),'支持');
     for(const provider of ['zcode','kimi','opencode']){
-      assert.equal(await cell(provider,'wakeup').innerText(),'不支持');
+      assert.equal(await cell(provider,'wakeup').innerText(),'—');
+      assert.match(await cell(provider,'wakeup').getAttribute('title'),/不支持/);
       assert.equal(await cell(provider,'wakeup').evaluate(e=>e.tagName),'SPAN');
     }
     for(const provider of ['qoder','kiro','deepseek','custom']){

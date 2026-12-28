@@ -251,9 +251,9 @@
   // Up to two short facts under or beside the ring; `text` is the spoken form.
   function extras(m, tileStyle) {
     const q = m.q,value = m.ring,out = [],first = m.index === 0;
-    if (q.error && !(tileStyle === 'tile' && value.kind === 'error')) out.push({ level: 'danger', html: esc(t("额度更新失败")), text: t("额度更新失败") });
+    if (q.error && !(tileStyle === 'tile' && value.kind === 'error')) out.push({ level: 'danger', html: GLYPH.warn + esc(t("额度更新失败")), text: t("额度更新失败") });
     if (value.kind === 'coin' && value.low && tileStyle === 'dial') out.push({ level: 'danger', html: esc(t("余额不足")), text: t("余额不足") });
-    if (first && q.bankReset?.availableCount > 0) out.push({ html: GLYPH.reset + esc(q.bankReset.availableCount), text: 'Bank Reset ' + t("{0} 次可用", q.bankReset.availableCount) });
+    if (first && q.bankReset?.availableCount > 0) out.push({ html: GLYPH.reset + esc(q.bankReset.availableCount), text: t("重置卡（Bank Reset）") + ' ' + t("{0} 次可用", q.bankReset.availableCount) });
     if (first && value.kind !== 'coin') {
       const credits = creditShort(q);if (credits) out.push({ html: GLYPH.credit + esc(credits), text: t("余额") + ' ' + credits + ' credits' });
       const amount = balanceAmount(q);if (amount) out.push({ html: esc(amount), text: t("可用余额") + ' ' + amount });
@@ -409,7 +409,7 @@
   }
   function tileHTML(m, tileStyle, now) {
     const text = label(m, now),list = extras(m, tileStyle).slice(0, 2);
-    const attributes = `type="button" class="quota-tile" data-style="${tileStyle}" data-provider="${esc(m.q.provider)}" data-quota-account="${esc(m.key)}" data-quota-tile="${esc(m.id)}" data-quota-type="${esc(m.typeId)}" aria-expanded="${open === m.id}" aria-label="${esc(text)}" title="${esc(text)}"`;
+    const attributes = `type="button" class="quota-tile" data-style="${tileStyle}"${m.q.error ? ' data-reading-failed' : ''} data-provider="${esc(m.q.provider)}" data-quota-account="${esc(m.key)}" data-quota-tile="${esc(m.id)}" data-quota-type="${esc(m.typeId)}" aria-expanded="${open === m.id}" aria-label="${esc(text)}" title="${esc(text)}"`;
     if (tileStyle === 'dial') return `<button ${attributes}>${ringHTML(m, 'dial', dialCenter(m, now))}<span class="tile-name">${mark(m.q.provider)}<span>${AieyesUI.splitName(m.name)}</span></span>${m.group ? `<span class="tile-group">${groupBadgeHTML(m.group)}</span>` : ''}${isQoderCredits(m.q) && visibleMeters(m.q).length ? `<span class="dial-credit-buckets">${visibleMeters(m.q).map(meter => `<span data-quota-type="${esc(meterType(meter).id)}" title="${esc(meterLabel(meter) + ' ' + creditRatio(meter))}">${esc(meterLabel(meter))}${visibleMeters(m.q).length > 2 ? ' ' + esc(creditRatio(meter)) : ''}</span>`).join(' · ')}</span>` : ''}${list.length ? `<span class="tile-extras">${extrasHTML(list)}</span>` : ''}</button>`;
     const plan = !m.group && !m.meter && m.q.plan ? globalThis.AieyesUI?.subscription(m.q.plan) ?? m.q.plan : '';
     return `<button ${attributes}><span class="tile-head">${mark(m.q.provider)}<span class="tile-head-name">${AieyesUI.splitName(m.name)}</span>${m.group ? groupBadgeHTML(m.group) : plan ? `<span class="tile-plan">${esc(plan)}</span>` : ''}</span><span class="tile-body">${ringHTML(m, 'tile', tileCenter(m))}<span class="tile-times">${tileTimes(m, now)}</span><span class="tile-extras">${extrasHTML(list)}</span></span></button>`;

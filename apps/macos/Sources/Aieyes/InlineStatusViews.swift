@@ -181,6 +181,7 @@ struct SamplingNotice: View {
 
 /// Every address of a host under its name. The tooltip names the interface; a click copies the address.
 struct HostAddressChips: View {
+    @State private var hovered: String?
     var addresses: [HostAddress]
     @State private var copied: String?
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
@@ -192,6 +193,7 @@ struct HostAddressChips: View {
                     HStack(spacing: 3) {
                         if copied == item.address { Image(systemName: "checkmark").foregroundStyle(Palette.ok).accessibilityHidden(true) }
                         Text(copied == item.address ? L("已复制") : item.address).monospacedDigit().lineLimit(1)
+                        Image(systemName: "doc.on.doc").opacity(hovered == item.address && copied != item.address ? 1 : 0).accessibilityHidden(true)
                     }
                     .font(AppFont.caption).foregroundStyle(.secondary)
                     .padding(.horizontal, 6).padding(.vertical, 2)
@@ -199,6 +201,7 @@ struct HostAddressChips: View {
                     .overlay(Capsule().strokeBorder(Color.primary.opacity(0.1)))
                     .contentShape(Capsule())
                 }.buttonStyle(.plain)
+                    .onHover { hovered = $0 ? item.address : nil }
                     .help(item.interface)
                     .accessibilityLabel(item.interface + " " + item.address)
                     .accessibilityHint(L("复制"))
@@ -218,7 +221,7 @@ struct HostAddressChips: View {
 /// One tag per machine an account can sign in on: where it is, and whether it is in use there.
 struct AccountDeviceTags: View {
     enum State { case inUse, signedIn, signedOut, pending }
-    struct Tag: Identifiable { let id: String, name: String, state: State }
+    struct Tag: Identifiable, Equatable { let id: String, name: String, state: State }
     var tags: [Tag]
     var accountName: String? = nil
     static func state(_ rows: [AccountDeviceStatus]) -> State {

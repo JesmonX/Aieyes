@@ -992,7 +992,98 @@ pub fn call_with_settings(
     view["nativeModels"] = json!(native);
     view["command"] = json!(command(root)?);
     view["dataDirectory"] = json!(root);
+    if method == "agyOrchestrator.inspect" {
+        drop(lock);
+        view["runtime"] = inspect_runtime();
+    }
     Ok(view)
+}
+
+fn agy_available() -> bool {
+    // Check the launcher's preferred installation, then PATH, without running AGY.
+    let cmd = crate::process::cli_command(&agy_auth::local::resolve_binary("agy"));
+    let program = Path::new(cmd.get_program());
+    #[cfg(windows)]
+    return program.is_file(); // cli_command already searches PATH and resolves extensions.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let executable = |path: &Path| {
+            path.metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        };
+        if program.is_absolute() {
+            return executable(program);
+        }
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .any(|dir| !dir.as_os_str().is_empty() && executable(&dir.join(program)))
+    }
+}
+
+fn probe_node() -> Option<String> {
+    // Use the same 22+ selection (including version managers) as the bridge.
+    let binary = node::resolve().ok()?;
+    let cmd = node_command(binary, "-v", None);
+    let bytes = crate::process::run(cmd, vec![], Duration::from_millis(250)).ok()?;
+    let version = std::str::from_utf8(&bytes).ok()?.trim();
+    let major = version
+        .strip_prefix('v')
+        .unwrap_or(version)
+        .split('.')
+        .next()?;
+    (major.parse::<u32>().ok()? >= 22
+        && version.len() <= 64
+        && !version.contains(char::is_whitespace))
+    .then(|| version.to_owned())
+}
+
+fn inspect_runtime() -> Value {
+    use std::{
+        sync::{Mutex, mpsc},
+        time::Instant,
+    };
+
+    // A slow version-manager shim must not block inspect or start duplicate probes.
+    enum Probe {
+        Idle,
+        Pending(mpsc::Receiver<Option<String>>),
+        Cached(Instant, Option<String>),
+    }
+    static NODE: Mutex<Probe> = Mutex::new(Probe::Idle);
+    let mut probe = NODE.lock().unwrap_or_else(|e| e.into_inner());
+    let refresh = match &*probe {
+        Probe::Idle => true,
+        Probe::Pending(_) => false,
+        Probe::Cached(at, _) => at.elapsed() >= Duration::from_secs(15),
+    };
+    if refresh {
+        let (tx, rx) = mpsc::channel();
+        // A spawn failure drops the sender and is handled as a disconnected probe.
+        let _ = std::thread::Builder::new().spawn(move || tx.send(probe_node()));
+        *probe = Probe::Pending(rx);
+    }
+    if let Probe::Pending(rx) = &*probe {
+        let wait = if refresh {
+            Duration::from_millis(400)
+        } else {
+            Duration::ZERO
+        };
+        match rx.recv_timeout(wait) {
+            Ok(version) => *probe = Probe::Cached(Instant::now(), version),
+            Err(mpsc::RecvTimeoutError::Disconnected) => *probe = Probe::Idle,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+    let version = match &*probe {
+        Probe::Cached(_, version) => version.clone(),
+        _ => None,
+    };
+    drop(probe);
+    let mut runtime = json!({"nodeOk": version.is_some(), "agyOk": agy_available()});
+    if let Some(version) = version {
+        runtime["nodeVersion"] = json!(version);
+    }
+    runtime
 }
 
 // The Node bridge makes Google's upstream requests. Finder does not inherit
@@ -1015,7 +1106,7 @@ fn apply_network(cmd: &mut Command, proxy: Option<&ProxyConfig>) {
 
 fn node_command(
     program: impl AsRef<std::ffi::OsStr>,
-    script: &Path,
+    arg: impl AsRef<std::ffi::OsStr>,
     proxy: Option<&ProxyConfig>,
 ) -> Command {
     let mut cmd = Command::new(program);
@@ -1025,7 +1116,7 @@ fn node_command(
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
     apply_network(&mut cmd, proxy);
-    cmd.arg(script)
+    cmd.arg(arg)
         .env_remove("NODE_DEBUG")
         .env_remove("NODE_OPTIONS")
         .env_remove("NODE_PATH")
@@ -1208,6 +1299,23 @@ pub fn launch(root: &Path, args: &[String]) -> Result<ExitStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspect_reports_local_runtime_without_saving_it() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let view = call(&root, "agyOrchestrator.inspect", json!({}))?;
+        let runtime = &view["runtime"];
+        assert!(runtime["agyOk"].is_boolean());
+        assert!(runtime["nodeOk"].is_boolean());
+        if let Some(version) = runtime.get("nodeVersion") {
+            let version = version.as_str().unwrap().trim_start_matches('v');
+            assert!(version.split('.').next().unwrap().parse::<u32>()? >= 22);
+            assert_eq!(runtime["nodeOk"], true);
+        }
+        assert!(!root.join("agy-orchestrator/models.json").exists());
+        Ok(())
+    }
 
     #[test]
     fn finder_bridge_uses_selected_network_without_isolating_worker_home() {

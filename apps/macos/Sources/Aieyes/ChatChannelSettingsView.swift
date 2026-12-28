@@ -2,10 +2,30 @@ import SwiftUI
 
 struct ChatChannelSettingsView: View {
     @SurfaceObserved var service: ChatChannelService
+    let engine: EngineClient
+    @State private var commandTimes: [String: Double] = [:]
     @State private var sessionLimit = 30
     @State private var editing = false
     @State private var unpairing: ChatChannelStatus?
     @AppStorage("aieyes.language") private var language = "zh-CN"
+    // The service's command DTO omits `at`. Read the core's original timestamps only
+    // when the visible IDs change, never infer a send time from a refresh or a status.
+    private struct CommandTimes: Decodable {
+        struct Entry: Decodable { let id: String; let at: Double? }
+        let commands: [Entry]
+    }
+    private func loadTimes() async {
+        let ids = Set(service.commands.map(\.id))
+        commandTimes = commandTimes.filter { ids.contains($0.key) }
+        guard ids.contains(where: { commandTimes[$0] == nil }),
+              let response: CommandTimes = try? await engine.call("channels.commands", params: ["limit": ids.count]),
+              !Task.isCancelled else { return }
+        var times = commandTimes
+        for command in response.commands where ids.contains(command.id) {
+            if let at = command.at, at > 0 { times[command.id] = at }
+        }
+        commandTimes = times
+    }
     private func progress(_ status: ChatChannelStatus) -> some View {
         let configured = status.hasSecret && !status.appId.isEmpty
         let steps = [(L("配置飞书"), configured && status.enabled), (L("长连接"), status.connection.state == "connected"), (L("配对私聊"), status.paired)]
@@ -26,6 +46,36 @@ struct ChatChannelSettingsView: View {
             }
         }.padding(.vertical, 4)
     }
+    private func commandColor(_ status: String) -> Color {
+        switch status {
+        case "confirmed": return Palette.ok
+        case "blocked": return Palette.danger
+        case "queued", "automation", "uncertain": return Palette.warn
+        case "dispatching", "submitted": return Palette.accent
+        default: return .secondary
+        }
+    }
+    private func commandRow(_ command: ChatChannelCommand) -> some View {
+        let tint = commandColor(command.status)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(command.title).font(AppFont.caption).foregroundStyle(tint)
+                    .padding(.horizontal, 8).padding(.vertical, 3).background(tint.opacity(0.12), in: Capsule()).fixedSize()
+                Text(verbatim: command.body).lineLimit(4).textSelection(.enabled)
+            }
+            if !command.reason.isEmpty { Text(L(command.reason)).font(AppFont.secondary).foregroundStyle(.secondary) }
+            HStack {
+                if let at = commandTimes[command.id] {
+                    Text(Format.date(at)).font(AppFont.caption).monospacedDigit().foregroundStyle(.secondary)
+                }
+                Text(verbatim: command.id).font(AppFont.caption).monospaced().foregroundStyle(.tertiary)
+                    .lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(command.id)
+                Spacer(minLength: 0)
+                if command.status == "blocked" { Button(L("重试")) { Task { await service.update(command, retry: true) } } }
+                if command.canCancel { Button(L("取消")) { Task { await service.update(command, retry: false) } } }
+            }.disabled(service.busy)
+        }
+    }
     var body: some View {
         let _ = language
         Group {
@@ -35,6 +85,7 @@ struct ChatChannelSettingsView: View {
                 progress(status)
                 LabeledContent(L("连接状态"), value: status.connectionTitle)
                 LabeledContent(L("个人私聊"), value: status.paired ? L("已配对") : L("尚未配对"))
+                LabeledContent(L("终端输入回退"), value: status.allowTerminal ? L("已允许") : L("未允许"))
                 if !status.appId.isEmpty { LabeledContent("App ID") { Text(verbatim: status.appId).textSelection(.enabled) } }
                 if let error = status.connection.error { ErrorNotice(message: L(error), context: L("聊天渠道")) }
                 if let error = status.deliveryError ?? status.workerError { ErrorNotice(message: L(error.message), context: L("聊天渠道")) }
@@ -52,15 +103,16 @@ struct ChatChannelSettingsView: View {
                             }
                     }
                 }.disabled(service.busy || service.statusUnavailable)
-            } else if !service.statusUnavailable { ProgressView(L("正在读取聊天渠道…")) }
-            if let pairing = service.pairing, pairing.expiresAt > Date().timeIntervalSince1970 {
-                Text(L("在飞书中私聊机器人，发送以下指令；配对码 10 分钟内有效。")).font(AppFont.secondary)
-                HStack {
-                    Text(verbatim: pairing.message).monospaced().textSelection(.enabled)
-                    Spacer()
-                    Button(L("复制配对指令")) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(pairing.message, forType: .string) }
+                if service.statusUnavailable {
+                    Text(L("无法确认渠道状态，请刷新后再配对。")).font(AppFont.secondary).foregroundStyle(Palette.warn)
+                } else if status.paired {
+                    Text(L("已配对，请先解除配对")).font(AppFont.secondary).foregroundStyle(.secondary)
+                } else if !status.enabled || !status.hasSecret {
+                    Text(L("请先保存并启用飞书渠道")).font(AppFont.secondary).foregroundStyle(.secondary)
+                } else if let pairing = service.pairing {
+                    PairingInstruction(pairing: pairing).id(pairing.code)
                 }
-            }
+            } else if !service.statusUnavailable { ProgressView(L("正在读取聊天渠道…")) }
             if let error = service.refreshError {
                 ErrorNotice(message: error, context: L("聊天渠道"))
                 Button(L("重试")) { Task { await service.refresh() } }
@@ -80,17 +132,7 @@ struct ChatChannelSettingsView: View {
         Section(L("渠道指令")) {
             Text(L("已提交或结果不确定的指令不会自动重发。会话已改变时，请发送新指令。")).font(AppFont.secondary).foregroundStyle(.secondary)
             if service.commands.isEmpty { Text(L("暂无渠道指令")).foregroundStyle(.secondary) }
-            ForEach(service.commands) { command in
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack { Text(verbatim: command.id).monospaced(); Spacer(); Text(command.title).foregroundStyle(.secondary) }
-                    Text(verbatim: command.body).lineLimit(4).textSelection(.enabled)
-                    if !command.reason.isEmpty { Text(L(command.reason)).font(AppFont.secondary).foregroundStyle(.secondary) }
-                    HStack {
-                        if command.status == "blocked" { Button(L("重试")) { Task { await service.update(command, retry: true) } } }
-                        if command.canCancel { Button(L("取消")) { Task { await service.update(command, retry: false) } } }
-                    }.disabled(service.busy)
-                }
-            }
+            ForEach(service.commands) { command in commandRow(command) }
             if service.commandTotal > 0 {
                 HStack {
                     Text(verbatim: "\(service.commands.count) / \(service.commandTotal)").foregroundStyle(.secondary)
@@ -116,9 +158,45 @@ struct ChatChannelSettingsView: View {
             }
         }
         }
+        .task(id: service.commands.map(\.id)) { await loadTimes() }
         .task { service.settingsVisible = true; await service.refresh() }
         .onDisappear { service.settingsVisible = false }
         .sheet(isPresented: $editing) { if let status = service.status { ChatChannelEditor(service: service, initial: status) } }
+    }
+}
+
+private struct PairingInstruction: View {
+    let pairing: ChatChannelPairing
+    @State private var copiedUntil = Date.distantPast
+    @Environment(\.surfaceActive) private var active
+    var body: some View {
+        if active {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let remaining = Int(ceil(pairing.expiresAt - context.date.timeIntervalSince1970))
+                if remaining > 0 {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(L("在飞书中私聊机器人，发送以下指令。"))
+                            .font(AppFont.secondary).foregroundStyle(.secondary)
+                        HStack {
+                            Text(verbatim: pairing.message).monospaced().textSelection(.enabled)
+                            Spacer()
+                            Text(verbatim: String(format: "%02d:%02d", remaining / 60, remaining % 60))
+                                .monospacedDigit().foregroundStyle(remaining <= 60 ? Palette.warn : Color.secondary)
+                            Button(context.date < copiedUntil ? L("已复制 ✓") : L("复制配对指令")) {
+                                guard Date().timeIntervalSince1970 < pairing.expiresAt else { return }
+                                NSPasteboard.general.clearContents()
+                                if NSPasteboard.general.setString(pairing.message, forType: .string) {
+                                    copiedUntil = Date().addingTimeInterval(2)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Text(L("配对码已过期，请重新创建。"))
+                        .font(AppFont.secondary).foregroundStyle(Palette.warn)
+                }
+            }
+        }
     }
 }
 

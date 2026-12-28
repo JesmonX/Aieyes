@@ -236,8 +236,8 @@ def main():
               'checks': [], 'samples': 0, 'animation': 'not-run', 'launchArguments':args.launch_arg}
     if args.package:
         report['package'] = {'path':str(args.package.resolve()), 'sha256':hashlib.sha256(args.package.read_bytes()).hexdigest()}
-    labels = {'Aieyes 桌宠':'Aieyes pet', 'Aieyes 面板':'Aieyes panel', '打开面板':'Open panel',
-              '打开详情':'Open details', '隐藏桌宠':'Hide pet', '显示桌宠':'Show pet',
+    labels = {'Aieyes 桌宠':'Aieyes pet', 'Aieyes 面板':'Aieyes panel', '打开悬浮面板':'Open floating panel',
+              '打开主窗口':'Open main window', '隐藏桌宠':'Hide pet', '显示桌宠':'Show pet',
               '设置…':'Settings…', '退出 Aieyes':'Quit Aieyes'}
     current_language = args.language
     def label(text): return labels.get(text, text) if current_language == 'en' else text
@@ -418,7 +418,7 @@ def main():
                 if time.monotonic()>=deadline:
                     raise AssertionError('Application did not register its tray icon')
                 pump(.5)
-        def tray_open():tray_click('打开面板')
+        def tray_open():tray_click('打开悬浮面板')
         def screenshot_desktop(name='desktop.png'):
             control.capture().save(args.report/name)
 
@@ -606,7 +606,7 @@ def main():
             screenshot_desktop('desktop-after-drag.png')
             close_panel()
             report['checks'].append('pet drag retains panel coexistence and reanchors it')
-            tray_click('打开详情')
+            tray_click('打开主窗口')
             main_window = windows()['Aieyes']
             wait(lambda:x.geometry(main_window)[4], 'Tray did not reopen main window')
             pump(.7); capture(main_window, 'details.png')
@@ -681,7 +681,7 @@ def main():
             wait(lambda:pet_title in windows() and panel_title in windows(), 'Native window titles did not change language')
             tray_click('隐藏桌宠', activate=False)
             capture(panel, f'panel-{current_language}-{changed_theme}.png')
-            tray_click('打开详情')
+            tray_click('打开主窗口')
             main_window = windows()['Aieyes']
             wait(lambda:x.geometry(main_window)[4], 'Details did not reopen after appearance changes')
             pump(.7)

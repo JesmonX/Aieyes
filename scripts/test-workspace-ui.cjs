@@ -387,7 +387,7 @@ async function checkScopedViews(page) {
     assert.equal(await page.locator('#session-list [data-process-provider]').count(),2);
     assert.match(await page.locator('[data-process-provider="trae"]').textContent(),/IDE 正在运行/);
     assert.match(await page.locator('[data-process-provider="trae-cn"]').textContent(),/IDE 未运行/);
-    assert.match(await page.locator('#session-list').textContent(),/会话数量未知/);
+    assert.match(await page.locator('#session-list').textContent(),/对话存储已加密，仅监测运行状态/);
     assert.equal(await page.locator('#session-warning').isVisible(),false);
     assert.equal(await page.locator('#session-attention').count(),0,'Encrypted IDE status is not a retriable session error');
     assert.equal(await page.locator('.session-counts').textContent(),'','An app process does not create a conversation count');

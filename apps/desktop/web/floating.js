@@ -36,13 +36,14 @@
       const large = Math.abs(sweepDeg) > 180 ? 1 : 0, sweepFlag = sweepDeg >= 0 ? 1 : 0;
       return `M ${sx.toFixed(2)} ${sy.toFixed(2)} A ${r} ${r} 0 ${large} ${sweepFlag} ${ex.toFixed(2)} ${ey.toFixed(2)}`;
     };
-    const tone = (rem) => rem < 10 ? 'var(--danger)' : rem <= 30 ? 'var(--warn)' : `var(--category-${provider}, var(--accent))`;
+    const accent = /^[a-z0-9_-]+$/i.test(provider) ? `var(--category-${provider}, var(--accent))` : 'var(--accent)';
+    const tone = (rem) => rem < 10 ? 'var(--danger)' : rem <= 30 ? 'var(--warn)' : accent;
     const track = 'color-mix(in srgb, var(--ink) 18%, transparent)';
     if (!ring || ring.kind === 'empty') {
       return `<svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="${r}" fill="none" stroke="${track}" stroke-width="1.6" stroke-dasharray="1.5 3"/></svg>`;
     }
     if (ring.kind === 'coin') {
-      const c = ring.low ? 'var(--danger)' : `var(--category-${provider}, var(--accent))`;
+      const c = ring.low ? 'var(--danger)' : accent;
       return `<svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="${r}" fill="none" stroke="${c}" stroke-opacity="0.65" stroke-width="1.8"/></svg>`;
     }
     if (ring.kind === 'single') {
@@ -57,6 +58,12 @@
     const botFg = botRem > 0 ? `<path d="${arcPath(180 - half, -Math.max(1, span * botRem / 100))}" fill="none" stroke="${tone(botRem)}" stroke-width="${sw}" stroke-linecap="round"/>` : '';
     return `<svg viewBox="0 0 32 32" aria-hidden="true"><path d="${arcPath(180 + half, span)}" fill="none" stroke="${track}" stroke-width="${sw}" stroke-linecap="round"/><path d="${arcPath(180 - half, -span)}" fill="none" stroke="${track}" stroke-width="${sw}" stroke-linecap="round"/>${topFg}${botFg}</svg>`;
   }
+  function orbitQuotaSummary(entry, separator = '\n') {
+    const credits = entry.quota?.credits;
+    if (credits?.length) return credits.map(({ label, amount }) => [AieyesI18n.message(label), amount].filter(Boolean).join(' ')).join(separator);
+    return entry.quota?.summary || (entry.provider === '__overflow__' ? '' : AieyesI18n.t("暂无额度"));
+  }
+  window.AieyesOrbit = { orbitRingSVG, orbitProviderName, orbitQuotaSummary };
   function stopOrbitTick() { if (orbitTimer) { clearInterval(orbitTimer); orbitTimer = 0; } }
   /* The shell sizes the popover window to an interaction card: report the height its content needs,
      or 0 when no card is shown so the shell falls back to its own session-list size. */
@@ -102,10 +109,7 @@
 
     document.querySelector('#orbit-title').textContent = orbitProviderName(entry.displayProvider);
     document.querySelector('#orbit-subtitle').textContent = entry.quota?.accountName || (isOverflow ? AieyesI18n.t("还有 {0} 个运行中 Agent", (entry.overflowProviders || []).length) : AieyesI18n.t("进行中会话"));
-    const credits = entry.quota?.credits;
-    document.querySelector('#orbit-quota').textContent = credits?.length
-      ? credits.map(({ label, amount }) => [AieyesI18n.message(label), amount].filter(Boolean).join(' ')).join('\n')
-      : entry.quota?.summary || (isOverflow ? '' : AieyesI18n.t("暂无额度"));
+    document.querySelector('#orbit-quota').textContent = orbitQuotaSummary(entry);
 
     const sessionsApi = window.AieyesSessions;
     const rawSessions = Array.isArray(next?.sessions) ? next.sessions : [];
@@ -175,6 +179,21 @@
     document.querySelector('#panel-refresh')?.setAttribute('aria-expanded', 'false');
     if (restoreFocus) document.querySelector('#panel-refresh')?.focus({ preventScroll: true });
   }
+  const pinMenu = document.querySelector('#panel-pin'), pinTop = document.querySelector('#panel-pin-top');
+  function updatePanelPin() {
+    const label = pinned ? AieyesI18n.t("取消固定面板") : AieyesI18n.t("固定面板");
+    if (pinMenu.textContent !== label) pinMenu.textContent = label;
+    for (const pin of [pinMenu, pinTop]) {
+      pin.dataset.pinned = String(pinned);
+      pin.setAttribute('aria-pressed', String(pinned));
+      pin.title = pin === pinTop && pinned ? AieyesI18n.t("已固定在最前，点击取消固定") : label;
+      pin.setAttribute('aria-label', label);
+    }
+  }
+  window.addEventListener('aieyes:language', () => {
+    updatePanelPin();
+    if (info?.petOrbit?.length && !panelOpen) window.AieyesPet?.update({ ...info, panelOpen });
+  });
   function applyPanel(next) {
     const was = panelOpen;
     const wasOrbit = orbitAgent;
@@ -190,14 +209,7 @@
     // A follow-up card and a picked request belong to the agent they were opened for.
     if (panelOpen && wasOrbit && orbitAgent && orbitAgent !== wasOrbit) window.AieyesOrbitInteraction?.reset();
     renderOrbitPopover(info || next);
-    const pin = document.querySelector('#panel-pin');
-    if (pin) {
-      pin.dataset.pinned = String(pinned);
-      pin.setAttribute('aria-pressed', String(pinned));
-      pin.textContent = pinned ? AieyesI18n.t("取消固定面板") : AieyesI18n.t("固定面板");
-      pin.title = pinned ? AieyesI18n.t("取消固定") : AieyesI18n.t("固定面板");
-      pin.setAttribute('aria-label', pin.title);
-    }
+    updatePanelPin();
     if (was && !panelOpen) {
       stopOrbitTick();
       window.AieyesOrbitInteraction?.reset();
@@ -299,7 +311,11 @@
   window.addEventListener('resize', reportOrbitLayout);
 
   bindRefreshMenu('panel-refresh', 'panel-menu');
-  document.querySelector('#panel-pin')?.addEventListener('click', async () => {
+  document.querySelector('#panel-refresh-page').addEventListener('click', () => {
+    closeMenu();
+    void refreshPage();
+  });
+  for (const pin of [pinMenu, pinTop]) pin.addEventListener('click', async () => {
     try {applyPanel(await invoke('desktop_panel_pin', { pinned: !pinned }));} catch (error) {failure(error);}
   });
   document.querySelector('#panel-detail').addEventListener('click', () => {setPanel(false);if (typeof openDetail === 'function') openDetail();else action('open');});

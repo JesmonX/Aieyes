@@ -1,9 +1,16 @@
 import SwiftUI
 
+/// Use the existing search anchor so retained pages scroll to the linked setting.
+@MainActor private func showDeliverySetting(_ model: AppModel, page: String, title: String) {
+    model.generalPage = page
+    if let entry = SettingsIndex.entries.first(where: { $0.page == page && $0.title == title }) {
+        model.settingsSearchRequest = SettingsSearchRequest(entry)
+    }
+}
+
 private func alertDuration(_ seconds: Int) -> String {
     seconds.isMultiple(of: 60) ? L("{0} 分钟", seconds / 60) : L("{0} 秒", seconds)
 }
-
 
 /// Sustained CPU or memory alerts for monitored hosts, shown with the other notification settings.
 struct ServerAlertSettingsSection: View {
@@ -30,7 +37,15 @@ struct ServerAlertSettingsSection: View {
                 ForEach(durations, id: \.self) { Text(alertDuration($0)).tag($0) }
             }
             Label(L("CPU ≥ {0}% 或内存 ≥ {1}%，持续 {2}", Int(preferences.cpuPercent), Int(preferences.memoryPercent), alertDuration(preferences.durationSeconds)),systemImage:"bell.badge").font(AppFont.body.weight(.semibold)).monospacedDigit().readingBlock(Palette.warn)
-            Text(L("使用率达到阈值并持续所选时间后通知一次；回落后再次升高会重新通知。Webhook 的服务器告警使用同样的阈值，检查按服务器刷新间隔进行。")).font(AppFont.secondary).foregroundStyle(.secondary)
+            Text(L("使用率达到阈值并持续所选时间后通知一次；回落后再次升高会重新通知。检查按服务器刷新间隔进行。"))
+                .font(AppFont.secondary).foregroundStyle(.secondary)
+            HStack {
+                Text(L("Webhook 共用这些阈值，不受系统通知开关影响。"))
+                    .font(AppFont.secondary).foregroundStyle(.secondary)
+                Spacer()
+                Button(L("去设置 Webhook ›")) { showDeliverySetting(model, page: "webhooks", title: "通知事件") }
+                    .buttonStyle(.link)
+            }
         }
     }
     private func threshold(_ title: String, _ value: Binding<Double>) -> some View {
@@ -55,13 +70,37 @@ struct WebhookSettingsView: View {
     private func binding(_ key: WritableKeyPath<WebhookSettings, Bool>) -> Binding<Bool> {
         Binding(get: { preferences[keyPath: key] }, set: { value in update { $0[keyPath: key] = value } })
     }
+    private var deliveryStatus: (label: String, color: Color) {
+        let p = preferences
+        guard p.enabled else { return (L("已停用"), .secondary) }
+        let active = p.targets.filter { $0.enabled && !$0.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
+        guard active > 0 else { return (L("无启用的接收地址"), Palette.warn) }
+        guard p.quotaReset || p.sessionNeedsInput || p.sessionComplete || p.sessionFailed || p.serverAlert else {
+            return (L("未选择通知事件"), Palette.warn)
+        }
+        return (L("已启用 · {0} 个接收地址", active), Palette.ok)
+    }
+    private var alertSummary: String {
+        let alerts = model.settingsDraft.serverAlerts ?? ServerAlertSettings()
+        let precision = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0...6))
+        return L("CPU ≥ {0}% 或内存 ≥ {1}%，持续 {2}", alerts.cpuPercent.formatted(precision),
+                 alerts.memoryPercent.formatted(precision), alertDuration(alerts.durationSeconds))
+    }
     private func host(_ target: WebhookTarget) -> String { URLComponents(string: target.url.trimmingCharacters(in: .whitespacesAndNewlines))?.host ?? "" }
     var body: some View {
         let _ = interfaceLanguage
-        Section("Webhook") {
+        Section {
             Toggle(L("发送 Webhook 通知"), isOn: binding(\.enabled))
                 .settingsSearchTarget("发送 Webhook 通知")
             Text(L("事件发生时向接收地址发送一条消息：会话消息包含 Agent、机器与项目文件夹名，额度消息包含账户与额度窗口，服务器消息包含主机与使用率。")).font(AppFont.secondary).foregroundStyle(.secondary)
+        } header: {
+            HStack {
+                Text("Webhook")
+                let status = deliveryStatus
+                Text(status.label).font(AppFont.caption).foregroundStyle(status.color)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(status.color.opacity(0.12), in: Capsule())
+            }
         }
         Section(L("接收地址")) {
             ForEach(preferences.targets) { target in row(target) }
@@ -72,7 +111,7 @@ struct WebhookSettingsView: View {
             }
         }
         .sheet(item: $editor) { target in
-            WebhookTargetEditor(target: target, isNew: adding) { saved in
+            WebhookTargetEditor(target: target, isNew: adding, version: service.launch?.version ?? ReleaseNotes.version) { saved in
                 service.clearWebhookTest(saved.id)
                 update { preferences in
                     if let index = preferences.targets.firstIndex(where: { $0.id == saved.id }) { preferences.targets[index] = saved }
@@ -94,8 +133,14 @@ struct WebhookSettingsView: View {
             Toggle(L("会话完成"), isOn: binding(\.sessionComplete))
             Toggle(L("会话执行失败"), isOn: binding(\.sessionFailed))
             Toggle(L("服务器告警"), isOn: binding(\.serverAlert))
-            Text(L("额度重置发送每一次已确认的重置；服务器告警使用“通知”中的阈值与持续时间。")).font(AppFont.secondary).foregroundStyle(.secondary)
-        }
+            HStack {
+                Text(alertSummary).font(AppFont.secondary).monospacedDigit().foregroundStyle(.secondary)
+                Spacer()
+                Button(L("去修改阈值 ›")) { showDeliverySetting(model, page: "notifications", title: "服务器告警") }
+                    .buttonStyle(.link)
+            }
+            Text(L("额度重置发送每一次已确认的重置。")).font(AppFont.secondary).foregroundStyle(.secondary)
+        }.opacity(preferences.enabled ? 1 : 0.55)
     }
     @ViewBuilder private func row(_ target: WebhookTarget) -> some View {
         let state = service.webhookTests[target.id]
@@ -127,6 +172,8 @@ struct WebhookTargetEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State var target: WebhookTarget
     let isNew: Bool
+    var version: String = ReleaseNotes.version
+    @State private var sampleDate = Date()
     let onSave: (WebhookTarget) -> Void
     @State private var initial: WebhookTarget?
     @State private var confirmDiscard = false
@@ -147,6 +194,25 @@ struct WebhookTargetEditor: View {
         default: return L("以 POST 发送 JSON，含 event、title、text、at 与 data 字段。")
         }
     }
+    /// Mirror the core's test event. The receiver address may contain credentials;
+    /// neither it nor any session/account data belongs in this example.
+    private var samplePayload: String {
+        let title = L("Aieyes 测试通知"), text = L("Webhook 已连接")
+        let line = title + "\n" + text
+        let payload: [String: Any]
+        switch target.format {
+        case "text": return line
+        case "bark": payload = ["title": title, "body": text, "group": "Aieyes"]
+        case "slack": payload = ["text": "*\(title)*\n\(text)"]
+        case "wechat": payload = ["msgtype": "text", "text": ["content": line]]
+        case "feishu": payload = ["msg_type": "text", "content": ["text": line]]
+        default:
+            payload = ["app": "Aieyes", "version": version, "event": "test", "at": Int(sampleDate.timeIntervalSince1970),
+                       "title": title, "text": text, "data": ["app": "Aieyes"]]
+        }
+        guard let bytes = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]) else { return "" }
+        return String(decoding: bytes, as: UTF8.self)
+    }
     private func commit() {
         var value = target
         value.url = address; value.name = target.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -163,6 +229,10 @@ struct WebhookTargetEditor: View {
                 }
                 LabeledContent(L("地址")) { TextField(L("地址"), text: $target.url, prompt: Text(verbatim: "https://")).labelsHidden() }
                 Text(note).font(AppFont.secondary).foregroundStyle(.secondary)
+                DisclosureGroup(L("测试消息载荷示例")) {
+                    Text(verbatim: samplePayload).font(AppFont.secondary).monospaced().textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                }
                 if !address.isEmpty && !valid { Text(L("请输入以 http:// 或 https:// 开头的完整地址")).font(AppFont.secondary).foregroundStyle(Palette.warn) }
             }.formStyle(AdaptiveGroupedFormStyle()).background(OverlayScrollStyle()).textFieldStyle(.aieyes)
             HStack {
@@ -171,7 +241,7 @@ struct WebhookTargetEditor: View {
                 Button(L("保存")) { commit() }.buttonStyle(.aieyesPrimary).keyboardShortcut(.defaultAction).disabled(!valid)
             }.padding(20)
         }
-        .font(AppFont.body).frame(width: 540, height: EditorLayout.height(400)).aieyesAccent()
+        .font(AppFont.body).frame(width: 540, height: EditorLayout.height(490)).aieyesAccent()
         .interactiveDismissDisabled(dirty)
         .updateDraftGuard("Webhook", snapshot: [target.id, target.name, target.url, target.format].joined(separator: "\u{1f}"), dirty: dirty, saving: false,
                           save: { guard valid else { return false }; commit(); return true }, discard: { dismiss() })

@@ -67,6 +67,9 @@ struct DigimonLineSummary: Decodable, Equatable, Identifiable {
     var description: String = ""
     var descriptionEn: String = ""
     var state: State?
+    var reachedMega: Bool? = nil
+    var evolvedStage: Int? = nil
+    var megaStage: Int? = nil
 
     func localizedName(_ lang: String) -> String { lang == "en" ? nameEn : name }
     func localizedDescription(_ lang: String) -> String { lang == "en" ? descriptionEn : description }
@@ -1112,46 +1115,50 @@ struct DigimonSettingsSection: View {
                     .font(AppFont.secondary)
                     .foregroundStyle(.secondary)
 
-                    let stageCount = max(1, min(selectableStages.count, Int((stageWidth + 5) / 81)))
+                    let stageCount = max(1, min(status.stages.count, Int((stageWidth + 5) / 81)))
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 5), count: stageCount), spacing: 5) {
-                        ForEach(selectableStages) { stage in
-                            let stageAccent = DigimonVisual.accentColor(stage.accentHex)
-                            Button {
-                                let target: Int? = stage.index == status.naturalStageIndex ? nil : stage.index
-                                Task { await model.configureDigimon(previewStage: target, updatePreview: true) }
-                            } label: {
-                                VStack(spacing: 3) {
-                                    HStack(spacing: 2) {
-                                        Text(stage.localizedLevel(lang))
-                                            .font(.system(size: 10, weight: .semibold))
-                                            .foregroundStyle(stage.unlocked || stage.active ? stageAccent : .secondary)
-                                        if !stage.unlocked && devMode {
-                                            Text("DEV").font(.system(size: 8, weight: .bold)).foregroundStyle(Palette.accent)
+                        ForEach(status.stages) { stage in
+                            if !devMode && !stage.unlocked {
+                                lockedStageTile(stage, language: lang)
+                            } else {
+                                let stageAccent = DigimonVisual.accentColor(stage.accentHex)
+                                Button {
+                                    let target: Int? = stage.index == status.naturalStageIndex ? nil : stage.index
+                                    Task { await model.configureDigimon(previewStage: target, updatePreview: true) }
+                                } label: {
+                                    VStack(spacing: 3) {
+                                        HStack(spacing: 2) {
+                                            Text(stage.localizedLevel(lang))
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(stage.unlocked || stage.active ? stageAccent : .secondary)
+                                            if !stage.unlocked && devMode {
+                                                Text("DEV").font(.system(size: 8, weight: .bold)).foregroundStyle(Palette.accent)
+                                            }
                                         }
+                                        Text(stage.localizedName(lang))
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(stage.unlocked || stage.active ? .primary : .secondary)
+                                            .help(stage.localizedName(lang))
+                                        Text(stage.threshold == 0 ? L("初始") : DigimonVisual.compactTokens(stage.threshold))
+                                            .font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary)
                                     }
-                                    Text(stage.localizedName(lang))
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(stage.unlocked || stage.active ? .primary : .secondary)
-                                        .help(stage.localizedName(lang))
-                                    Text(stage.threshold == 0 ? L("初始") : DigimonVisual.compactTokens(stage.threshold))
-                                        .font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary)
+                                    .lineLimit(1).minimumScaleFactor(0.72)
+                                    .padding(.horizontal, 3).padding(.vertical, 7)
+                                    .frame(maxWidth: .infinity)
+                                    .background(
+                                        stage.active
+                                            ? stageAccent.opacity(0.11)
+                                            : Color.primary.opacity(stage.unlocked ? 0.035 : 0.015),
+                                        in: RoundedRectangle(cornerRadius: DesignTokens.radiusControl)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: DesignTokens.radiusControl)
+                                            .strokeBorder(stage.active ? stageAccent.opacity(0.45) : Palette.cardBorder.opacity(0.35))
+                                    )
                                 }
-                                .lineLimit(1).minimumScaleFactor(0.72)
-                                .padding(.horizontal, 3).padding(.vertical, 7)
-                                .frame(maxWidth: .infinity)
-                                .background(
-                                    stage.active
-                                        ? stageAccent.opacity(0.11)
-                                        : Color.primary.opacity(stage.unlocked ? 0.035 : 0.015),
-                                    in: RoundedRectangle(cornerRadius: DesignTokens.radiusControl)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: DesignTokens.radiusControl)
-                                        .strokeBorder(stage.active ? stageAccent.opacity(0.45) : Palette.cardBorder.opacity(0.35))
-                                )
+                                .buttonStyle(.plain)
+                                .disabled(model.digimonBusy)
                             }
-                            .buttonStyle(.plain)
-                            .disabled(model.digimonBusy)
                         }
                     }
 
@@ -1261,6 +1268,52 @@ struct DigimonSettingsSection: View {
         }
     }
 
+    private func lockedStageTile(_ stage: DigimonStageSummary, language: String) -> some View {
+        VStack(spacing: 3) {
+            Text("🔒 " + stage.localizedLevel(language)).fontWeight(.semibold)
+            Text(verbatim: "???").fontWeight(.semibold)
+            Text(DigimonVisual.compactTokens(stage.threshold)).monospacedDigit()
+        }
+        .font(AppFont.caption).foregroundStyle(.secondary)
+        .lineLimit(1).minimumScaleFactor(0.72)
+        .padding(.horizontal, 3).padding(.vertical, 7)
+        .frame(maxWidth: .infinity)
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.radiusControl)
+            .strokeBorder(Color.secondary, style: StrokeStyle(lineWidth: DesignTokens.borderWidth, dash: [4, 3])))
+        .opacity(0.7)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func lineBadge(_ label: String, color: Color) -> some View {
+        Text(label).font(AppFont.caption.weight(.medium)).foregroundStyle(color)
+            .padding(.horizontal, 6).padding(.vertical, 1)
+            .background(color.opacity(DesignTokens.controlTintOpacity), in: Capsule())
+    }
+
+    private func unlockRequirements(for line: DigimonLineSummary, lines: [DigimonLineSummary],
+                                    currentLineId: String, language: String) -> some View {
+        VStack(spacing: 2) {
+            if line.id == "omegamon" {
+                let agumon = lines.first { $0.id == "agumon" }?.reachedMega == true
+                let gabumon = lines.first { $0.id == "gabumon" }?.reachedMega == true
+                Text(L("亚古兽究极体 {0}", agumon ? "✓" : "○"))
+                Text(L("加布兽究极体 {0}", gabumon ? "✓" : "○"))
+            } else {
+                // Every started regular line gates the next one, even while displaying a fusion.
+                let started = lines.filter { $0.id != "omegamon" && $0.evolvedStage != nil }
+                ForEach(started) { source in
+                    if let stage = source.evolvedStage, let mega = source.megaStage, mega > 0 {
+                        Text(started.count == 1 && source.id == currentLineId
+                            ? L("当前线达究极体 ({0}/{1})", min(stage, mega), mega)
+                            : L("{0}达究极体 ({1}/{2})", source.localizedName(language), min(stage, mega), mega))
+                    }
+                }
+            }
+        }
+        .font(AppFont.caption).monospacedDigit().foregroundStyle(.secondary)
+        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+    }
+
     private func lineTasks(_ lines: [DigimonLineSummary], status: DigimonStatus, language: String) -> some View {
         let currentLineId = status.lineId
         let target = status.trainingLineId ?? currentLineId
@@ -1295,6 +1348,11 @@ struct DigimonSettingsSection: View {
                             Text(L("{0}进化路线", line.localizedName(language)))
                                 .multilineTextAlignment(.center)
                                 .fontWeight(isActive ? .semibold : .regular)
+                            if isActive { lineBadge(L("展示中"), color: Palette.accent) }
+                            if line.id == target { lineBadge(L("吸收 Token"), color: Palette.ok) }
+                            if line.state == .locked {
+                                unlockRequirements(for: line, lines: lines, currentLineId: currentLineId, language: language)
+                            }
                             if let state = line.state {
                                 if (!isActive && line.id != target) || state != .inProgress {
                                     Text(state.label).font(AppFont.caption).foregroundStyle(.secondary)

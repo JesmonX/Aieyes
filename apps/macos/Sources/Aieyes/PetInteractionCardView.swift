@@ -64,6 +64,10 @@ struct PetInteractionCardView: View {
                 if payload.followUp.canInterrupt && !completed {
                     interruptRow(payload: payload)
                 }
+                if payload.canRespond, !locked, let hint = shortcutHint(for: payload) {
+                    Text(hint).font(AppFont.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if completed {
                     Text(feedback?.status == "uncertain"
                         ? L("结果未确认，请先核对原窗口；确认未送达后可刷新重试")
@@ -172,6 +176,24 @@ struct PetInteractionCardView: View {
 
     private func primaryDecision(_ payload: InteractionPayload?) -> InteractionDecision? {
         payload?.approval?.decisions.first(where: { $0.style == "primary" })
+    }
+
+    /// Only advertise shortcuts for this card's controls; a note replaces the approval action.
+    private func shortcutHint(for payload: InteractionPayload) -> String? {
+        switch payload.kind {
+        case "text", "followup":
+            return focus == .reply ? L("↩ 发送 · ⌥↩ 换行") : nil
+        case "approval":
+            if reasonDecisionID != nil {
+                return focus == .declineReason ? L("↩ 确认 · Esc 收起") : nil
+            }
+            guard focus == nil, let primary = primaryDecision(payload) else { return nil }
+            return primary.behavior == "allow" ? L("⌘↩ 允许") : "⌘↩ " + primary.label
+        case "questions" where !payload.questions.isEmpty:
+            return questionPage < payload.questions.count - 1 ? L("↩ 下一步 · ⌘↩ 提交") : L("↩ 提交")
+        default:
+            return nil
+        }
     }
 
     private func handleKey(_ event: NSEvent) -> InteractionKeyOutcome {
@@ -547,8 +569,9 @@ struct PetInteractionCardView: View {
     private func decisionButton(payload: InteractionPayload, decision: InteractionDecision, wide: Bool) -> some View {
         let primary = decision.id == primaryDecision(payload)?.id
         let notes = [decision.description, decision.interrupts ? L("同时中断本轮") : ""].filter { !$0.isEmpty }
+        let title = decision.acceptsReason && !decision.label.hasSuffix("…") ? decision.label + "…" : decision.label
         let label = VStack(alignment: .leading, spacing: 1) {
-            Text(decision.label)
+            Text(title)
                 .frame(maxWidth: wide ? .infinity : nil, alignment: .leading)
             if wide {
                 ForEach(notes, id: \.self) { note in
@@ -574,7 +597,7 @@ struct PetInteractionCardView: View {
         }
         .controlSize(.small)
         .help(hint)
-        .accessibilityLabel(decision.label)
+        .accessibilityLabel(title)
         .accessibilityHint(notes.joined(separator: " "))
         .disabled(locked)
     }
@@ -1538,6 +1561,9 @@ struct PetInteractionSettingsView: View {
                         .controlSize(.small)
                     }
                 }
+                Text(L("支持 Terminal、iTerm2 与 tmux；首次使用请先授权终端自动化"))
+                    .font(AppFont.secondary).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }.disabled(!store.status.enabled)
 
             if let error = store.error {

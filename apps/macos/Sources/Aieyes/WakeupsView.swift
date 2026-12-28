@@ -38,7 +38,7 @@ struct WakeupsView: View {
             ForEach(store.records) { record in Section { taskCard(record) } }
         }.formStyle(AdaptiveGroupedFormStyle()).background(OverlayScrollStyle()).font(AppFont.body).disabled(model.installingUpdate).task { await store.load() }
         .updateOperation(L("定时唤醒任务"), active: !store.operating.isEmpty)
-        .sheet(isPresented: $quickWake) { QuickWakeView() }
+        .sheet(isPresented: $quickWake) { QuickWakeView(accounts: model.settings.accounts) }
         .sheet(item: $removal) { record in
             DangerConfirmation(title: record.deployment == nil ? L("删除任务草稿？") : L("移除自动任务？"), explanation: record.deployment == nil ? L("删除「") + record.task.name + L("」的任务草稿。") : L("将从目标机器移除「") + record.task.name + L("」的定时部署，后续自动唤醒会停止。运行历史保留。"), affected: [], confirmLabel: L("确认移除"), cancel: { removal = nil }, confirm: { removal = nil; store.perform(record.deployment == nil ? "delete" : "remove", record.id) })
         }
@@ -53,7 +53,8 @@ struct WakeupsView: View {
         }
     }
     private func taskCard(_ r: WakeRecord) -> some View {
-        let needsDeploy = r.deployment == nil || r.deployment?.state == "deployment-unconfirmed" || store.statuses[r.id]?.installed == false
+        let pending = r.deployment?.state == "settings-pending"
+        let needsDeploy = pending || r.deployment == nil || r.deployment?.state == "deployment-unconfirmed" || store.statuses[r.id]?.installed == false
         let identity = r.task.identity(in: model.settings)
         let status = store.statuses[r.id]
         let health = WakeTaskHealth.resolve(r.deployment, status: status)
@@ -86,7 +87,7 @@ struct WakeupsView: View {
             }
             HStack {
                 Button(L("编辑")) { editing = r.task }
-                Button(r.deployment == nil ? L("部署") : needsDeploy ? L("重新部署") : r.deployment?.changed == true ? L("更新部署") : L("查看运行结果")) { store.perform(needsDeploy || r.deployment?.changed == true ? "deploy" : "status", r.id) }.buttonStyle(.aieyesTinted)
+                Button(r.deployment == nil ? L("部署") : pending ? L("同步部署") : needsDeploy ? L("重新部署") : r.deployment?.changed == true ? L("更新部署") : L("查看运行结果")) { store.perform(needsDeploy || r.deployment?.changed == true ? "deploy" : "status", r.id) }.buttonStyle(.aieyesTinted)
                 Menu(L("更多操作")) {
                     if let d = r.deployment, !needsDeploy {
                         Button(d.enabled ? L("停用") : L("启用")) { store.perform(d.enabled ? "disable" : "enable", r.id) }
@@ -117,10 +118,30 @@ struct WakeupsView: View {
 
 private struct QuickWakeView: View {
     @Environment(\.dismiss) private var dismiss
+    let accounts: [AgentAccount]
+    private enum Outcome {
+        case queued, running, completed(String), failed(String)
+        var badge: (title: String, color: Color) {
+            switch self {
+            case .queued: return (L("⏳ 排队中"), Palette.warn)
+            case .running: return (L("运行中"), Palette.accent)
+            case .completed: return (L("✓ 已完成"), Palette.ok)
+            case .failed: return (L("✗ 失败"), Palette.danger)
+            }
+        }
+    }
+    @State private var unavailable: [String: [AccountTarget]] = [:]
     @State private var groups: [[AccountTarget]] = []
     @State private var locations: [String: String] = [:]
     @State private var selected = Set<String>()
-    @State private var results: [String: String] = [:]
+    @State private var results: [String: Outcome] = [:]
+    private var eligibleKeys: Set<String> { Set(groups.map { $0[0].accountKey }) }
+    private var failedKeys: Set<String> {
+        Set(results.compactMap { key, outcome in
+            if case .failed = outcome { return key }
+            return nil
+        })
+    }
     @State private var loading = true
     @State private var running = false
     @State private var error: String?
@@ -135,65 +156,126 @@ private struct QuickWakeView: View {
             if loading { ProgressView().controlSize(.small) }
             else if let error { ErrorNotice(message: error) }
             else if groups.isEmpty { Text(L("暂无可唤醒账户，请检查登录和目录关联。")) }
+            if !groups.isEmpty {
+                Toggle(L("全选"), isOn: Binding(get: { selected == eligibleKeys }, set: { selected = $0 ? eligibleKeys : [] }))
+                    .toggleStyle(.checkbox).disabled(running)
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(groups.indices, id: \.self) { index in
                         accountRow(groups[index])
                         Divider()
                     }
+                    if !unavailable.isEmpty {
+                        DisclosureGroup(L("暂不可唤醒（{0}）", unavailable.count)) {
+                            ForEach(unavailable.keys.sorted(), id: \.self) { key in
+                                unavailableRow(key)
+                            }
+                        }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if !running && !failedKeys.isEmpty {
+                HStack {
+                    Text(L("{0} 个账户唤醒失败", failedKeys.count)).foregroundStyle(Palette.danger)
+                    Spacer()
+                    Button(L("重试失败项（{0}）", failedKeys.count)) { run(failedKeys) }
                 }
             }
             HStack {
                 if running { ProgressView().controlSize(.small) }
                 Spacer()
                 Button(L("关闭")) { dismiss() }.disabled(running)
-                Button(L("确认唤醒（{0}）", selected.count)) { run() }
+                Button(L("确认唤醒（{0}）", selected.count)) { run(selected) }
                     .buttonStyle(.aieyesTinted).disabled(running || selected.isEmpty)
             }
-        }.padding(22).frame(width: 520, height: 460)
+        }.padding(DesignTokens.dialogPadding).frame(width: DesignTokens.dialogWakeupWidth, height: EditorLayout.height(540))
         .interactiveDismissDisabled(running)
         .updateOperation(L("立即唤醒"), active: running)
         .task {
             defer { loading = false }
             do {
-                let rows: [AccountTarget] = try await engine.call("accounts.targets")
-                let eligible = rows.filter { $0.canWake && $0.canDraft != false && $0.nativeConnectionId == nil }
+                let rows: [AccountTarget] = try await engine.call("accounts.targets", params: ["includeUnavailable": true])
+                let eligible = rows.filter { $0.canWake && $0.available != false && $0.canDraft != false && $0.nativeConnectionId == nil }
                 groups = Dictionary(grouping: eligible, by: \.accountKey).values.map { targets in
                     targets.sorted { $0.machineId == "local" && $1.machineId != "local" }
                 }.sorted { $0[0].accountKey < $1[0].accountKey }
+                // A saved account with no source has no projection, even with includeUnavailable.
+                let byAccount = Dictionary(grouping: rows, by: \.accountKey)
+                let ready = Set(eligible.map(\.accountKey))
+                unavailable = Dictionary(uniqueKeysWithValues: accounts.compactMap { account in
+                    guard account.archived != true, !ready.contains(account.key) else { return nil }
+                    return (account.key, byAccount[account.key] ?? [])
+                })
             } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    @ViewBuilder private func unavailableRow(_ key: String) -> some View {
+        if let account = accounts.first(where: { $0.key == key }) {
+            let rows = unavailable[key] ?? []
+            let bound = rows.filter { $0.bound == true }
+            VStack(alignment: .leading, spacing: 4) {
+                Label {
+                    Text(Format.provider(account.provider) + " · " + account.name)
+                } icon: { ProviderMark(provider: account.provider, size: 16) }
+                if !CoreContract.wakeupProviders.contains(account.provider) {
+                    Text(L("此 Agent 不支持唤醒"))
+                } else if rows.isEmpty {
+                    Text(L("未找到运行位置，请先关联目录或账户档案。"))
+                } else {
+                    ForEach(bound.isEmpty ? rows : bound) { target in
+                        let detail = target.reason ?? target.draftReason ?? (target.credential == false ? L("请重新登录账户") : L("请检查登录和目录关联。"))
+                        Text(target.displayMachine + " · " + L(detail))
+                    }
+                }
+            }.font(AppFont.secondary).foregroundStyle(.secondary).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 5)
         }
     }
 
     private func accountRow(_ rows: [AccountTarget]) -> some View {
         let first = rows[0], key = first.accountKey
         return VStack(alignment: .leading, spacing: 6) {
-            Toggle(isOn: Binding(get: { selected.contains(key) }, set: { checked in
-                if checked { selected.insert(key) } else { selected.remove(key) }
-            })) {
-                HStack {
-                    ProviderMark(provider: first.provider, size: 16)
-                    Text(Format.provider(first.provider) + " · " + first.accountName)
+            HStack {
+                Toggle(isOn: Binding(get: { selected.contains(key) }, set: { checked in
+                    if checked { selected.insert(key) } else { selected.remove(key) }
+                })) {
+                    HStack {
+                        ProviderMark(provider: first.provider, size: 16)
+                        Text(Format.provider(first.provider) + " · " + first.accountName)
+                    }
+                }.toggleStyle(.checkbox).disabled(running)
+                Spacer()
+                if let badge = results[key]?.badge {
+                    Text(badge.title).font(AppFont.caption).foregroundStyle(badge.color)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(badge.color.opacity(0.12), in: Capsule()).fixedSize()
                 }
-            }.toggleStyle(.checkbox)
+            }
             if rows.count > 1 {
                 Picker(L("运行位置"), selection: Binding(get: { locations[key] ?? first.id }, set: {
                     locations[key] = $0
                     results[key] = nil
                 })) {
                     ForEach(rows) { Text($0.wakeupLocationLabel).tag($0.id) }
-                }
+                }.disabled(running)
             } else {
                 Text(first.wakeupLocationLabel).font(AppFont.secondary).foregroundStyle(.secondary)
             }
-            if let result = results[key] { Text(result).font(AppFont.secondary).textSelection(.enabled) }
-        }.disabled(running)
+            if case .completed(let model) = results[key] {
+                Text(verbatim: model).font(AppFont.secondary).foregroundStyle(.secondary).textSelection(.enabled)
+            } else if case .failed(let message) = results[key] {
+                Text(message).font(AppFont.secondary).foregroundStyle(Palette.danger).textSelection(.enabled)
+            }
+        }
     }
 
-    private func run() {
+    private func run(_ keys: Set<String>) {
+        guard !running, !keys.isEmpty else { return }
+        let batch = groups.filter { keys.contains($0[0].accountKey) }
         running = true
-        let batch = groups.filter { selected.contains($0[0].accountKey) }
-        for rows in batch { results[rows[0].accountKey] = nil }
+        for rows in batch { results[rows[0].accountKey] = .queued }
         Task { @MainActor in
             defer { running = false }
             for rows in batch {
@@ -201,12 +283,12 @@ private struct QuickWakeView: View {
                 let target = rows.first { $0.id == locations[key] } ?? rows[0]
                 var params: [String: Any] = ["accountKey": key, "sourceId": target.sourceId]
                 if let profile = target.profileId { params["profileId"] = profile }
-                results[key] = L("运行中")
+                results[key] = .running
                 do {
                     let result: Response = try await engine.call("wakeups.runNow", params: params)
-                    results[key] = L("已完成") + " · " + result.model
+                    results[key] = .completed(result.model)
                     selected.remove(key)
-                } catch { results[key] = error.localizedDescription }
+                } catch { results[key] = .failed(error.localizedDescription) }
             }
         }
     }
@@ -243,26 +325,35 @@ struct WakeEditor: View {
                 VStack(alignment: .leading, spacing: 12) {
                     if task.id.isEmpty { Label(L("1 · 执行对象"), systemImage:"person.crop.circle").font(AppFont.section).readingBlock() }
                     LabeledContent(L("名称")) { TextField(L("名称"), text: $task.name).labelsHidden() }
-                    Picker("Agent", selection: Binding(get: { selectedProvider }, set: {
-                        selectedProvider = $0; selectedAccount = ""; task.sourceId = ""; task.codexProfileId = nil
-                        task.binary = ""; task.model = ""; task.effort = ""; capabilities = nil
-                    })) {
-                        Text(L("请选择 Agent")).tag("")
-                        ForEach(CoreContract.wakeupProviders, id: \.self) { Text(Format.provider($0)).tag($0) }
-                    }.disabled(deployed).accessibilityIdentifier("wake-agent")
-                    Picker(L("账户"), selection: Binding(get: { selectedAccount }, set: { selectedAccount = $0; task.sourceId = ""; task.codexProfileId = nil; task.model = ""; task.effort = ""; capabilities = nil })) {
-                        Text(L("请选择账户")).tag("")
-                        ForEach(model.settings.accounts.filter { a in a.archived != true && CoreContract.sameAgent(a.provider, selectedProvider) && targets.rows.contains { $0.accountKey == a.key && CoreContract.wakeupProviders.contains($0.provider) } }, id: \.key) { Text($0.name).tag($0.key) }
-                    }.disabled(deployed || selectedProvider.isEmpty).accessibilityIdentifier("wake-account")
-                    Picker(L("运行位置"), selection: Binding(get: { targets.rows.first { $0.accountKey == selectedAccount && $0.sourceId == task.sourceId && $0.profileId == task.codexProfileId }?.id ?? "" }, set: { id in
-                        guard let target = targets.rows.first(where: { $0.id == id }) else { return }
-                        task.sourceId = target.sourceId; task.codexProfileId = target.profileId; task.model = ""; task.effort = ""; capabilities = nil
-                    })) {
-                        Text(L("请选择位置")).tag("")
-                        ForEach(targets.rows.filter { $0.accountKey == selectedAccount }) { target in
-                            Text(target.wakeupLocationLabel).tag(target.id).help(target.path)
+                    VStack(alignment: .leading, spacing: 10) {
+                        if deployed {
+                            Text(L("🔒 已部署，Agent、账户和运行位置已锁定。更换前请先移除部署。"))
+                                .font(AppFont.secondary).foregroundStyle(.secondary)
                         }
-                    }.disabled(deployed)
+                        Picker("Agent", selection: Binding(get: { selectedProvider }, set: {
+                            selectedProvider = $0; selectedAccount = ""; task.sourceId = ""; task.codexProfileId = nil
+                            task.binary = ""; task.model = ""; task.effort = ""; capabilities = nil
+                        })) {
+                            Text(L("请选择 Agent")).tag("")
+                            ForEach(CoreContract.wakeupProviders, id: \.self) { Text(Format.provider($0)).tag($0) }
+                        }.accessibilityIdentifier("wake-agent")
+                        Picker(L("账户"), selection: Binding(get: { selectedAccount }, set: { selectedAccount = $0; task.sourceId = ""; task.codexProfileId = nil; task.model = ""; task.effort = ""; capabilities = nil })) {
+                            Text(L("请选择账户")).tag("")
+                            ForEach(model.settings.accounts.filter { a in a.archived != true && CoreContract.sameAgent(a.provider, selectedProvider) && targets.rows.contains { $0.accountKey == a.key && CoreContract.wakeupProviders.contains($0.provider) } }, id: \.key) { Text($0.name).tag($0.key) }
+                        }.disabled(selectedProvider.isEmpty).accessibilityIdentifier("wake-account")
+                        Picker(L("运行位置"), selection: Binding(get: { targets.rows.first { $0.accountKey == selectedAccount && $0.sourceId == task.sourceId && $0.profileId == task.codexProfileId }?.id ?? "" }, set: { id in
+                            guard let target = targets.rows.first(where: { $0.id == id }) else { return }
+                            task.sourceId = target.sourceId; task.codexProfileId = target.profileId; task.model = ""; task.effort = ""; capabilities = nil
+                        })) {
+                            Text(L("请选择位置")).tag("")
+                            ForEach(targets.rows.filter { $0.accountKey == selectedAccount }) { target in
+                                Text(target.wakeupLocationLabel).tag(target.id).help(target.path)
+                            }
+                        }
+                    }
+                    .padding(deployed ? 12 : 0)
+                    .background(Color.secondary.opacity(deployed ? 0.07 : 0), in: RoundedRectangle(cornerRadius: DesignTokens.radiusControl))
+                    .disabled(deployed)
                     if let target = targets.rows.first(where: { $0.accountKey == selectedAccount && $0.sourceId == task.sourceId && $0.profileId == task.codexProfileId }), let reason = target.draftReason ?? target.reason {
                         Text(L(reason)).font(AppFont.secondary).foregroundStyle(Palette.warn)
                     }
@@ -272,7 +363,7 @@ struct WakeEditor: View {
                     if !targets.checking.isEmpty { ProgressView(L("正在检查机器登录…")).controlSize(.small) }
                     ForEach(targets.errors, id: \.self) { Text($0).font(AppFont.secondary).foregroundStyle(Palette.warn) }
                     Button(L("重新检查登录")) { Task { await targets.load(model, includeUnavailable: true) } }.disabled(!targets.checking.isEmpty)
-                    Text(L("离线时可先保存草稿。更换运行位置前请移除旧部署。")).font(AppFont.secondary).foregroundStyle(.secondary)
+                    Text(L("离线时可先保存草稿。")).font(AppFont.secondary).foregroundStyle(.secondary)
                     if task.id.isEmpty { Label(L("2 · 时刻与模型"), systemImage:"clock").font(AppFont.section).readingBlock() }
                     ForEach(task.times.indices, id: \.self) { index in
                         timeRow(index)

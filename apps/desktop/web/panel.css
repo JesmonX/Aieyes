@@ -4,26 +4,31 @@ body[data-view=ball]::before,body[data-view=ball] #panel,body[data-view=panel] #
 body[data-view=panel] { display:block; justify-items:normal; user-select:text; }
 #panel { width:100%; min-width:0; display:flex; flex-direction:column; height:100vh; }
 #panel:focus { outline:none; }
-.panel-head { display:grid; grid-template-columns:minmax(var(--panel-head-icon-size),1fr) auto minmax(var(--panel-head-icon-size),1fr); align-items:center; gap:12px; margin:0; padding:var(--panel-head-padding-y) var(--panel-chrome-inset); flex-shrink:0; border-bottom:1px solid var(--border); }
+.panel-head { display:grid; grid-template-columns:minmax(var(--panel-head-icon-size),1fr) auto minmax(max-content,1fr); align-items:center; gap:var(--space-control); margin:0; padding:var(--panel-head-padding-y) var(--panel-chrome-inset); flex-shrink:0; border-bottom:1px solid var(--border); }
 .panel-mark { display:grid; place-items:center; justify-self:start; width:var(--panel-head-icon-size); height:var(--panel-head-icon-size); }
 .panel-head .panel-tabs { min-width:var(--panel-tabs-width); width:max-content; max-width:100%; justify-self:center; }
 .panel-head .panel-tabs button { padding:3px 8px; white-space:nowrap; justify-content:center; }
-.panel-refresh-wrap { position:relative; justify-self:end; }
-#panel-refresh,.panel-actions > button,.panel-more > summary,.panel-actions .theme-menu > summary { display:grid; place-items:center; width:var(--icon-button-size); height:var(--icon-button-size); min-height:0; padding:0; border:0; border-radius:var(--radius-control); background:transparent; color:var(--muted); box-shadow:none; }
-#panel-refresh { width:var(--control-md); height:var(--control-md); }
-#panel-refresh:hover,.panel-actions > button:hover,.panel-more > summary:hover,.panel-actions .theme-menu > summary:hover { transform:none; background:var(--soft); color:var(--ink); }
+html:lang(en) .panel-head .panel-tabs button { flex:1 0 auto; }
+.panel-head-actions { display:flex; align-items:center; gap:4px; justify-self:end; }
+.panel-refresh-split { position:relative; display:inline-flex; border-radius:var(--radius-control); background:var(--surface-sunken); }
+.panel-refresh-split > button,#panel-pin-top,.panel-actions > button,.panel-more > summary,.panel-actions .theme-menu > summary { display:grid; place-items:center; width:var(--icon-button-size); height:var(--icon-button-size); min-height:0; padding:0; border:0; border-radius:var(--radius-control); background:transparent; color:var(--muted); box-shadow:none; }
+#panel-refresh-page { border-start-end-radius:0; border-end-end-radius:0; }
+#panel-refresh { width:var(--control-sm); border-inline-start:1px solid var(--border); border-start-start-radius:0; border-end-start-radius:0; }
+.panel-refresh-split > button:focus-visible { outline-offset:-2px; }
+.panel-refresh-split > button:hover,#panel-refresh[aria-expanded=true],#panel-pin-top:hover,.panel-actions > button:hover,.panel-more > summary:hover,.panel-actions .theme-menu > summary:hover { transform:none; background:var(--soft); color:var(--ink); }
 .panel-head svg,.panel-foot svg { width:var(--icon-size); height:var(--icon-size); stroke-width:var(--icon-stroke); }
 .panel-more { position:relative; }
 .panel-more > summary { list-style:none; color:var(--ink); }
 .panel-more > summary::-webkit-details-marker { display:none; }
 .panel-menu,.panel-more-menu { position:absolute; right:0; z-index:50; display:grid; gap:2px; width:230px; max-width:calc(100vw - 24px); padding:6px; }
-.panel-menu { top:calc(100% + 4px); }
+.panel-menu { top:calc(100% + 4px); width:max-content; min-width:230px; }
 .panel-more-menu { bottom:calc(100% + 4px); }
-.panel-menu button,.panel-more-menu button { display:block; width:100%; min-height:var(--control-md); padding:4px 10px; border:0; background:transparent; text-align:left; color:var(--ink); font-size:var(--font-secondary); box-shadow:none; }
+.panel-more-menu button { display:block; }
+.panel-menu button,.panel-more-menu button { width:100%; min-height:var(--control-md); padding:4px 10px; border:0; background:transparent; text-align:left; color:var(--ink); font-size:var(--font-secondary); box-shadow:none; }
 .panel-menu button:hover,.panel-more-menu button:hover { transform:none; background:var(--soft); }
 .panel-more-menu p { margin:4px 10px 6px; color:var(--muted); font-size:var(--font-secondary); }
 .panel-more-menu #panel-quit { color:var(--danger); }
-#panel-pin[data-pinned=true] { color:var(--accent-text); background:var(--soft); }
+:is(#panel-pin,#panel-pin-top)[data-pinned=true] { color:var(--accent-text); background:var(--control-tint); }
 .panel-body { flex:1; min-height:0; overflow:auto; padding:var(--panel-padding); overscroll-behavior:contain; scrollbar-width:thin; }
 .panel-body #content { display:flex; flex-direction:column; gap:var(--panel-section-gap); }
 .panel-body #content > * { margin:0; }
@@ -36,6 +41,19 @@ body[data-view=panel] { display:block; justify-items:normal; user-select:text; }
 .update-badge { position:absolute; right:0; top:0; color:var(--warn); font-size:var(--font-panel-caption); font-weight:var(--weight-bold); }
 .panel-body #live-sessions { padding:4px; margin-bottom:var(--panel-section-gap); }
 .panel-body #session-list { max-height:200px; }
+@media (max-width:390px) {
+  .panel-head { padding-inline:var(--panel-padding); gap:4px; }
+  .panel-head .panel-tabs button { padding-inline:6px; }
+  .panel-body #live-sessions[data-answer] > summary { padding-right:0; }
+  .panel-body #session-summary[data-waiting] { flex:1; overflow-wrap:anywhere; }
+  .panel-body .session-counts { flex-basis:100%; gap:4px; }
+  .panel-body .session-counts:empty { display:none; }
+  .panel-body .session-counts > span + span::before { content:"·"; color:var(--muted); }
+  /* The jump button is a sibling of the disclosure, not a nested summary action. */
+  .panel-body .live-sessions-shell:has(> #live-sessions[data-answer]:not([hidden])) { display:grid; grid-template-columns:minmax(0,1fr); row-gap:4px; margin-bottom:var(--panel-section-gap); }
+  .panel-body #live-sessions[data-answer] { margin-bottom:0; }
+  .panel-body .live-sessions-shell > .session-answer { position:static; grid-row:2; justify-self:end; max-width:100%; white-space:normal; }
+}
 .panel-body .filters { gap:var(--space-control); padding:0; }
 .panel-body .filters select { min-width:0; flex:0 1 auto; width:auto; max-width:calc((100% - var(--space-control)) / 2); padding-left:10px; }
 .panel-body .overview-heading h2 { margin:0; font-size:var(--font-panel-overview); line-height:max(var(--line-section),1.33em); }

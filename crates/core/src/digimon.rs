@@ -161,42 +161,40 @@ impl DigimonConfig {
         })
     }
 
-    fn line_state(&self, line_id: &str, dev_mode: bool) -> DigimonLineState {
-        let stage = if line_id == self.line_id {
-            Some(self.evolved_stage.unwrap_or(0))
+    fn confirmed_stage(&self, line_id: &str) -> Option<u8> {
+        if line_id == self.line_id {
+            self.active_line_progress().map(|p| p.evolved_stage)
         } else {
-            self.other_lines
-                .get(line_id)
-                .map(|progress| progress.evolved_stage)
-        };
-        match stage {
+            self.other_lines.get(line_id).map(|p| p.evolved_stage)
+        }
+    }
+
+    fn reached_mega(&self, line_id: &str) -> bool {
+        self.confirmed_stage(line_id)
+            .is_some_and(|stage| stage >= mega_stage(line_id))
+    }
+
+    fn line_state(&self, line_id: &str, dev_mode: bool) -> DigimonLineState {
+        match self.confirmed_stage(line_id) {
             Some(stage) if stage >= final_stage(line_id) => DigimonLineState::Completed,
             Some(_) => DigimonLineState::InProgress,
+            // Keep the selected line visible before initial progress is initialized.
+            None if line_id == self.line_id => DigimonLineState::InProgress,
             // Only unstarted lines may bypass the challenge gate in a debug build.
             None if dev_mode => DigimonLineState::Available,
             None if line_id == "omegamon" => {
-                let ready = ["agumon", "gabumon"].iter().all(|&id| {
-                    let confirmed = if self.line_id == id {
-                        self.evolved_stage
-                    } else {
-                        self.other_lines.get(id).map(|p| p.evolved_stage)
-                    };
-                    confirmed.is_some_and(|stage| stage >= MEGA_STAGE)
-                });
-                if ready {
+                if self.reached_mega("agumon") && self.reached_mega("gabumon") {
                     DigimonLineState::Available
                 } else {
                     DigimonLineState::Locked
                 }
             }
-            // The fusion line starts at Mega and never blocks a regular challenge.
-            None if (self.line_id == "omegamon"
-                || self.evolved_stage.unwrap_or(0) >= MEGA_STAGE)
+            None if self.reached_mega(&self.line_id)
                 && self
                     .other_lines
-                    .iter()
-                    .filter(|(id, _)| id.as_str() != "omegamon" && stages_for_line(id).is_ok())
-                    .all(|(_, progress)| progress.evolved_stage >= MEGA_STAGE) =>
+                    .keys()
+                    .filter(|id| stages_for_line(id).is_ok())
+                    .all(|id| self.reached_mega(id)) =>
             {
                 DigimonLineState::Available
             }
@@ -295,6 +293,12 @@ pub struct DigimonLineSummary {
     pub description: String,
     pub description_en: String,
     pub state: DigimonLineState,
+    #[serde(default)]
+    pub reached_mega: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evolved_stage: Option<u8>,
+    #[serde(default)]
+    pub mega_stage: u8,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -511,6 +515,11 @@ const OMEGAMON_STAGES: &[StageSpec] = &[
         tool_en: "Garuru Hou · Triple Volley",
     },
 ];
+
+// Fusion starts at Mega; regular lines reach it before their X Antibody stage.
+fn mega_stage(id: &str) -> u8 {
+    if id == "omegamon" { 0 } else { MEGA_STAGE }
+}
 
 fn final_stage(id: &str) -> u8 {
     stages_for_line(id).map_or(FINAL_STAGE, |stages| (stages.len() - 1) as u8)
@@ -1014,37 +1023,48 @@ fn line_display(line_id: &str) -> (&'static str, &'static str) {
 }
 
 fn available_lines(config: &DigimonConfig, dev_mode: bool) -> Vec<DigimonLineSummary> {
+    let summary = |id: &str, name: &str, name_en: &str, description: &str, description_en: &str| {
+        DigimonLineSummary {
+            id: id.into(),
+            name: name.into(),
+            name_en: name_en.into(),
+            description: description.into(),
+            description_en: description_en.into(),
+            state: config.line_state(id, dev_mode),
+            reached_mega: config.reached_mega(id),
+            evolved_stage: config.confirmed_stage(id),
+            mega_stage: mega_stage(id),
+        }
+    };
     vec![
-        DigimonLineSummary {
-            id: DEFAULT_LINE_ID.into(),
-            name: "亚古兽".into(),
-            name_en: "Agumon".into(),
-            description: "黑球兽 → 亚古兽 → 战斗暴龙兽X".into(),
-            description_en: "Botamon → Agumon → WarGreymon X".into(),
-            state: config.line_state(DEFAULT_LINE_ID, dev_mode),
-        },
-        DigimonLineSummary {
-            id: "tailmon".into(),
-            name: "迪路兽".into(),
-            name_en: "Gatomon".into(),
-            description: "雪球兽 → 迪路兽 → 圣龙兽（X抗体）".into(),
-            description_en: "YukimiBotamon → Gatomon → Magnadramon (X Antibody)".into(),
-            state: config.line_state("tailmon", dev_mode),
-        },
-        DigimonLineSummary {
-            id: "gabumon".into(),
-            name: "加布兽".into(),
-            name_en: "Gabumon".into(),
-            description: "布尼兽 → 加布兽 → 钢铁加鲁鲁兽（X抗体）".into(),
-            description_en: "Punimon → Gabumon → MetalGarurumon (X Antibody)".into(),
-            state: config.line_state("gabumon", dev_mode),
-        },
-        DigimonLineSummary {
-            id: "omegamon".into(), name: "奥米加兽".into(), name_en: "Omnimon".into(),
-            description: "亚古兽、加布兽均达到究极体后可开启奥米加兽，无需 X 抗体。单独培养至 600M 解锁 AS，1.2B 解锁慈悲形态。".into(),
-            description_en: "Reach Mega with both Agumon and Gabumon. No X Antibody required. Train Omnimon to 600M for Alter-S and 1.2B for Merciful Mode.".into(),
-            state: config.line_state("omegamon", dev_mode),
-        },
+        summary(
+            DEFAULT_LINE_ID,
+            "亚古兽",
+            "Agumon",
+            "黑球兽 → 亚古兽 → 战斗暴龙兽X",
+            "Botamon → Agumon → WarGreymon X",
+        ),
+        summary(
+            "tailmon",
+            "迪路兽",
+            "Gatomon",
+            "雪球兽 → 迪路兽 → 圣龙兽（X抗体）",
+            "YukimiBotamon → Gatomon → Magnadramon (X Antibody)",
+        ),
+        summary(
+            "gabumon",
+            "加布兽",
+            "Gabumon",
+            "布尼兽 → 加布兽 → 钢铁加鲁鲁兽（X抗体）",
+            "Punimon → Gabumon → MetalGarurumon (X Antibody)",
+        ),
+        summary(
+            "omegamon",
+            "奥米加兽",
+            "Omnimon",
+            "亚古兽、加布兽均达到究极体后可开启奥米加兽，无需 X 抗体。单独培养至 600M 解锁 AS，1.2B 解锁慈悲形态。",
+            "Reach Mega with both Agumon and Gabumon. No X Antibody required. Train Omnimon to 600M for Alter-S and 1.2B for Merciful Mode.",
+        ),
     ]
 }
 
@@ -2361,6 +2381,86 @@ mod tests {
                 .unwrap();
             assert_eq!(dimensions, (8 * 528, 15 * 256));
         }
+    }
+
+    #[test]
+    fn line_summaries_ignore_preview_and_unconfirmed_tokens() {
+        let config = DigimonConfig {
+            enabled: true,
+            started_at: Some(1),
+            evolved_stage: Some(4),
+            preview_stage: Some(6),
+            ..Default::default()
+        };
+        let status = build_status_with_dev(&config, 5_000_000_000, true).unwrap();
+        assert_eq!(status.active_stage_index, 6);
+        assert_eq!(status.reachable_stage_index, 6);
+        let line = &status.available_lines[0];
+        assert_eq!(line.evolved_stage, Some(4));
+        assert!(!line.reached_mega);
+        assert_eq!(
+            config.line_state("gabumon", false),
+            DigimonLineState::Locked
+        );
+    }
+
+    #[test]
+    fn regular_lines_reach_mega_before_x() {
+        for id in ["agumon", "gabumon", "tailmon"] {
+            let config = DigimonConfig {
+                line_id: id.into(),
+                started_at: Some(1),
+                evolved_stage: Some(5),
+                preview_stage: Some(0),
+                ..Default::default()
+            };
+            let line = available_lines(&config, false)
+                .into_iter()
+                .find(|line| line.id == id)
+                .unwrap();
+            assert_eq!(line.state, DigimonLineState::InProgress);
+            let wire = json!(line);
+            assert_eq!(wire["megaStage"], 5);
+            assert_eq!(wire["evolvedStage"], 5);
+            assert_eq!(wire["reachedMega"], true);
+        }
+    }
+
+    #[test]
+    fn both_confirmed_megas_unlock_fusion_and_the_next_regular_line() {
+        use DigimonLineState::{Available, InProgress, Locked};
+        let mut config = DigimonConfig {
+            started_at: Some(1),
+            evolved_stage: Some(5),
+            ..Default::default()
+        };
+        let progress = |stage| DigimonLineProgress {
+            started_at: 1,
+            evolved_stage: stage,
+            preview_stage: None,
+        };
+        let mut gabumon = progress(4);
+        gabumon.preview_stage = Some(6);
+        config.other_lines.insert("gabumon".into(), gabumon);
+        let lines = available_lines(&config, false);
+        assert!(!lines[2].reached_mega);
+        assert_eq!(lines[1].state, Locked);
+        assert_eq!(lines[3].state, Locked);
+
+        config.other_lines.insert("gabumon".into(), progress(5));
+        let lines = available_lines(&config, false);
+        assert_eq!(lines[1].state, Available);
+        assert_eq!(lines[3].state, Available);
+        assert_eq!(lines[3].mega_stage, 0);
+        assert_eq!(lines[3].evolved_stage, None);
+        assert!(!lines[3].reached_mega);
+
+        config.show_line("omegamon", progress(0)).unwrap();
+        let lines = available_lines(&config, false);
+        assert_eq!(lines[3].state, InProgress);
+        assert_eq!(lines[3].evolved_stage, Some(0));
+        assert!(lines[3].reached_mega);
+        assert_eq!(lines[1].state, Available);
     }
 
     #[test]

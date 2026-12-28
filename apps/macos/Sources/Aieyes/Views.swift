@@ -744,12 +744,28 @@ struct RootView: View, Equatable {
     }
     @State private var showHeatRange = false
     @State private var heatSelection: ClosedRange<String>?
+    @State private var showingRingFailures = false
+    private var failedRingAccounts: [Quota] {
+        let keys = Set(displayedQuotaAccounts.map(\.key))
+        return displayedQuotas.filter { keys.contains($0.id) && $0.queryFailure != nil }
+    }
     private var quotaHeading: some View {
         HStack(spacing: 8) {
             Text(L("账户额度")).font(compact ? AppFont.section : AppFont.title)
             if !displayedQuotaAccounts.isEmpty { Text(L("{0} 个账户", displayedQuotaAccounts.count)).font(AppFont.caption).foregroundStyle(.secondary).monospacedDigit() }
             RefreshIndicator(model: model, key: "quotas")
-            if ringStyle != nil { QuotaRingLegend().padding(.leading, 4) }
+            if ringStyle != nil {
+                if !failedRingAccounts.isEmpty {
+                    Button(L("{0} 个失败", failedRingAccounts.count), systemImage: "exclamationmark.triangle") { showingRingFailures = true }
+                        .font(AppFont.caption).buttonStyle(.plain).foregroundStyle(Palette.warn)
+                        .popover(isPresented: $showingRingFailures) {
+                            QuotaFailureList(model: model, provider: "", failures: failedRingAccounts, close: { showingRingFailures = false }) { quota in
+                                showingRingFailures = false
+                                model.openSettings(.init(provider: quota.provider, accountKey: quota.id, section: "accounts"))
+                            }
+                        }
+                } else { QuotaRingLegend().padding(.leading, 4) }
+            }
         }.fixedSize()
     }
     private func quotaActions(labels: Bool = false) -> some View {
@@ -859,31 +875,86 @@ private struct ServerHistoryCard: View {
     }
 }
 
+extension AppModel {
+    func canRefreshPage(_ page: String, compact: Bool) -> Bool {
+        guard !installingUpdate else { return false }
+        switch page {
+        case "servers": return !hostRefreshBusy() && !serverRefreshTargets(compact: compact).isEmpty
+        case "sessions": return true
+        case "agent": return !busy && !quotaBusy && estimateBusy.isEmpty
+        default: return !busy && estimateBusy.isEmpty
+        }
+    }
+    func refreshPage(_ page: String, compact: Bool) {
+        guard canRefreshPage(page, compact: compact) else { return }
+        switch page {
+        case "servers":
+            let targets = serverRefreshTargets(compact: compact)
+            Task { await sampleHosts(hostIDs: targets) }
+        case "sessions": Task { await refreshSessions() }
+        case "agent":
+            // Both operations reload the dashboard. Finish one read before starting the next.
+            Task { await scan(); await refreshQuotas() }
+        default: Task { await scan() }
+        }
+    }
+    func signInAgain(_ account: AgentAccount, sourceID: String?) {
+        let source = settings.sources.first { $0.id == sourceID && $0.provider == account.provider }
+        if let source, !settings.sourceEnabled(source, forQuota: true) {
+            openSettings(.init(provider: account.provider, accountKey: account.key, section: "accounts", machineID: source.hostId))
+        } else {
+            WorkspaceSheets.shared.present(.login(account, source))
+        }
+    }
+}
+
 private struct SurfaceHeader: View {
     @SurfaceModel var model: AppModel
     @Binding var tab: String
     var compact: Bool, activePage: String
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
+    private var pinTitle: String { model.isPinned ? L("取消固定面板") : L("固定面板") }
+    private var refreshEnabled: Bool { model.canRefreshPage(activePage, compact: compact) }
+    private func refresh() { model.refreshPage(activePage, compact: compact) }
     var body: some View {
-        let _ = interfaceLanguage;
-        HStack(spacing: 12) {
+        let _ = interfaceLanguage
+        HStack(spacing: DesignTokens.spaceControl) {
             BrandMark().frame(width: DesignTokens.panelHeadIconSize, height: DesignTokens.panelHeadIconSize)
-            Spacer()
+            Spacer(minLength: 0)
+            Picker(L("页面"), selection: Binding(get: { activePage }, set: { tab = $0 })) {
+                Text(L("总览")).tag("agent"); Text(L("服务器")).tag("servers")
+            }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: DesignTokens.panelTabsContainerWidth)
+            Spacer(minLength: 0)
+            HStack(spacing: 4) {
+                Button { model.isPinned.toggle() } label: {
+                    Image(systemName: model.isPinned ? "pin.fill" : "pin")
+                        .foregroundStyle(model.isPinned ? Palette.accent : Color.primary)
+                        .frame(width: DesignTokens.iconButtonSize, height: DesignTokens.iconButtonSize).contentShape(Rectangle())
+                }.buttonStyle(.plain).help(pinTitle).accessibilityLabel(pinTitle)
+                refreshControl
+            }.fixedSize()
+        }.padding(.horizontal, compact ? DesignTokens.panelChromeInset : 28).padding(.vertical, compact ? DesignTokens.panelHeadPaddingY : 16)
+    }
+    private var refreshControl: some View {
+        HStack(spacing: 0) {
+            Button(action: refresh) {
+                Image(systemName: "arrow.clockwise").frame(width: DesignTokens.iconButtonSize, height: DesignTokens.iconButtonSize).contentShape(Rectangle())
+            }.buttonStyle(.plain).disabled(!refreshEnabled).help(L("刷新本页")).accessibilityLabel(L("刷新本页"))
+            Divider().frame(height: DesignTokens.lineCaption)
             Menu {
+                Button(L("刷新本页"), action: refresh).disabled(!refreshEnabled)
+                Divider()
                 Button(model.refreshLabel("scan")) { Task { await model.scan() } }.disabled(model.busy)
-                Button(model.refreshLabel("quotas")) { Task { await model.refreshQuotas() } }.disabled(model.quotaBusy)
+                Button(model.refreshLabel("quotas")) { Task { await model.refreshQuotas() } }.disabled(model.quotaBusy || !model.hasQuotaAccounts)
                 Button(model.refreshLabel("prices")) { Task { await model.syncPrices() } }.disabled(model.busy || model.quotaBusy)
                 Button(model.refreshLabel("hosts")) {
                     let ids = activePage == "servers" ? model.serverRefreshTargets(compact: compact) : nil
                     Task { await model.sampleHosts(hostIDs: ids) }
                 }.disabled(model.hostRefreshBusy() || (activePage == "servers" && model.serverRefreshTargets(compact: compact).isEmpty))
             } label: {
-                Image(systemName: "arrow.clockwise").font(AppFont.secondary)
-            }.menuStyle(.borderlessButton).menuIndicator(.hidden).tint(Color.primary).frame(width: DesignTokens.panelHeadIconSize, height: DesignTokens.panelHeadIconSize).help(L("刷新")).accessibilityLabel(L("刷新选项"))
-        }.overlay {
-            Picker(L("页面"), selection: Binding(get: { activePage }, set: { tab = $0 })) { Text("Agent").tag("agent"); Text(L("服务器")).tag("servers") }
-                .pickerStyle(.segmented).labelsHidden().frame(width: DesignTokens.panelTabsContainerWidth)
-        }.padding(.horizontal, compact ? DesignTokens.panelChromeInset : 28).padding(.vertical, compact ? DesignTokens.panelHeadPaddingY : 16)
+                Image(systemName: "chevron.down").font(AppFont.caption).frame(width: DesignTokens.hitTarget, height: DesignTokens.iconButtonSize).contentShape(Rectangle())
+            }.menuStyle(.borderlessButton).menuIndicator(.hidden).tint(.primary).help(L("刷新选项")).accessibilityLabel(L("刷新选项"))
+        }.font(AppFont.secondary).background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: DesignTokens.radiusControl))
     }
 }
 
@@ -892,27 +963,23 @@ private struct SurfaceFooter: View {
     var compact: Bool, activePage: String
     @AppStorage(NativePanelKey.panelWidth.rawValue) private var panelWidth = PanelWidth.standard.rawValue
     @State private var statusDetailsOpen = false
+    @State private var hovering = false
     private var narrowPanel: Bool { compact && panelWidth == PanelWidth.compact.rawValue }
     private var syncStatus: String { activePage == "servers" ? model.serverStatusText : model.statusText }
     private var footerStatus: String { syncStatus + L(" · 网络：") + (model.networkBusy ? L("测试中…") : model.networkTest?.label ?? L("连接未测试")) }
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
-        let _ = interfaceLanguage;
+        let _ = interfaceLanguage
         VStack(alignment: .leading, spacing: compact ? 3 : 8) {
-            if narrowPanel {
-                Button { statusDetailsOpen.toggle() } label: { statusLine(syncStatus) }
-                    .accessibilityHint(L("状态详情"))
-                    .popover(isPresented: $statusDetailsOpen, arrowEdge: .bottom) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(L("状态详情")).font(AppFont.section)
-                            Text(footerStatus)
-                            Text(model.networkTest?.detail ?? L("可从更多菜单测试出站连接")).font(AppFont.caption).foregroundStyle(.secondary)
-                        }.padding(14).frame(width: 290, alignment: .leading)
-                    }
-            } else {
-                statusLine(footerStatus)
-                    .help(footerStatus + "\n" + (model.networkTest?.detail ?? L("可从更多菜单测试出站连接")))
-            }
+            Button { statusDetailsOpen.toggle() } label: {
+                statusLine(narrowPanel ? syncStatus : footerStatus)
+                    .padding(.horizontal, 6).frame(minHeight: DesignTokens.hitTarget)
+                    .background(Color.primary.opacity(hovering || statusDetailsOpen ? 0.06 : 0), in: RoundedRectangle(cornerRadius: DesignTokens.radiusControl))
+                    .contentShape(Rectangle())
+            }.onHover { hovering = $0 }.help(footerStatus + "\n" + L("状态详情")).accessibilityHint(L("状态详情"))
+                .popover(isPresented: $statusDetailsOpen, arrowEdge: .bottom) {
+                    SurfaceStatusDetails(model: model, close: { statusDetailsOpen = false })
+                }
             // The main window keeps global actions in the menu bar and toolbar; only the panel repeats them.
             if compact { HStack(spacing: 8) {
                 Spacer(minLength: 0)
@@ -932,8 +999,113 @@ private struct SurfaceFooter: View {
     private func statusLine(_ text: String) -> some View {
         HStack(spacing: 6) {
             Circle().fill(model.busy || model.quotaBusy || model.serverBusy ? Palette.accent : !model.actionFailures.isEmpty ? Palette.danger : (activePage == "servers" ? model.hasStaleHosts : model.hasStaleUsage) ? Palette.warn : Palette.ok).frame(width: 7, height: 7)
-            Text(text).font(.system(size: compact ? DesignTokens.fontCaption : DesignTokens.fontSecondary)).foregroundStyle(.secondary).lineLimit(1)
+            Text(text).font(.system(size: compact ? DesignTokens.fontCaption : DesignTokens.fontSecondary)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(AppFont.caption).foregroundStyle(.secondary).accessibilityHidden(true)
         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()).accessibilityElement(children: .combine)
+    }
+}
+
+private func needsCredentialRepair(_ reason: String) -> Bool {
+    reason.range(of: #"(?i)(\b40[13]\b|unauthori[sz]ed|forbidden|invalid[_ -]?(grant|token|api.?key)|credential|sign[ -]?in|log[ -]?in|authenticat|token.{0,16}(expired|revoked)|登录|凭据|凭证|鉴权|认证|授权|令牌|密钥)"#, options: .regularExpression) != nil
+}
+
+private struct SurfaceStatusDetails: View {
+    @SurfaceModel var model: AppModel
+    let close: () -> Void
+    @AppStorage("aieyes.language") private var language = "zh-CN"
+    // Restored readings may predate the in-memory refresh log. Respect dismissals and don't
+    // list the same source/account twice when a retry has also produced an ActionFailure.
+    private var failures: [ActionFailure] {
+        var rows = model.actionFailures
+        for source in model.usageSources {
+            if let reason = model.dashboard.sources.first(where: { $0.id == source.id })?.status?.failureReason,
+               !rows.contains(where: { ["scan", "rescan"].contains($0.action) && $0.itemID == source.id }) {
+                rows.append(ActionFailure(action: "scan", itemID: source.id, name: source.displayName, reason: reason))
+            }
+        }
+        for quota in model.dashboard.quotas where model.quotaAccounts.contains(where: { $0.key == quota.id }) {
+            if let reason = quota.queryFailure, !rows.contains(where: { $0.action == "quotas" && $0.itemID == quota.accountId }) {
+                rows.append(ActionFailure(action: "quotas", itemID: quota.accountId, name: quota.name, reason: reason))
+            }
+        }
+        for host in model.settings.monitoredHosts where host.enabled {
+            guard let result = model.hosts.first(where: { $0.id == host.id }), !rows.contains(where: { $0.action == "hosts" && $0.itemID == host.id }) else { continue }
+            let errors = result.sample?.errors.filter { host.metrics.contains($0.key) }.map(\.value).sorted() ?? []
+            if let reason = result.error ?? errors.first {
+                rows.append(ActionFailure(action: "hosts", itemID: host.id, name: host.name.isEmpty ? host.target : host.name, reason: reason))
+            }
+        }
+        if let error = model.dashboardError, !rows.contains(where: { $0.reason == error }) {
+            rows.append(ActionFailure(action: "dashboard", name: L("概览"), reason: error))
+        }
+        return rows.filter { !$0.dismissed }
+    }
+    var body: some View {
+        let _ = language
+        let rows = failures
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(L("状态详情")).font(AppFont.section)
+                Spacer()
+                Button(L("关闭"), action: close).keyboardShortcut(.cancelAction)
+            }
+            Text(model.statusText).fixedSize(horizontal: false, vertical: true)
+            Text(model.serverStatusText).foregroundStyle(.secondary)
+            Divider()
+            if !rows.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        group(L("同步记录"), rows: rows.filter { ["scan", "rescan", "prices", "dashboard"].contains($0.action) })
+                        group(L("账户额度"), rows: rows.filter { $0.action == "quotas" })
+                        group(L("服务器"), rows: rows.filter { $0.action == "hosts" })
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 245)
+                Divider()
+            }
+            HStack {
+                Text(L("网络")).font(AppFont.secondary.weight(.medium))
+                Spacer()
+                Button(model.networkBusy ? L("测试中…") : L("测试")) { Task { await model.testNetwork() } }.disabled(model.networkBusy)
+            }
+            Text(model.networkTest?.label ?? L("连接未测试")).monospacedDigit()
+            if let test = model.networkTest {
+                ScrollView { Text(test.detail).font(AppFont.caption).foregroundStyle(.secondary).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 90)
+            }
+        }.buttonStyle(.bordered).controlSize(.small).font(AppFont.secondary).padding(DesignTokens.spaceCard).frame(width: 320)
+    }
+    @ViewBuilder private func group(_ title: String, rows: [ActionFailure]) -> some View {
+        if !rows.isEmpty {
+            Text(title).font(AppFont.secondary.weight(.semibold))
+            ForEach(rows) { row in
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(row.name).font(AppFont.secondary.weight(.medium)).textSelection(.enabled)
+                    ErrorNotice(message: row.reason).font(AppFont.caption).textSelection(.enabled)
+                    HStack {
+                        if needsCredentialRepair(row.reason) { recovery(row) }
+                        Button(L("重试")) { Task { await model.retry(row) } }
+                            .disabled(row.action == "hosts" ? model.hostRefreshBusy(row.itemID) : row.action == "quotas" ? model.quotaBusy : model.busy)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+    @ViewBuilder private func recovery(_ row: ActionFailure) -> some View {
+        if row.action == "hosts", let id = row.itemID {
+            Button(L("监控设置")) { close(); model.openSettings(.init(category: "servers", hostID: id)) }
+        } else if row.action == "quotas", let account = model.quotaAccounts.first(where: { $0.id == row.itemID }) {
+            Button(L("重新登录")) {
+                close()
+                model.signInAgain(account, sourceID: model.dashboard.quotas.first { $0.id == account.key }?.sourceId ?? account.quotaSourceId)
+            }
+        } else if let source = model.usageSources.first(where: { $0.id == row.itemID }) {
+            Button(L("重新登录")) {
+                close()
+                if let account = model.settings.accounts.first(where: { $0.id == source.accountId && $0.provider == source.provider }) {
+                    model.signInAgain(account, sourceID: source.id)
+                } else { model.openSettings(.init(provider: source.provider, section: "machines", machineID: source.hostId)) }
+            }
+        }
     }
 }
 
@@ -2176,7 +2348,7 @@ private struct QuotaFailureList: View {
         let _ = interfaceLanguage;
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(Format.provider(provider) + L(" · 额度查询失败")).font(AppFont.section)
+                Text(provider.isEmpty ? L("额度查询失败") : Format.provider(provider) + L(" · 额度查询失败")).font(AppFont.section)
                 Spacer()
                 Button(L("关闭"), action: close).keyboardShortcut(.cancelAction)
             }
@@ -2202,6 +2374,28 @@ private struct QuotaFailureList: View {
                 }.frame(maxHeight: 300)
             }
         }.padding(16).frame(width: 350)
+    }
+}
+
+struct QuotaFailureNotice: View {
+    let quota: Quota
+    let model: AppModel?
+    let retry: (() -> Void)?
+    var body: some View {
+        if let error = quota.queryFailure {
+            VStack(alignment: .leading, spacing: 6) {
+                ErrorNotice(message: error, context: L("额度查询失败"))
+                if quota.hasQuotaContent, let stamp = quota.snapshotAge {
+                    Text(L("下方保留 {0} 的上次读数", Format.date(stamp))).font(AppFont.caption).foregroundStyle(.secondary)
+                }
+                HStack {
+                    if needsCredentialRepair(error), let model, let account = model.settings.accounts.first(where: { $0.key == quota.id }) {
+                        Button(L("重新登录")) { model.signInAgain(account, sourceID: quota.sourceId) }
+                    }
+                    if let retry { Button(L("重试"), action: retry).disabled(model?.quotaBusy == true) }
+                }
+            }.padding(8).background(Palette.warn.opacity(0.09), in: RoundedRectangle(cornerRadius: DesignTokens.radiusControl))
+        }
     }
 }
 
@@ -2231,7 +2425,10 @@ struct AccountObservedQuota: View {
             onAnalysis: { model.openAnalysis(from: compact ? "panel" : "overview", account: quota.id, provider: quota.provider) },
             onRetry: { Task { await model.refreshQuotas(accountID: quota.accountId) } },
             onHideQuotaType: { type in Task { _ = await model.setQuotaTypeVisible(type, visible: false) } },
-            actionOwner: ObjectIdentifier(model)).equatable()
+            actionOwner: ObjectIdentifier(model), actionModel: model,
+            tags: model.accountMachineIDs(quota.provider).map { machine in
+                AccountDeviceTags.Tag(id: machine, name: model.machineName(machine), state: AccountDeviceTags.state(status.rows.filter { $0.machineId == machine }))
+            }).equatable()
     }
 }
 
@@ -2251,6 +2448,8 @@ struct QuotaCard: View, Equatable {
     var onAnalysis: (() -> Void)?
     var onRetry: (() -> Void)?
     var onHideQuotaType: ((QuotaType) -> Void)?
+    private var actionModel: AppModel?
+    private var tags: [AccountDeviceTags.Tag]
     private var actionOwner: ObjectIdentifier?
     static func == (lhs: Self, rhs: Self) -> Bool {
         // Opt in only where actions capture the same retained model and quota.
@@ -2259,7 +2458,7 @@ struct QuotaCard: View, Equatable {
             && lhs.defaultExpanded == rhs.defaultExpanded && lhs.sourceName == rhs.sourceName
             && lhs.estimate == rhs.estimate && lhs.creditEstimate == rhs.creditEstimate
             && lhs.quotaHistory == rhs.quotaHistory && lhs.creditHistory == rhs.creditHistory
-            && lhs.deviceCounts == rhs.deviceCounts && (lhs.onSwitch == nil) == (rhs.onSwitch == nil)
+            && lhs.tags == rhs.tags && lhs.deviceCounts == rhs.deviceCounts && (lhs.onSwitch == nil) == (rhs.onSwitch == nil)
             && (lhs.onEstimate == nil) == (rhs.onEstimate == nil) && (lhs.onCredits == nil) == (rhs.onCredits == nil)
             && (lhs.onAnalysis == nil) == (rhs.onAnalysis == nil) && (lhs.onRetry == nil) == (rhs.onRetry == nil)
     }
@@ -2270,7 +2469,8 @@ struct QuotaCard: View, Equatable {
     @Environment(\.collapsedQuotaHeight) private var collapsedHeight
     private var measuring: QuotaCard { var copy = self; copy.isMeasurement = true; return copy }
     private var expanded: Bool { !isMeasurement && (!collapsible || (storedExpanded ?? defaultExpanded)) }
-    init(quota: Quota, compact: Bool = false, collapsible: Bool = false, defaultExpanded: Bool = false, sourceName: String = "", estimate: QuotaEstimate? = nil, deviceCounts: AccountDeviceCounts? = nil, onSwitch: (() -> Void)? = nil, onEstimate: ((String?) -> Void)? = nil, onCredits: (() -> Void)? = nil, creditEstimate: QuotaEstimate? = nil, quotaHistory: [QuotaEstimate] = [], creditHistory: [QuotaEstimate] = [], onAnalysis: (() -> Void)? = nil, onRetry: (() -> Void)? = nil, onHideQuotaType: ((QuotaType) -> Void)? = nil, actionOwner: ObjectIdentifier? = nil) {
+    init(quota: Quota, compact: Bool = false, collapsible: Bool = false, defaultExpanded: Bool = false, sourceName: String = "", estimate: QuotaEstimate? = nil, deviceCounts: AccountDeviceCounts? = nil, onSwitch: (() -> Void)? = nil, onEstimate: ((String?) -> Void)? = nil, onCredits: (() -> Void)? = nil, creditEstimate: QuotaEstimate? = nil, quotaHistory: [QuotaEstimate] = [], creditHistory: [QuotaEstimate] = [], onAnalysis: (() -> Void)? = nil, onRetry: (() -> Void)? = nil, onHideQuotaType: ((QuotaType) -> Void)? = nil, actionOwner: ObjectIdentifier? = nil, actionModel: AppModel? = nil, tags: [AccountDeviceTags.Tag] = []) {
+        self.actionModel = actionModel; self.tags = tags
         self.actionOwner = actionOwner
         self.onHideQuotaType = onHideQuotaType
         self.defaultExpanded = defaultExpanded; self.onAnalysis = onAnalysis; self.onRetry = onRetry
@@ -2394,7 +2594,7 @@ struct QuotaCard: View, Equatable {
         if let age = quota.snapshotAge { text += "，" + staleLabel(age) }
         if !expanded && quota.provider == "codex" {
             if quota.presentationHiddenTypes?.contains("credits") != true { text += "，" + Format.creditBalance(quota.credits, estimate: bestCredit) }
-            if let bank = quota.bankReset { text += "，" + L("Bank Reset · {0} 次可用", bank.availableCount) }
+            if let bank = quota.bankReset { text += "，" + L("重置卡（Bank Reset） · {0} 次可用", bank.availableCount) }
         }
         text += expanded ? L("，折叠额度") : L("，展开额度")
         return text
@@ -2447,9 +2647,14 @@ struct QuotaCard: View, Equatable {
         }.buttonStyle(.plain)
     }
     @ViewBuilder private var deviceSummary: some View {
-        if let deviceCounts {
-            Text(deviceCounts.inlineSummary).font(AppFont.secondary).foregroundStyle(.secondary)
-                .monospacedDigit().help(deviceCounts.summary)
+        let limit = compact ? 1 : 2
+        if !tags.isEmpty {
+            HStack(spacing: 4) {
+                AccountDeviceTags(tags: Array(tags.prefix(limit)))
+                if tags.count > limit {
+                    Text("+\(tags.count - limit)").font(AppFont.caption).help(tags.dropFirst(limit).map { $0.name + " · " + AccountDeviceTags.label($0.state) }.joined(separator: "\n"))
+                }
+            }
         }
     }
     private func staleLabel(_ stamp: Double, now: Date = Date()) -> String { L("上次 {0}", Format.relative(Date(timeIntervalSince1970: stamp), now: now)) }
@@ -2459,11 +2664,17 @@ struct QuotaCard: View, Equatable {
         if let age = quota.snapshotAge { SurfaceTimeline(interval: 60) { context in Text(staleLabel(age, now: context.date)).font(AppFont.caption).foregroundStyle(quota.isStale ? Palette.warn : .secondary).help(Format.date(age)) } }
     }
     @ViewBuilder private var analysisButton: some View {
+        if let model = actionModel, let account = model.settings.accounts.first(where: { $0.key == quota.id }) {
+            Image(systemName: "ellipsis").accessibilityLabel(L("账户操作"))
+                .modifier(AccountCardActions(model: model, account: account, opensMainWindow: compact, quotaTypes: quota.quotaTypes, explicitMenu: true))
+        }
         if let onAnalysis { Button(L("查看分析"), systemImage: "arrow.up.right", action: onAnalysis).font(AppFont.caption).tint(.primary).fixedSize() }
     }
     private var fullCard: some View {
         Surface(spacing: compact ? 9 : 14, padding: compact ? 12 : 16, tint: Palette.category(quota.provider), minimumHeight: !isMeasurement && collapsible && !expanded ? collapsedHeight : nil) {
             cardHeader
+            QuotaFailureNotice(quota: quota, model: actionModel, retry: onRetry)
+            Group {
             if !expanded {
                 if quota.provider == "codex" {
                     FlowLayout(spacing: 12) {
@@ -2472,7 +2683,7 @@ struct QuotaCard: View, Equatable {
                                 .modifier(QuotaTypeMenu(type: quota.quotaTypes.first { $0.id == "credits" }, hide: onHideQuotaType))
                         }
                         // No Bank Reset object from the provider: say nothing rather than "— available".
-                        if let bank = quota.bankReset { Text(L("Bank Reset · {0} 次可用" , bank.availableCount)).font(AppFont.secondary).foregroundStyle(.secondary).monospacedDigit() }
+                        if let bank = quota.bankReset { Text(L("重置卡（Bank Reset） · {0} 次可用" , bank.availableCount)).font(AppFont.secondary).foregroundStyle(.secondary).monospacedDigit() }
                     }
                 }
                 balanceContent
@@ -2492,7 +2703,12 @@ struct QuotaCard: View, Equatable {
                     }
                 }
                 }
-                if quota.error != nil { HStack { Label(L("额度更新失败"), systemImage: "exclamationmark.triangle"); Spacer(); if let onRetry { Button(L("重试"), action: onRetry) } }.font(AppFont.secondary).foregroundStyle(Palette.warn) }
+                if !quota.groupsWindows && quota.windows.count > 2 {
+                    let low = quota.windows.dropFirst(2).contains { $0.usedPercent >= 70 }
+                    Text(L("+{0} 个窗口", quota.windows.count - 2)).font(AppFont.caption)
+                        .foregroundStyle(low ? Palette.warn : Color.secondary).padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
+                }
             }
             if expanded {
             balanceContent
@@ -2526,15 +2742,15 @@ struct QuotaCard: View, Equatable {
                 Divider().opacity(0.5)
                 DisclosureGroup {
                     if let credits = bank.credits { ForEach(credits) { credit in
-                        HStack { VStack(alignment: .leading, spacing: 3) { Text(credit.title ?? "Reset Credit").font(AppFont.secondary); Text(["available":L("可用"), "redeeming":L("处理中"), "redeemed":L("已使用"), "unknown":L("未知状态")][credit.status] ?? credit.status).font(AppFont.secondary).foregroundStyle(.secondary) }; Spacer(); Text(credit.expiresAt.map { L("到期 {0}" , Format.date($0)) } ?? L("无到期时间")).font(AppFont.secondary).foregroundStyle(.secondary) }
+                        HStack { VStack(alignment: .leading, spacing: 3) { Text(credit.title ?? L("重置卡")).font(AppFont.secondary); Text(["available":L("可用"), "redeeming":L("处理中"), "redeemed":L("已使用"), "unknown":L("未知状态")][credit.status] ?? credit.status).font(AppFont.secondary).foregroundStyle(.secondary) }; Spacer(); Text(credit.expiresAt.map { L("到期 {0}" , Format.date($0)) } ?? L("无到期时间")).font(AppFont.secondary).foregroundStyle(.secondary) }
                     } }
                 } label: {
-                    HStack { Image(systemName: "rectangle.stack").foregroundStyle(.secondary); Text("Bank Reset"); Spacer(); Text(L("{0} 次可用" , bank.availableCount)).foregroundStyle(Color.primary) }.font(.system(size: DesignTokens.fontSecondary, weight: DesignTokens.weightMedium))
+                    HStack { Image(systemName: "rectangle.stack").foregroundStyle(.secondary); Text(L("重置卡（Bank Reset）")).help(L("可在服务商处使用重置卡，提前恢复符合条件的额度。")); Spacer(); Text(L("{0} 次可用" , bank.availableCount)).foregroundStyle(Color.primary) }.font(.system(size: DesignTokens.fontSecondary, weight: DesignTokens.weightMedium))
                 }.tint(.primary)
             }
-            if let error = quota.error {
-                if expanded { HStack(alignment: .top) { ErrorNotice(message: error, context: L("额度查询失败")); if let onRetry { Button(L("重试"), action: onRetry) } } }
             }
+            }.opacity(quota.queryFailure == nil ? 1 : 0.55)
+            if expanded {
             if quota.updatedAt > 0 || onAnalysis != nil {
                 ViewThatFits(in: .horizontal) {
                     HStack { quotaTimestamp; Spacer(minLength: 8); analysisButton }
@@ -2642,9 +2858,6 @@ struct ServerCard: View, Equatable {
     private var fullCard: some View {
         Surface(spacing: 8, padding: 12) {
             HStack(spacing: 8) {
-            DisclosureGroup(isExpanded: $expanded) {
-                EmptyView()
-            } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "server.rack").font(.system(size: DesignTokens.fontPanelTitle)).foregroundStyle(Palette.accent)
                     VStack(alignment: .leading, spacing: 4) {
@@ -2653,7 +2866,6 @@ struct ServerCard: View, Equatable {
                     }
                     Spacer(minLength: 0)
                 }
-            }
                 cardActions
             }
             // The panel is too narrow to share the row with the actions.
@@ -2661,6 +2873,13 @@ struct ServerCard: View, Equatable {
             if !expanded { reason }
             ServerResourceSummary(host: host, sample: result?.sample, trend: trend, expanded: expanded)
                 .opacity(host.enabled ? 1 : 0.65)
+            Button { withMotion(.expand) { expanded.toggle() } } label: {
+                HStack {
+                    Label(L("设备明细"), systemImage: expanded ? "chevron.down" : "chevron.right").fixedSize()
+                    Spacer(minLength: 4)
+                    if let sample = result?.sample { foldedFacts(sample) }
+                }.font(AppFont.secondary).contentShape(Rectangle())
+            }.buttonStyle(.plain)
             if expanded {
                 if let sample = result?.sample {
                     VStack(alignment: .leading, spacing: 16) {
@@ -2681,13 +2900,6 @@ struct ServerCard: View, Equatable {
                                 metricRow(L("可用"), Format.bytes(m.available)); if host.shows("memoryCache") { metricRow(L("缓存 / Buffer"), "\(Format.bytes(m.cached)) / \(Format.bytes(m.buffers))") }
                                 if host.shows("swap") { metricRow("Swap", "\(Format.bytes(m.swapUsed)) / \(Format.bytes(m.swapTotal))"); ResourceBar(percent: Format.capacityPercent(m.swapUsed, m.swapTotal)) }
                             } label: { MetricHeading(icon: "memorychip", title: L("内存明细"), value: "") }
-                        }
-                        if host.shows("gpuThermals") {
-                            ForEach(host.selectedDevices("gpu", sample.gpu)) { gpu in
-                                LazyMetricDisclosure(key: metricKey("gpu:" + gpu.id)) {
-                                    metricRow(L("温度 / 功耗"), "\(gpu.temperature.map { String(format: "%.0f°C", $0) } ?? "—") / \(gpu.powerWatts.map { String(format: "%.1f W", $0) } ?? "—")")
-                                } label: { MetricHeading(icon: "rectangle.3.group", title: L("GPU {0} 明细" , gpu.id), value: "") }
-                            }
                         }
                         if host.metrics.contains("filesystems"), let rows = sample.filesystems {
                             let filesystems = host.selectedDevices("filesystems", rows)
@@ -2723,10 +2935,26 @@ struct ServerCard: View, Equatable {
                 } else if host.enabled { Text(L(result?.error == nil ? L("等待首次采样") : L("连接失败"))).font(AppFont.secondary).foregroundStyle(.secondary).padding(.top, 10) }
                 if let error = result?.error { ErrorNotice(message: error).font(AppFont.secondary).foregroundStyle(Palette.warn).padding(.top, 6) }
             }
-            HStack {
-                Text(L("采样 ") + (result?.sample.map { Format.date($0.timestamp) } ?? "—") + (host.enabled ? "" : L(" · 已暂停，保留旧读数")))
-                Spacer()
-            }.font(AppFont.secondary).foregroundStyle(.secondary)
+            if !host.enabled, let sample = result?.sample {
+                Text(L("采样 ") + Format.date(sample.timestamp) + L(" · 已暂停，保留旧读数")).font(AppFont.secondary).foregroundStyle(.secondary)
+            }
+        }
+    }
+    private func foldedFacts(_ sample: MetricSample) -> some View {
+        var alerts: [String] = []
+        if host.metrics.contains("gpu"), host.shows("gpuThermals"), let peak = host.selectedDevices("gpu", sample.gpu).compactMap(\.temperature).max(), peak >= 85 { alerts.append(String(format: "GPU %.0f°C", peak)) }
+        if host.metrics.contains("memory"), host.shows("swap"), let m = sample.memory, let percent = Format.capacityPercent(m.swapUsed,m.swapTotal), percent >= 80 { alerts.append(String(format: "Swap %.0f%%", percent)) }
+        if host.metrics.contains("filesystems"), host.shows("inodes"), host.selectedDevices("filesystems", sample.filesystems).contains(where: { fs in
+            guard let total = fs.inodes, total > 0, let free = fs.inodesFree else { return false }
+            return free <= total * 0.1
+        }) { alerts.append("inode ≥ 90%") }
+        if host.metrics.contains("network"), host.shows("networkErrors"), host.selectedDevices("network", sample.network).contains(where: { ($0.rxDrops ?? 0) > 0 || ($0.txDrops ?? 0) > 0 }) { alerts.append(L("丢包")) }
+        return FlowLayout(spacing: 5) {
+            if let load = sample.load.first { Text(L("负载 {0}", String(format: "%.2f", load))).foregroundStyle(.secondary) }
+            if host.shows("uptime"), let uptime = sample.uptime { Text(L("连续运行 ") + Format.uptime(uptime)).foregroundStyle(.secondary) }
+            ForEach(alerts, id: \.self) { alert in
+                Text(alert).foregroundStyle(Palette.warn).padding(.horizontal, 6).padding(.vertical, 2).background(Palette.warn.opacity(0.1), in: Capsule())
+            }
         }
     }
     private func status(at date: Date) -> String {
@@ -2861,9 +3089,6 @@ struct ServerResourceSummary: View {
                 HStack(spacing: 14) { missingResources }
                 VStack(alignment: .leading, spacing: 4) { missingResources }
             }.font(AppFont.caption).foregroundStyle(.secondary)
-            if expanded, host.shows("uptime") {
-                Text(L("连续运行 ") + Format.uptime(sample?.uptime)).font(AppFont.secondary).monospacedDigit().foregroundStyle(.secondary)
-            }
         }.frame(maxWidth: .infinity, alignment: .leading)
         .overlayPreferenceValue(VRAMSegmentAnchorsKey.self) { anchors in
             if let active = activeVRAMHover, let anchor = anchors[active], let detail = breakdown?.byUser[active.userID] {
@@ -2898,6 +3123,12 @@ struct ServerResourceSummary: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text("GPU " + gpu.id).fontWeight(.medium).fixedSize()
                         Text(gpu.name ?? "—").foregroundStyle(.secondary).lineLimit(1).help(gpu.name ?? "—")
+                        if host.shows("gpuThermals") {
+                            let temp = gpu.temperature.map { String(format: "%.0f°C", $0) }
+                            let power = gpu.powerWatts.map { String(format: "%.0f W", $0) }
+                            Text([temp,power].compactMap { $0 }.joined(separator: " · ")).font(AppFont.caption).fixedSize()
+                                .foregroundStyle((gpu.temperature ?? 0) >= 85 ? Color.red : Color.secondary)
+                        }
                         if single, gpuTrend.hasLine {
                             Spacer(minLength: 0)
                             // The line sits on the text line, so the header keeps its height; the end labels hang below it.
@@ -3452,10 +3683,20 @@ struct AccountCardActions: ViewModifier {
     /// Panel cards also offer the jump to the same account in the main window.
     var opensMainWindow = false
     var quotaTypes: [QuotaType] = []
+    var explicitMenu = false
     @State private var deleting = false
     @State private var failure: String?
     func body(content: Content) -> some View {
-        content.contextMenu {
+        Group {
+            if explicitMenu { Menu { actions } label: { content }.menuStyle(.borderlessButton).fixedSize().help(L("账户操作")) }
+            else { content.contextMenu { actions } }
+        }.sheet(isPresented: $deleting) { DeleteArchivedAccountView(model: model, account: account) }
+        .alert(L("保存失败"), isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+            Button(L("关闭")) { failure = nil }
+        } message: { Text(failure ?? "") }
+    }
+    @ViewBuilder private var actions: some View {
+            Button(L("账户设置")) { model.openSettings(.init(provider: account.provider, accountKey: account.key, section: "accounts")) }
             if opensMainWindow {
                 Button(L("在主窗口中查看")) { model.showAccount(account.key) }
                 Divider()
@@ -3469,10 +3710,6 @@ struct AccountCardActions: ViewModifier {
             }
             Button(L("归档账户")) { archive() }
             Button(L("删除账户"), role: .destructive) { deleting = true }
-        }.sheet(isPresented: $deleting) { DeleteArchivedAccountView(model: model, account: account) }
-        .alert(L("保存失败"), isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
-            Button(L("关闭")) { failure = nil }
-        } message: { Text(failure ?? "") }
     }
     private func hide(_ type: QuotaType) {
         Task { if !(await model.setQuotaTypeVisible(type, visible: false)) { failure = model.message ?? L("保存失败") } }

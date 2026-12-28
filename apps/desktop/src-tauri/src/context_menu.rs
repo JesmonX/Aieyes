@@ -14,11 +14,8 @@ pub(crate) fn entries(pet: bool, visible: bool, can_hide: bool, sampling: bool) 
             enabled,
         })
     };
-    add(
-        if pet { "打开面板" } else { "打开详情" },
-        if pet { "open-panel" } else { "open" },
-        true,
-    );
+    add("打开悬浮面板", "open-panel", true);
+    add("打开主窗口", "open", true);
     add("设置…", "settings", true);
     if pet {
         add("桌宠设置", "pet-settings", true);
@@ -28,7 +25,9 @@ pub(crate) fn entries(pet: bool, visible: bool, can_hide: bool, sampling: bool) 
     add("", "separator", true);
     add("检查更新", "check-updates", true);
     add(
-        if visible {
+        if visible && !can_hide {
+            "隐藏桌宠（无系统托盘）"
+        } else if visible {
             "隐藏桌宠"
         } else {
             "显示桌宠"
@@ -53,6 +52,7 @@ mod tests {
             pet.iter().map(|e| e.action).collect::<Vec<_>>(),
             [
                 "open-panel",
+                "open",
                 "settings",
                 "pet-settings",
                 "separator",
@@ -71,10 +71,12 @@ mod tests {
                 .enabled
         );
         assert!(pet_without_tray.last().unwrap().enabled);
-        assert_eq!(entries(false, true, true, false)[4].action, "hide");
-        assert_eq!(entries(true, false, false, false)[5].action, "hide");
+        assert_eq!(entries(false, true, true, false)[5].action, "hide");
+        assert_eq!(entries(true, false, false, false)[6].action, "hide");
         let tray = entries(false, false, false, true);
-        assert_eq!(tray[2].action, "sampling");
+        assert_eq!(&tray[..2], &pet[..2]);
+        assert_eq!(tray[3].action, "sampling");
+        assert_eq!(pet_without_tray[6].label, "隐藏桌宠（无系统托盘）");
         assert_eq!(
             tray.iter().find(|e| e.action == "hide").unwrap().label,
             "显示桌宠"

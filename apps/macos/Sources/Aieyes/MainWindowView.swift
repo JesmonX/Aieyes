@@ -1,6 +1,57 @@
 import SwiftUI
 import AppKit
 
+/// The application has one retained main window. Present sign-in there, not inside an
+/// auto-closing panel or status popover, so the normal draft and close guards still apply.
+@MainActor final class WorkspaceSheets: ObservableObject {
+    static let shared = WorkspaceSheets()
+    enum Request: Identifiable {
+        case shortcuts, login(AgentAccount, AgentSource?)
+        var id: String {
+            switch self {
+            case .shortcuts: return "shortcuts"
+            case .login(let account, _): return "login:" + account.key
+            }
+        }
+    }
+    var prepareWindow: (() -> Bool)?
+    @Published var request: Request?
+    func present(_ next: Request) {
+        guard prepareWindow?() == true, request == nil else { return }
+        request = next
+    }
+}
+
+private struct KeyboardShortcutsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("aieyes.language") private var language = "zh-CN"
+    var body: some View {
+        let _ = language
+        VStack(alignment: .leading, spacing: DesignTokens.spaceCardContent) {
+            Text(L("键盘快捷键")).font(AppFont.title)
+            shortcut(L("总览"), "⌘1")
+            shortcut(L("用量分析"), "⌘2")
+            shortcut(L("服务器"), "⌘3")
+            shortcut(L("会话"), "⌘4")
+            Divider()
+            shortcut(L("刷新本页"), "⌘R")
+            shortcut(L("设置…"), "⌘,")
+            shortcut(L("键盘快捷键"), "⌘/")
+            shortcut(L("关闭窗口"), "⌘W")
+            shortcut(L("退出 Aieyes"), "⌘Q")
+            HStack { Spacer(); Button(L("完成")) { dismiss() }.keyboardShortcut(.defaultAction) }
+        }.padding(DesignTokens.contentPadding).frame(width: 360).onExitCommand { dismiss() }
+    }
+    private func shortcut(_ action: String, _ keys: String) -> some View {
+        HStack {
+            Text(action).font(AppFont.secondary)
+            Spacer()
+            Text(verbatim: keys).font(AppFont.secondary.monospaced()).padding(.horizontal, 8).padding(.vertical, 2)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: DesignTokens.radiusBadge))
+        }.accessibilityElement(children: .combine)
+    }
+}
+
 /// A single retained workspace; changing pages does not tear down editors or scroll views.
 struct MainWindowView: View {
     let model: AppModel
@@ -16,11 +67,12 @@ struct MainWindowView: View {
     @State private var guideActive = false
     @State private var settingsQuery = ""
     @State private var sidebarReady = false
-    // Both controls and native split-view changes share the persisted visibility.
+    @ObservedObject private var sheets = WorkspaceSheets.shared
+    // The toolbar and native split-view changes share the persisted visibility.
     private var columnVisibility: Binding<NavigationSplitViewVisibility> {
         Binding(get: { collapsed ? .detailOnly : .all }, set: { proposed in
             // AppKit proposes .all while attaching a new split view, even when the
-            // saved binding is .detailOnly. Restoration is owned by the two buttons;
+            // saved binding is .detailOnly. Restoration is owned by the toolbar;
             // native collapse gestures can still persist the hidden state.
             if sidebarReady && proposed == .detailOnly { collapsed = true }
         })
@@ -39,7 +91,7 @@ struct MainWindowView: View {
         NavigationSplitView(columnVisibility: columnVisibility) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Button(action: toggleSidebar) { BrandMark().frame(width: 30, height: 30).frame(width: 34, height: 34).contentShape(Rectangle()) }.buttonStyle(.plain).help(collapsed ? L("展开导航") : L("收起导航")).accessibilityLabel(collapsed ? L("展开导航") : L("收起导航")).accessibilityValue(collapsed ? L("已收起") : L("已展开")).accessibilityIdentifier("main.sidebarEyeToggle")
+                    BrandMark().frame(width: 30, height: 30).frame(width: 34, height: 34).accessibilityHidden(true)
                     Text("Aieyes").font(AppFont.title); Spacer()
                 }.padding(.horizontal, 12).padding(.top, 18)
                 SearchField(prompt: L("搜索设置"), text: $settingsQuery, onSubmit: { if let first = SettingsIndex.search(settingsQuery).first { open(first) } }).padding(.horizontal, 12).accessibilityIdentifier("main.settingsSearch")
@@ -103,6 +155,19 @@ struct MainWindowView: View {
         .frame(minWidth: 760, minHeight: 480).aieyesAccent()
         .background(WindowPageTitle(title:title + " — Aieyes"))
         .background(WhatsNewPresenter(service: model.outbound))
+        .sheet(item: $sheets.request) { request in
+            switch request {
+            case .shortcuts: KeyboardShortcutsSheet()
+            case .login(let account, let source):
+                if let source, account.provider == "antigravity", source.agyHomeId == nil, source.accountId == account.id {
+                    AntigravityLoginView(model: model, source: source)
+                } else {
+                    AccountConnectionView(model: model, account: account, initialSourceID: source?.id, intent: "login") { _ in
+                        Task { await model.refreshQuotas(accountID: account.id) }
+                    }
+                }
+            }
+        }
         .environment(\.workspaceCardColumns, workspaceWidth >= 1800 ? 4 : workspaceWidth >= 1390 ? 3 : workspaceWidth >= 974 ? 2 : 1)
         .background { GeometryReader { geometry in Color.clear.onChange(of: geometry.size.width, initial: true) { _, width in workspaceWidth = width } } }
         .task { await Task.yield(); sidebarReady = true }

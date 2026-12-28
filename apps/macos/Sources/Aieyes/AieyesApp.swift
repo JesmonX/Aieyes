@@ -31,6 +31,7 @@ struct AieyesCommands: Commands {
             Divider()
         }
         CommandGroup(replacing: .help) {
+            Button(L("键盘快捷键")) { WorkspaceSheets.shared.present(.shortcuts) }.keyboardShortcut("/")
             Button(L("配置向导")) { delegate.menuShowPage("setup") }
             if ReleaseNotes.bundled != nil { Button(L("查看本次更新")) { delegate.menuWhatsNew() } }
             Divider()
@@ -95,6 +96,12 @@ struct AieyesCommands: Commands {
         }
         AppUpdater.shared.finishedInstallationAttempt = { [weak self] in Task { _ = await EngineClient.coordinateUpdate("operations.resume"); self?.model.installingUpdate = false } }
         AppUpdater.shared.start()
+        WorkspaceSheets.shared.prepareWindow = { [weak self] in
+            guard let self else { return false }
+            // Bring an existing editor forward instead of replacing its draft with another sheet.
+            self.openDetail()
+            return self.detailWindow?.attachedSheet == nil
+        }
         model.showSettings = { [weak self] in self?.openSettings() }
         model.showDetailPage = { [weak self] page in self?.openDetail(page: page) }
         model.$settingsLoaded.filter { $0 }.prefix(1).sink { [weak self] _ in
@@ -220,9 +227,20 @@ struct AieyesCommands: Commands {
             }
             guard self.popover.isShown else { return event }
             if event.type == .keyDown {
-                if event.keyCode == 53, event.window === self.popover.contentViewController?.view.window { self.popover.performClose(nil); return nil }
+                if event.window === self.popover.contentViewController?.view.window {
+                    if event.keyCode == 53 { self.popover.performClose(nil); return nil }
+                    if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command {
+                        switch event.charactersIgnoringModifiers {
+                        case "r": self.menuRefresh(); return nil
+                        case "/": WorkspaceSheets.shared.present(.shortcuts); return nil
+                        default: break
+                        }
+                    }
+                }
             } else if let window = event.window,
                       window !== self.popover.contentViewController?.view.window,
+                      window.parent !== self.popover.contentViewController?.view.window,
+                      window.sheetParent !== self.popover.contentViewController?.view.window,
                       window !== self.statusItem.button?.window,
                       window !== self.petWindow?.window,
                       window.level.rawValue < NSWindow.Level.popUpMenu.rawValue {
@@ -262,6 +280,7 @@ struct AieyesCommands: Commands {
             for (title, action) in NativeContextMenu.entries(pet: false, visible: visible, sampling: !model.runningEstimates.isEmpty) {
                 if action == "separator" { menu.addItem(.separator()); continue }
                 let selector: Selector = switch action {
+                case "open-panel": #selector(showPopover)
                 case "open": #selector(detailAction)
                 case "settings": #selector(settingsAction)
                 case "sampling": #selector(samplingAction)
@@ -283,7 +302,7 @@ struct AieyesCommands: Commands {
         (popover.contentViewController as? PanelContainer)?.prepare(size: size)
         popover.contentSize = size
     }
-    private func showPopover() {
+    @objc private func showPopover() {
         closeOrbitPopover(.panelOpened)
         guard let button = statusItem.button else { return }
         preparePopover(screen: button.window?.screen)
@@ -417,7 +436,9 @@ struct AieyesCommands: Commands {
     func menuShowPage(_ page: String) { openDetail(page: page) }
     func menuWhatsNew() { model.openWhatsNew() }
     func menuRefresh() {
-        if model.detailPage == "servers" { refreshVisibleServers() } else { Task { await model.scan() } }
+        let panel = popover.isShown && popover.contentViewController?.view.window?.isKeyWindow == true
+        let page = panel ? (UserDefaults.standard.string(forKey: NativePanelKey.panelPage.rawValue) ?? "agent") : model.detailPage
+        model.refreshPage(page, compact: panel)
     }
     private func refreshVisibleServers() {
         let ids = model.detailPage == "servers" ? model.serverRefreshTargets(compact: false) : nil
@@ -506,11 +527,27 @@ struct AieyesCommands: Commands {
         item.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: L("刷新选项"))
         return item
     }
-    private func refreshTitles() -> [String] { [L("同步记录"), L("刷新额度"), L("同步价格"), L("刷新服务器")] }
-    @objc private func toolbarRefresh(_ sender: NSMenuItem) { Task { switch sender.tag { case 0: await model.scan(); case 1: await model.refreshQuotas(); case 2: await model.syncPrices(); default: refreshVisibleServers() } } }
+    private func refreshTitles() -> [String] { [L("刷新本页"), L("同步记录"), L("刷新额度"), L("同步价格"), L("刷新服务器")] }
+    @objc private func toolbarRefresh(_ sender: NSMenuItem) {
+        switch sender.tag {
+        case 0: model.refreshPage(model.detailPage, compact: false)
+        case 1: Task { await model.scan() }
+        case 2: Task { await model.refreshQuotas() }
+        case 3: Task { await model.syncPrices() }
+        case 4: refreshVisibleServers()
+        default: break
+        }
+    }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         guard item.action == #selector(toolbarRefresh(_:)) else { return true }
-        switch item.tag { case 1: return !model.quotaBusy; case 3: return !model.hostRefreshBusy() && (model.detailPage != "servers" || !model.serverRefreshTargets(compact: false).isEmpty); default: return !model.busy }
+        switch item.tag {
+        case 0: return model.canRefreshPage(model.detailPage, compact: false)
+        case 1: return !model.busy
+        case 2: return !model.quotaBusy && model.hasQuotaAccounts
+        case 3: return !model.busy && !model.quotaBusy
+        case 4: return !model.hostRefreshBusy() && (model.detailPage != "servers" || !model.serverRefreshTargets(compact: false).isEmpty)
+        default: return false
+        }
     }
     private func openSettings() {
         openDetail(page: "settings")
@@ -1065,7 +1102,7 @@ struct AieyesCommands: Commands {
             try await capture(RootView(model: model, compact: false, page: "analysis"), size: NSSize(width: 760, height: 480), dark: false, to: root.appendingPathComponent("filter-restored.png"))
             if let quota = model.dashboard.quotas.first {
                 for dark in [false, true] {
-                    try await capture(QuotaCard(quota: quota, deviceCounts: model.accountDeviceCounts(quota.id), onSwitch: {}), size: NSSize(width: 340, height: 450), dark: dark, to: root.appendingPathComponent("quota-device-counts-\(dark ? "dark" : "light").png"))
+                    try await capture(AccountObservedQuota(model: model, quota: quota, collapsible: false), size: NSSize(width: 340, height: 450), dark: dark, to: root.appendingPathComponent("quota-device-counts-\(dark ? "dark" : "light").png"))
                 }
                 try await capture(QuotaCard(quota: quota), size: NSSize(width: 420, height: 450), dark: false, to: root.appendingPathComponent("single-quota.png"))
             }

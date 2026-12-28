@@ -13,7 +13,7 @@
 .quota-rings { display:grid; gap:8px 4px; grid-auto-flow:dense; align-items:start; min-width:0; }
 .quota-rings[data-style=dial] { grid-template-columns:repeat(auto-fill,minmax(96px,1fr)); }
 .quota-rings[data-style=tile] { grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr)); gap:8px; }
-.panel-body .quota-rings[data-style=tile] { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.panel-body .quota-rings[data-style=tile] { grid-template-columns:repeat(auto-fill,minmax(min(100%,180px),1fr)); }
 /* The open account's full card spans the row after its tile; dense flow back-fills the tile's row. */
 .quota-rings > [data-ring-detail] { grid-column:1 / -1; margin:0; background:color-mix(in srgb,var(--category) 8%,var(--card-fill)); border:1px solid color-mix(in srgb,var(--category) 26%,var(--card-border)); }
 .quota-rings > [data-ring-detail] .quota-disclosure > summary { cursor:pointer; }

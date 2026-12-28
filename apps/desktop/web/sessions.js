@@ -8,7 +8,7 @@
   const escape = (value) => window.AieyesUI.escapeHTML(value);
   let latest = null, byId = new Map(), numberLocale, exactNumbers;
   function exact(value) {
-    if (numberLocale !== AieyesI18n.locale) {
+    if (!exactNumbers || numberLocale !== AieyesI18n.locale) {
       numberLocale = AieyesI18n.locale;
       exactNumbers = new Intl.NumberFormat(numberLocale, { maximumFractionDigits: 0 });
     }
@@ -21,16 +21,16 @@
     const active = activePhases.includes(s.phase),end = s.turnEndedAt > 0 ? s.turnEndedAt : active ? now : null;
     return end != null && end >= s.turnStartedAt ? (end - s.turnStartedAt) / 1000 : null;
   };
-  const elapsedText = (seconds) => {const total = Math.floor(seconds);return total < 3600 ? `${Math.floor(total / 60)}m${String(total % 60).padStart(2, '0')}s` : `${Math.floor(total / 3600)}h${String(Math.floor(total % 3600 / 60)).padStart(2, '0')}m`;};
+  const elapsedText = (seconds) => {const total = Math.floor(seconds);return total < 3600 ? `${Math.floor(total / 60)}m${String(total % 60).padStart(2, '0')}s` : `${exact(Math.floor(total / 3600))}h${String(Math.floor(total % 3600 / 60)).padStart(2, '0')}m`;};
   const project = (s) => {const name = String(s.workspace ?? '').replace(/[\\/]+$/, '').split(/[\\/]/).pop();return name || null;};
   const updatedTime = (s) => Number.isFinite(s.updatedAt) ? new Date(s.updatedAt * 1000).toLocaleTimeString(AieyesI18n.locale, { hour: '2-digit', minute: '2-digit', ...AieyesI18n.clock }) : '—';
   const updatedText = (s) => AieyesI18n.t("最后更新 {0}", updatedTime(s));
   const identity = (s) => typeof s.nativeSession === 'string' && s.nativeSession ? s.nativeSession.slice(-8) : null;
-  const rateText = (n) => Number.isFinite(n) && n > 0 ? (n < 1 ? '<1' : Math.round(n)) + ' tok/s' : null;
+  const rateText = (n) => Number.isFinite(n) && n > 0 ? (n < 1 ? '<1' : exact(n)) + ' tok/s' : null;
   // Unknown parts are omitted, never shown as zero.
   const usageText = (s) => {
     const u = s.usage;if (!u) return '';
-    const format = (n) => typeof compact === 'function' ? compact(n) : String(n);
+    const format = (n) => typeof compact === 'function' ? compact(n).replace(/^\d{4,}/, exact) : exact(n);
     const rate = rateText(u.outputTokensPerSecond),measured = rateText(u.measuredOutputTokensPerSecond);
     return [AieyesI18n.t("会话 {0}", format(u.sessionTokens)), u.turnTokens != null ? AieyesI18n.t("本轮 {0} Token", format(u.turnTokens)) : null, rate || (measured ? AieyesI18n.t("部分 {0}", measured) : null)].filter(Boolean).join(' · ');
   };
@@ -40,7 +40,7 @@
     const lines = [AieyesI18n.t("会话累计 {0} Token", exact(u.sessionTokens))];
     if (u.session) lines.push(components(u.session));
     if (u.turnTokens != null) {lines.push(AieyesI18n.t("本轮累计 {0} Token", exact(u.turnTokens)));if (u.turn) lines.push(components(u.turn));}
-    if (s.subagentCount > 0) lines.push(AieyesI18n.t("含 {0} 个子 Agent；本轮包含子 Agent 在此轮期间的用量", s.subagentCount));
+    if (s.subagentCount > 0) lines.push(AieyesI18n.t("含 {0} 个子 Agent；本轮包含子 Agent 在此轮期间的用量", exact(s.subagentCount)));
     lines.push(AieyesI18n.t("输出 Token ÷ 模型请求耗时（含首字等待，不含工具执行和用户等待）"));
     if (rateText(u.measuredOutputTokensPerSecond) && u.turnOutputTokens > 0 && Number.isFinite(u.timedOutputTokens)) lines.push(AieyesI18n.t("部分测速：覆盖本轮 {0}% 的输出 Token；其余输出缺少完整的请求计时", exact(Math.min(100, u.timedOutputTokens / u.turnOutputTokens * 100))));
     else if (!rateText(u.outputTokensPerSecond)) lines.push(AieyesI18n.t("此轮尚无完整的请求计时，暂不显示整轮速度"));
@@ -48,11 +48,76 @@
     return lines.join('\n');
   };
   // Rows without a Token record show nothing rather than a placeholder line.
-  const usageHTML = (s) => usageText(s) ? `<small class="session-usage" title="${escape(usageHelp(s))}">${escape(usageText(s))}</small>` : '';
+  const usageHTML = (s) => {
+    const text = usageText(s);
+    if (!text) return '';
+    return `<small class="session-usage" title="${escape(usageHelp(s))}">${escape(text)}<button type="button" class="session-usage-info" data-usage-session="${escape(s.id)}" title="" aria-label="${escape(AieyesI18n.t("Token 明细与测速说明"))}" aria-expanded="false"></button></small>`;
+  };
+  const sshHTML = (s) => s.machineId && s.machineId !== 'local' && !canFocus(s)
+    ? `<span class="session-ssh-badge" title="${escape(AieyesI18n.t("远程会话请在对应主机终端查看"))}">${escape(AieyesI18n.t("SSH · 仅监控"))}</span>` : '';
+
+  // Keep the popover outside scrolling rows. Status snapshots can replace its trigger while open.
+  let usagePopover = null;
+  function closeUsage() {
+    if (!usagePopover) return;
+    const { button, panel, observer } = usagePopover;
+    usagePopover = null;
+    observer.disconnect();
+    button.setAttribute('aria-expanded', 'false');
+    button.removeAttribute('aria-describedby');
+    panel.remove();
+  }
+  function positionUsage() {
+    if (!usagePopover) return;
+    const { panel, scope, observer } = usagePopover;
+    let { button } = usagePopover;
+    if (!button.isConnected) {
+      const next = scope.querySelector(`[data-usage-session="${CSS.escape(button.dataset.usageSession)}"]`);
+      if (!next) return closeUsage();
+      observer.disconnect();
+      usagePopover.button = button = next;
+      observer.observe(button);
+    }
+    if (!button.getClientRects().length) return closeUsage();
+    const usage = button.closest('.session-usage');
+    const text = usage.title || usage.dataset.hint;
+    if (panel.textContent !== text) panel.textContent = text;
+    button.setAttribute('aria-expanded', 'true');
+    button.setAttribute('aria-describedby', panel.id);
+    const rect = button.getBoundingClientRect(), gap = 8;
+    const left = Math.min(rect.left, innerWidth - panel.offsetWidth - gap);
+    const top = rect.bottom + gap + panel.offsetHeight <= innerHeight - gap ? rect.bottom + gap : rect.top - panel.offsetHeight - gap;
+    panel.style.left = `${Math.max(gap, left)}px`;
+    panel.style.top = `${Math.max(gap, top)}px`;
+  }
+  function toggleUsage(button) {
+    const same = usagePopover?.button === button;
+    closeUsage();
+    if (same) return;
+    window.AieyesHint?.hide();
+    const panel = document.createElement('div');
+    panel.id = 'session-usage-popover';
+    panel.setAttribute('role', 'note');
+    if (panel.showPopover) panel.popover = 'manual';
+    document.body.append(panel);
+    panel.showPopover?.();
+    const scope = button.closest('.session-page, #session-list, #orbit-session-list') || document;
+    const observer = new ResizeObserver(positionUsage);
+    usagePopover = { button, panel, scope, observer };
+    observer.observe(button);
+    positionUsage();
+  }
+  function dismissOutside(event) {
+    if (usagePopover && !usagePopover.panel.contains(event.target) && !usagePopover.button.contains(event.target)) closeUsage();
+  }
+  document.addEventListener('pointerdown', dismissOutside, true);
+  document.addEventListener('focusin', dismissOutside);
+  document.addEventListener('scroll', dismissOutside, true);
+  window.addEventListener('resize', positionUsage);
   // A session waiting for input has waited since its last update.
   const waited = (s, now = Date.now()) => s.phase === 'needsInput' && Number.isFinite(s.updatedAt) && s.updatedAt > 0 ? Math.max(0, now / 1000 - s.updatedAt) : null;
   // Waiting time reads in whole units, as on macOS (Format.waited): seconds, then minutes, then hours.
-  const waitedAmount = (seconds) => seconds < 60 ? AieyesI18n.t("{0} 秒", Math.floor(seconds)) : seconds < 3600 ? AieyesI18n.t("{0} 分钟", Math.floor(seconds / 60)) : AieyesI18n.t("{0} 小时", Math.floor(seconds / 3600));
+  const waitedAmount = (seconds) => seconds < 60 ? AieyesI18n.t("{0} 秒", Math.floor(seconds)) : seconds < 3600 ? AieyesI18n.t("{0} 分钟", Math.floor(seconds / 60)) : AieyesI18n.t("{0} 小时", exact(Math.floor(seconds / 3600)));
   const waitedText = (s, now) => {const seconds = waited(s, now);return seconds == null ? '' : AieyesI18n.t("已等待 {0}", waitedAmount(Math.max(0, seconds)));};
   const detailText = (s, now) => {const time = elapsed(s, now);return [project(s), identity(s) ? '#' + identity(s) : null, time == null ? null : AieyesI18n.t("本轮 {0}", elapsedText(time))].filter(Boolean).concat(time == null ? [updatedText(s)] : []).join(' · ');};
   const threadLink = (s) => s.machineId === 'local' && (s.provider === 'chatgpt-work' || s.provider === 'codex' && ['codex_desktop', 'codex_work_desktop'].includes(s.client)) && typeof s.nativeSession === 'string' && /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(s.nativeSession) ? 'codex://threads/' + s.nativeSession : null;
@@ -82,9 +147,27 @@
     const message = focusMessages[result?.outcome] ?? focusMessages.failed;
     if (typeof notify === 'function') notify(AieyesI18n.t(message, result?.name || AieyesI18n.t("会话所在应用")), ['session', 'pane', 'tab', 'window', 'application', 'requested'].includes(result?.outcome) ? 'info' : 'error');
   }
-  document.addEventListener('click', (event) => {const row = event.target instanceof Element ? event.target.closest('[data-focus-session]') : null;if (row) void focusSession(row.dataset.focusSession);});
-  document.addEventListener('keydown', (event) => {const row = event.target instanceof Element ? event.target.closest('[data-focus-session]') : null;if (row && (event.key === 'Enter' || event.key === ' ')) {event.preventDefault();void focusSession(row.dataset.focusSession);}});
-  globalThis.AieyesSessions = { visibility() {if (latest) renderLiveSessions(latest);}, tick, elapsed, elapsedText, detailText, usageText, usageHelp, usageHTML, identity, canFocus, focusHelp, focusLabel, threadLink, focusSession, phaseLabel, phaseKey, updatedText, updatedTime, waited, waitedText, project, active: (phase) => activePhases.includes(phase), session: id => byId.get(id), snapshot: () => latest };
+  document.addEventListener('click', (event) => {
+    if (!(event.target instanceof Element)) return;
+    const info = event.target.closest('[data-usage-session]');
+    if (info) return toggleUsage(info);
+    const row = event.target.closest('[data-focus-session]') || event.target.closest('#session-list .live-row[data-focusable]')?.querySelector('[data-focus-session]');
+    if (row) void focusSession(row.dataset.focusSession);
+  });
+  document.addEventListener('keydown', (event) => {
+    if (usagePopover && event.key === 'Escape' && !event.isComposing && !event.defaultPrevented) {
+      event.preventDefault();
+      const { button } = usagePopover;
+      closeUsage();
+      button.focus({ preventScroll: true });
+      return;
+    }
+    // Native buttons handle Enter/Space themselves, including the info button inside an orbit row.
+    if (!(event.target instanceof Element) || event.target.closest('button')) return;
+    const row = event.target.closest('[data-focus-session]');
+    if (row && (event.key === 'Enter' || event.key === ' ')) {event.preventDefault();void focusSession(row.dataset.focusSession);}
+  });
+  globalThis.AieyesSessions = { visibility() {if (latest) renderLiveSessions(latest);}, tick, exact, elapsed, elapsedText, detailText, usageText, usageHelp, usageHTML, sshHTML, identity, canFocus, focusHelp, focusLabel, threadLink, focusSession, phaseLabel, phaseKey, updatedText, updatedTime, waited, waitedText, project, active: (phase) => activePhases.includes(phase), session: id => byId.get(id), snapshot: () => latest };
   globalThis.renderLiveSessions = (info) => {
     latest = info;
     byId = new Map((info.sessions ?? []).map(row => [row.id, row]));
@@ -112,7 +195,7 @@
     const processSources = [...new Map((info.sources || []).filter((s) => typeof s.processRunning === 'boolean' && (!state.provider || AieyesUI.sameAgent(s.provider, state.provider))).map((s) => [s.provider + ':' + s.machineId, s])).values()];
     // A waiting session is named in the collapsed strip, with how long it has waited and a way to answer it.
     const waiting = active.find((s) => s.phase === 'needsInput'),waitingCount = active.filter((s) => s.phase === 'needsInput').length;
-    const baseText = active.length ? AieyesI18n.t("{0} 个会话", active.length) : info.unavailable ? AieyesI18n.t("会话状态待确认") : processSources.length ? AieyesI18n.t("IDE 运行状态") : AieyesI18n.t("暂无活跃会话");
+    const baseText = active.length ? AieyesI18n.t("{0} 个会话", exact(active.length)) : info.unavailable ? AieyesI18n.t("会话状态待确认") : processSources.length ? AieyesI18n.t("IDE 运行状态") : AieyesI18n.t("暂无活跃会话");
     if (waiting) {
       const who = project(waiting) || window.AieyesContract.providers[waiting.provider] || waiting.source || 'Agent';
       const where = [window.AieyesContract.providers[waiting.provider] || waiting.source, AieyesUI.machineLabel(waiting, AieyesI18n.t("本机")), waitedText(waiting)].filter(Boolean).join(' · ');
@@ -121,7 +204,7 @@
       summary.dataset.waiting = 'true';
     } else {summary._html = null;summary.textContent = baseText;delete summary.dataset.waiting;}
     let counts = container.querySelector('.session-counts');if (!counts) {counts = document.createElement('span');counts.className = 'session-counts';container.querySelector('summary > .muted')?.remove();container.querySelector('summary').append(counts);}
-    counts.innerHTML = Object.keys(phases).filter((key) => active.some((s) => s.phase === key) && !(waiting && key === 'needsInput' && waitingCount === 1)).map((key) => `<span data-phase="${key}" data-attention="${['needsInput', 'failed'].includes(key)}"><i class="phase-dot" aria-hidden="true"></i>${phaseLabel(key)} ${active.filter((s) => s.phase === key).length}</span>`).join('') + (waiting ? `<span class="session-total">${escape(baseText)}</span>` : '');
+    counts.innerHTML = Object.keys(phases).filter((key) => active.some((s) => s.phase === key) && !(waiting && key === 'needsInput' && waitingCount === 1)).map((key) => `<span data-phase="${key}" data-attention="${['needsInput', 'failed'].includes(key)}"><i class="phase-dot" aria-hidden="true"></i>${phaseLabel(key)} ${exact(active.filter((s) => s.phase === key).length)}</span>`).join('') + (waiting ? `<span class="session-total">${escape(baseText)}</span>` : '');
     // The answer button sits beside the strip, outside <summary>, so pressing it never toggles the list.
     let shell = container.parentElement?.classList.contains('live-sessions-shell') ? container.parentElement : null;
     if (!shell && waiting) {shell = document.createElement('div');shell.className = 'live-sessions-shell';container.before(shell);shell.append(container);}
@@ -139,17 +222,25 @@
     const rows = active.map((s) => {
       const symbol = uiIcon(phaseKey(s.phase)),label = phaseLabel(s.phase);
       // Local sessions open the terminal or IDE that runs them; SSH sessions are information only.
-      const focus = canFocus(s) ? ` role="button" tabindex="0" data-focus-session="${escape(s.id)}" title="${escape(focusHelp(s))}"` : '';
-      return `<div class="live-row" data-phase="${escape(s.phase)}"${focus}><span class="phase-mark" data-phase="${escape(s.phase)}" aria-hidden="true">${symbol}</span><div><strong>${escape((window.AieyesContract.providers[s.provider] || s.source || 'Agent') + ' · ' + (AieyesUI.machineLabel(s, AieyesI18n.t("本机"))))}</strong><small class="session-detail" title="${escape([s.workspace, s.nativeSession, updatedText(s)].filter(Boolean).join('\n'))}"${elapsed(s) != null && !(s.turnEndedAt > 0) ? ` data-turn-ticking="${escape(s.id)}"` : ''}>${escape(detailText(s))}</small>${usageHTML(s)}</div><span>${label}${s.phase === 'needsInput' && waited(s) != null ? `<small class="session-waiting">${escape(waitedText(s))}</small>` : ''}</span>${canFocus(s) ? `<span class="session-jump-mark" aria-hidden="true">${uiIcon('expand')}</span>` : ''}</div>`;
+      const focus = canFocus(s) ? ` data-focusable title="${escape(focusHelp(s))}"` : '';
+      const jump = focus ? `<button type="button" class="session-jump-mark" data-focus-session="${escape(s.id)}" aria-label="${escape(focusHelp(s))}">${uiIcon('expand')}</button>` : sshHTML(s);
+      return `<div class="live-row" data-phase="${escape(s.phase)}"${focus}><span class="phase-mark" data-phase="${escape(s.phase)}" aria-hidden="true">${symbol}</span><div><strong>${escape((window.AieyesContract.providers[s.provider] || s.source || 'Agent') + ' · ' + (AieyesUI.machineLabel(s, AieyesI18n.t("本机"))))}</strong><small class="session-detail" title="${escape([s.workspace, s.nativeSession, updatedText(s)].filter(Boolean).join('\n'))}"${elapsed(s) != null && !(s.turnEndedAt > 0) ? ` data-turn-ticking="${escape(s.id)}"` : ''}>${escape(detailText(s))}</small>${usageHTML(s)}</div><span>${label}${s.phase === 'needsInput' && waited(s) != null ? `<small class="session-waiting">${escape(waitedText(s))}</small>` : ''}</span>${jump}</div>`;
     }).join('') + processSources.map((s) => {
       const provider = window.AieyesContract.providers[s.provider] ?? s.provider;
       const machine = s.machineId === 'local' ? AieyesI18n.t("本机") : state.settings?.hosts?.find((h) => h.id === s.machineId)?.name || s.machineId;
-      return `<div class="live-row" data-process-provider="${escape(s.provider)}" data-process-running="${s.processRunning}"><span class="phase-mark" aria-hidden="true">${uiIcon('idle')}</span><div><strong>${escape(provider + ' · ' + machine)}</strong><small>${AieyesI18n.t("对话存储已加密，会话数量未知")}</small></div><span>${AieyesI18n.t(s.processRunning ? "IDE 正在运行" : "IDE 未运行")}</span></div>`;
+      return `<div class="live-row" data-process-provider="${escape(s.provider)}" data-process-running="${s.processRunning}"><span class="phase-mark" aria-hidden="true">${uiIcon('idle')}</span><div><strong>${escape(provider + ' · ' + machine)}</strong><small>${AieyesI18n.t("此 IDE 对话存储已加密，仅监测运行状态（不代表连接异常）")}</small></div><span>${AieyesI18n.t(s.processRunning ? "IDE 正在运行" : "IDE 未运行")}</span></div>`;
     }).join('') || `<p class="muted">${AieyesI18n.t("暂无活跃会话")}</p>`;
-    if (list._rows !== rows) {list.innerHTML = rows;list._rows = rows;}
+    if (list._rows !== rows) {
+      const focused = list.contains(document.activeElement) ? document.activeElement : null;
+      list.innerHTML = rows;list._rows = rows;
+      for (const key of ['data-usage-session', 'data-focus-session']) {
+        const id = focused?.getAttribute(key);
+        if (id) list.querySelector(`[${key}="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+      }
+    }
     scheduleTick();
     container.hidden = state.page !== 'agent' || !active.length && !processSources.length && !failures.length && !info.unavailable;
-    if (failures.length) summary.textContent = AieyesI18n.t("{0} · {1} 个来源异常", summary.textContent, failures.length);
+    if (failures.length) summary.textContent = AieyesI18n.t("{0} · {1} 个来源异常", summary.textContent, exact(failures.length));
     warning.hidden = !failures.length;
     warning.textContent = failures.map((s) => `${window.AieyesContract.providers[s.provider] ?? s.provider} · ${s.machineId === 'local' ? AieyesI18n.t("本机") : state.settings?.hosts?.find((h) => h.id === s.machineId)?.name || s.machineId}: ${AieyesI18n.message(s.error) || AieyesI18n.t("正在连接")}`).join('; ');
     let notice = document.querySelector('#session-attention');

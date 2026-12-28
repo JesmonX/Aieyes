@@ -564,7 +564,7 @@ struct SettingsView: View {
             }
             if page == "system" { SystemIntegrationSettings() }
             if page == "webhooks" { WebhookSettingsView(model: model, service: model.outbound) }
-            if page == "channels" { ChatChannelSettingsView(service: model.channels) }
+            if page == "channels" { ChatChannelSettingsView(service: model.channels, engine: model.engine) }
             if page == "desktop" {
             Section(L("等待输入快捷交互")) {
                 PetInteractionSettingsView(store: model.interaction, live: model.live)
@@ -1374,13 +1374,28 @@ private struct StorageSettings: View {
             report = try await engine.call("storage.preview")
         } catch { message = error.localizedDescription }
     }
-    var body: some View {
-        Section(L("存储空间")) {
-            if let r = report {
+    @State private var cleanupPrompt = false
+    private func overview(_ r: Report) -> some View {
+        Section(L("空间概览")) {
                 let labels = ["hooks":L("独立 Hook 程序"), "plugins":L("隔离环境插件缓存"), "logs":L("隔离环境诊断日志"), "runtime":L("辅助程序"), "accounts":L("账号运行环境"), "database":L("数据库与历史"), "backups":L("历史备份"), "wakeups":L("定时唤醒"), "pets":L("桌宠"), "other":L("其他")]
-                LabeledContent(L("本机"), value: size(r.groups.values.reduce(0,+))).bold()
-                ForEach(r.groups.keys.sorted(), id: \.self) { key in
-                    LabeledContent(labels[key] ?? key, value: size(r.groups[key] ?? 0))
+                let keys = r.groups.keys.sorted(), total = r.groups.values.reduce(0,+)
+                LabeledContent(L("本机"), value: size(total)).font(.title3.bold())
+                if r.bytes > 0 { Text(L("预计可清理 {0}", size(r.bytes))).font(.caption).foregroundStyle(Palette.ok).padding(6).background(Palette.ok.opacity(0.1), in: Capsule()) }
+                if total > 0 {
+                    GeometryReader { geometry in
+                        HStack(spacing: 0) {
+                            ForEach(keys, id: \.self) { key in
+                                Palette.category(key).frame(width: geometry.size.width * CGFloat(r.groups[key] ?? 0) / CGFloat(total))
+                            }
+                        }
+                    }.frame(height: 10).clipShape(Capsule()).accessibilityHidden(true)
+                }
+                ForEach(keys, id: \.self) { key in
+                    LabeledContent {
+                        Text(size(r.groups[key] ?? 0))
+                    } label: {
+                        HStack { Circle().fill(Palette.category(key)).frame(width: 9,height: 9);Text(labels[key] ?? key) }
+                    }
                 }
                 LabeledContent(L("磁盘占用估计"), value: size(r.allocated))
                 DisclosureGroup(L("按客户端目录")) {
@@ -1388,7 +1403,25 @@ private struct StorageSettings: View {
                         LabeledContent(r.sites[index].name, value: size(r.sites[index].bytes))
                     }
                 }
-                LabeledContent(L("候选文件（清理时复核）"), value: "\(r.candidates) · " + size(r.bytes))
+                LabeledContent(L("历史压缩"), value: r.archived ? L("已开启") : L("未开启"))
+                if r.archived {
+                    Button(L("恢复旧版数据库格式")) { restorePrompt = true }
+                        .confirmationDialog(L("恢复后将停用历史压缩，数据库占用会增加。"), isPresented: $restorePrompt, titleVisibility: .visible) {
+                            Button(L("恢复旧版数据库格式"), role: .destructive) { Task { await run("storage.restore") } }
+                        }
+                }
+        }
+    }
+    private func cleanup(_ r: Report) -> some View {
+        let summary = L("{0} 个候选文件 · 预计释放 {1}", r.candidates, size(r.bytes))
+        return Section(L("安全清理")) {
+            Text(summary)
+            Button(L("清理并释放 {0}…", size(r.bytes))) { cleanupPrompt = true }
+                .disabled(r.candidates == 0 || r.token.isEmpty)
+                .confirmationDialog(L("清理已验证文件"), isPresented: $cleanupPrompt, titleVisibility: .visible) {
+                    Button(L("确认清理"), role: .destructive) { Task { await run("storage.cleanup", ["token":r.token]) } }
+                } message: { Text(summary + "\n" + L("清理前会再次检查文件，跳过仍在使用或无法确认安全的项目。")) }
+            DisclosureGroup(L("清理与保护明细")) {
                 let reasons = [
                     ("current", L("当前共享程序")),
                     ("rollback", L("保留用于回滚")),
@@ -1400,27 +1433,42 @@ private struct StorageSettings: View {
                     ("recent", L("候选中未满七天（仅手动清理）")),
                     ("adapted", L("候选中需生成恢复副本")),
                 ]
-                ForEach(reasons, id: \.0) { item in
-                    if let values = r.reasons?[item.0], values.count == 2 {
-                        LabeledContent(item.1, value: "\(values[0]) · " + size(values[1]))
+                Text(L("将清理")).bold()
+                Text(summary).font(.caption)
+                ForEach([true,false], id: \.self) { candidates in
+                    let rows = reasons.filter { ["recent","adapted"].contains($0.0) == candidates && (r.reasons?[$0.0]?.first ?? 0) > 0 }
+                    if !candidates && !rows.isEmpty { Text(L("已受保护并跳过")).bold() }
+                    ForEach(rows, id: \.0) { item in
+                        if let values = r.reasons?[item.0], values.count == 2 {
+                            LabeledContent(item.1, value: "\(values[0]) · " + size(values[1]))
+                        }
                     }
                 }
-                Text(L("保留原始 Hook 配置。恢复时请在 .aieyes/restore-ready 选择指向当前程序的副本。不同安装的副本可能带有路径标识前缀。")).font(.caption).foregroundStyle(.secondary)
+                if (r.reasons?["adapted"]?.first ?? 0) > 0 {
+                    Text(L("保留原始 Hook 配置。恢复时请在 .aieyes/restore-ready 选择指向当前程序的副本。不同安装的副本可能带有路径标识前缀。")).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+    var body: some View {
+        Group {
+            if let r = report {
+                overview(r)
+                cleanup(r)
+                Section(L("自动维护策略")) {
                 if let last = r.lastMaintenance, last > 0 {
                     LabeledContent(L("上次自动维护"), value: Date(timeIntervalSince1970: TimeInterval(last)).formatted())
                 }
                 Text(L("自动维护会迁移可识别的旧 Hook、清理隔离插件缓存和过期诊断日志，并在验证较新快照后回收超过 14 天的迁移备份。")).font(.caption).foregroundStyle(.secondary)
-                Toggle(L("自动维护存储空间"), isOn: Binding(get: { r.automatic }, set: { on in Task { await run("storage.policy", ["enabled":on]) } }))
+                Toggle(L("本机自动维护"), isOn: Binding(get: { r.automatic }, set: { on in Task { await run("storage.policy", ["enabled":on]) } }))
+                if !hosts.isEmpty {
+                    Text(L("SSH 远端维护")).font(.headline)
+                    Text(L("仅维护以下主机已绑定 Codex 目录的隔离缓存与旧 Hook。")).font(.caption).foregroundStyle(.secondary)
+                }
                 ForEach(hosts) { host in
-                    Toggle(L("自动维护存储空间") + " · " + host.name, isOn: Binding(get: { r.authorized.contains(host.id) }, set: { on in Task { await run("storage.remotePolicy", ["hostId":host.id,"enabled":on]) } }))
+                    Toggle(host.name, isOn: Binding(get: { r.authorized.contains(host.id) }, set: { on in Task { await run("storage.remotePolicy", ["hostId":host.id,"enabled":on]) } }))
                 }
-                if r.archived {
-                    Button(L("恢复旧版数据库格式")) { restorePrompt = true }
-                        .confirmationDialog(L("恢复后将停用历史压缩，数据库占用会增加。"), isPresented: $restorePrompt, titleVisibility: .visible) {
-                            Button(L("恢复旧版数据库格式")) { Task { await run("storage.restore") } }
-                        }
-                }
-                Button(L("清理已验证文件")) { Task { await run("storage.cleanup", ["token":r.token]) } }.disabled(r.candidates == 0)
+                }.toggleStyle(.switch)
             }
             HStack {
                 Button(L("分析存储空间")) { Task { await run() } }

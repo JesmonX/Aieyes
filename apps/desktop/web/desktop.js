@@ -3,8 +3,21 @@
   let scalePending = null,scaleSaving = false,scaleTimer = null;
   const invoke = (name, args) => window.__TAURI__.core.invoke(name, args);
   const escape = (value) => window.AieyesUI.escapeHTML(value);
+  let trayWarningDismissed = false;
+  try {trayWarningDismissed = localStorage.getItem('aieyes.trayWarningDismissed') === '1';} catch {}
+  function updateTrayWarning(info) {
+    const existing = document.getElementById('tray-warning');
+    if (trayWarningDismissed || info.trayAvailable !== false || info.effectiveMode !== 'pet') {existing?.remove();return;}
+    if (existing) return;
+    const banner = document.createElement('div');banner.id = 'tray-warning';banner.className = 'card between';
+    banner.append(AieyesI18n.t("未检测到系统托盘，已使用桌宠作为入口。GNOME 用户可启用 AppIndicator 扩展。"));
+    const close = document.createElement('button');close.type = 'button';close.textContent = AieyesI18n.t("知道了");
+    close.onclick = () => {trayWarningDismissed = true;banner.remove();try {localStorage.setItem('aieyes.trayWarningDismissed','1');} catch {}};
+    banner.append(close);document.querySelector('#content')?.before(banner);
+  }
   function update(info) {
     current = info;
+    if (info.platform === 'linux') updateTrayWarning(info);
     window.AieyesPetAnimation?.setUniform(info.petUniformTiming);
     if (info.digimon) window.AieyesDigimonSettings?.update(info.digimon);
     const timing = document.querySelector("#pet-uniform"); if(timing) timing.checked = !!info.petUniformTiming;

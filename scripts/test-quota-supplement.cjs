@@ -230,7 +230,8 @@ function fixture(){
  await kiroTiles.nth(1).click();
  assert.equal(await page.locator('[data-ring-detail] .meter-bar').count(),3);
  assert.equal(await page.locator('[data-ring-detail] .detail-ring').count(),0);
- assert.equal(await page.locator('[data-ring-detail] time').count(),3);
+ assert.equal(await page.locator('[data-ring-detail] .supplement-content time').count(),3);
+ assert.equal(await page.locator('[data-ring-detail] .orb-footer time').count(),1);
  assert(await page.locator('[data-ring-detail]').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
  const selected=await kiroTiles.nth(1).getAttribute('data-quota-tile');
  await page.evaluate(()=>{kiroFixture.meters.reverse();AieyesQuotaRings.replace(kiroFixture);});

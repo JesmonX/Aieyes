@@ -856,7 +856,7 @@ function fixture(options) {
       await noOverflow(page, 'plan');
       assert.deepEqual(
         await page.locator('[data-idecision] span').allTextContents(),
-        ['批准计划', '批准并自动接受编辑', '继续修改计划'],
+        ['批准计划', '批准并自动接受编辑', '继续修改计划…'],
       );
       await page.click('[data-idecision=decline]');
       await page.waitForSelector('[data-ifield="decline-reason"]');

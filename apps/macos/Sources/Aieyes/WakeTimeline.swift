@@ -12,10 +12,12 @@ struct WakeTimelineLayout {
     let points: [Point]
     let windows: [Window]
     let minute: Int
+    let zone: TimeZone
     let day: String
     init(times: [String], timezone: String?, history: [WakeRun], now: Date) {
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = WakeupTime.timezone(timezone)?.zone ?? .current
+        zone = WakeupTime.timezone(timezone)?.zone ?? .current
+        calendar.timeZone = zone
         let clock = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: now)
         let today = String(format: "%04d-%02d-%02d", clock.year!, clock.month!, clock.day!)
         let currentMinute = clock.hour! * 60 + clock.minute!
@@ -73,37 +75,71 @@ enum WakeTaskHealth {
 
 struct WakeTimelineView: View {
     let layout: WakeTimelineLayout
+    private var zoneLabel: String? {
+        layout.zone != .current ? L("目标时区：{0}", layout.zone.identifier) : nil
+    }
+
+    // Alternate close neighbours. Clamp and spread each lane independently so clusters
+    // of three or more labels can still be read near midnight. The dots never move.
+    private func labelPositions(width: CGFloat) -> [CGPoint] {
+        var positions: [CGPoint] = []
+        var lane = 0
+        var previous: CGFloat?
+        for point in layout.points {
+            let x = width * CGFloat(point.minute) / 1440
+            if let previous, x - previous < max(width * 0.07, 44) { lane = 1 - lane }
+            else { lane = 0 }
+            positions.append(CGPoint(x: x, y: lane == 0 ? 26 : 9))
+            previous = x
+        }
+        for y: CGFloat in [9, 26] {
+            let indices = positions.indices.filter { positions[$0].y == y }
+            let gap = min(44, width / CGFloat(max(1, indices.count)))
+            var left = gap / 2
+            for (offset, index) in indices.enumerated() {
+                let right = width - gap * (CGFloat(indices.count - offset) - 0.5)
+                positions[index].x = min(max(left, positions[index].x), right)
+                left = positions[index].x + gap
+            }
+        }
+        return positions
+    }
     var body: some View {
         if !layout.points.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
+                if let zoneLabel {
+                    Text(zoneLabel).font(AppFont.caption).foregroundStyle(Palette.accent)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Palette.accent.opacity(0.12), in: Capsule())
+                }
                 GeometryReader { geometry in
                     let width = geometry.size.width
+                    let labels = labelPositions(width: width)
                     ZStack(alignment: .topLeading) {
-                        Rectangle().fill(Color.primary.opacity(0.10)).frame(height: 4).position(x: width / 2, y: 28)
+                        Rectangle().fill(Color.primary.opacity(0.10)).frame(height: 4).position(x: width / 2, y: 45)
                         ForEach(Array(layout.windows.enumerated()), id: \.offset) { _, window in
                             Rectangle().fill(Palette.accent.opacity(0.16))
                                 .frame(width: width * Double(window.duration) / 1440, height: 12)
-                                .position(x: width * (Double(window.start) + Double(window.duration) / 2) / 1440, y: 28)
+                                .position(x: width * (Double(window.start) + Double(window.duration) / 2) / 1440, y: 45)
                         }
-                        ForEach(layout.points) { point in
+                        ForEach(Array(layout.points.enumerated()), id: \.element.id) { index, point in
                             let x = width * Double(point.minute) / 1440
                             Circle().fill(point.completed ? Palette.ok : Palette.accent).frame(width: 7, height: 7)
-                                .position(x: x, y: 28).help(point.time)
-                            Text(point.time).font(AppFont.caption).monospacedDigit()
-                                .position(x: min(max(22, x), max(22, width - 22)), y: 9)
+                                .position(x: x, y: 45).help(point.time)
+                            Text(point.time).font(AppFont.caption).monospacedDigit().position(labels[index])
                         }
                         Rectangle().fill(Color.primary).frame(width: 2, height: 22)
-                            .position(x: width * Double(layout.minute) / 1440, y: 28).help(L("现在"))
+                            .position(x: width * Double(layout.minute) / 1440, y: 45).help(L("现在"))
                         ForEach(0..<5) { tick in
                             Text("\(tick * 6):00").font(AppFont.caption).foregroundStyle(.secondary)
-                                .position(x: min(max(18, width * Double(tick) / 4), max(18, width - 18)), y: 49)
+                                .position(x: min(max(18, width * Double(tick) / 4), max(18, width - 18)), y: 66)
                         }
                     }
-                }.frame(height: 58)
+                }.frame(height: 75)
                 Text(L("浅色段为唤醒后约 5 小时的额度窗口，竖线为现在")).font(AppFont.caption).foregroundStyle(.secondary)
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(L("24 小时时间轴：唤醒 {0}", layout.points.map(\.time).joined(separator: "、")))
+            .accessibilityLabel([zoneLabel, L("24 小时时间轴：唤醒 {0}", layout.points.map(\.time).joined(separator: "、"))].compactMap { $0 }.joined(separator: " · "))
             .accessibilityIdentifier("wakeup-timeline")
         }
     }

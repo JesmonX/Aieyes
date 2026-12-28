@@ -955,8 +955,10 @@ struct PetAgentSessionPopoverView: View {
                 Button {
                     interaction.followUpSessionID = session.id
                 } label: {
-                    Image(systemName: "text.bubble")
-                        .font(.system(size: 12, weight: .medium))
+                    Label(L("追问"), systemImage: "text.bubble")
+                        .labelStyle(.titleAndIcon)
+                        .font(AppFont.caption.weight(.medium))
+                        .fixedSize()
                         .padding(.top, 6)
                 }
                 .buttonStyle(.borderless)

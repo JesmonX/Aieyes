@@ -5,6 +5,9 @@ globalThis.uiIcon = (name) => {
     // Navigation follows the macOS sidebar symbols: square.grid.2x2, person.crop.circle,
     // server.rack (hosts) and desktopcomputer.
     search:'M16.5 10.5a6 6 0 1 1-12 0 6 6 0 1 1 12 0m-1.8 4.2 4.8 4.8',
+    copy:'M9 9h12v12H9ZM15 6V3H3v12h3',
+    edit:'M4 16 16.5 3.5a1.5 1.5 0 0 1 2.1 0l1.9 1.9a1.5 1.5 0 0 1 0 2.1L8 20l-5 1ZM14 6l4 4',
+    trash:'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
     left:'m14 6-6 6 6 6',
     overview:'M3 3h7v7H3ZM14 3h7v7h-7ZM3 14h7v7H3ZM14 14h7v7h-7Z',
     account:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M15 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0M6.2 18.4a7 7 0 0 1 11.6 0',

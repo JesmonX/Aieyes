@@ -39,18 +39,47 @@ window.AieyesCodexAPI = (() => {
   }
   function edit(existing) {
     const c = { id: existing?.id || '', sourceId: existing?.sourceId || sources()[0]?.id, name: existing?.name || 'OpenAI API', baseUrl: existing?.baseUrl || 'https://api.openai.com/v1', revision: existing?.revision || '' };
-    showEditor(existing ? AieyesI18n.t("设置 Codex API") : AieyesI18n.t("添加 Codex API"),
-    select('apiSource', AieyesI18n.t("保存到设备"), sources().map((s) => [s.id, location(s)]), c.sourceId) +
-    field('apiName', AieyesI18n.t("连接名称"), c.name) + field('apiBaseUrl', 'Base URL', c.baseUrl, 'https://api.openai.com/v1') +
-    field('apiKey', 'API Key', '', existing ? AieyesI18n.t("留空保留已保存的密钥") : AieyesI18n.t("填写 API Key"), 'password') + `<p class="tiny muted">${AieyesI18n.t("支持 OpenAI 和兼容 Responses API 的服务。保存后可切换使用。")}</p>`,
-
-    async (f) => {
-      const connection = { ...c, sourceId: existing ? c.sourceId : f.get('apiSource'), name: f.get('apiName').trim(), baseUrl: f.get('apiBaseUrl').trim() };
+    async function save(f) {
+      const connection = { ...c, sourceId: c.id ? c.sourceId : f.get('apiSource'), name: f.get('apiName').trim(), baseUrl: f.get('apiBaseUrl').trim() };
       const saved = await api('codexApi.save', { connection, apiKey: f.get('apiKey') });
+      Object.assign(c,saved.connection);
       document.getElementById('field-apiKey').value = '';
       window.AieyesAgentSettings.accept(saved.settings);statuses.delete(connection.sourceId);error = '';notice = AieyesI18n.t("API 已保存，可检查并切换到此连接。");
       markSaved();paint();void loadDashboard();
-    }, 'api');
+    }
+    showEditor(existing ? AieyesI18n.t("设置 Codex API") : AieyesI18n.t("添加 Codex API"),
+    select('apiSource', AieyesI18n.t("保存到设备"), sources().map((s) => [s.id, location(s)]), c.sourceId) +
+    field('apiName', AieyesI18n.t("连接名称"), c.name) + field('apiBaseUrl', 'Base URL', c.baseUrl, 'https://api.openai.com/v1') +
+    field('apiKey', 'API Key', '', existing ? AieyesI18n.t("留空保留已保存的密钥") : AieyesI18n.t("填写 API Key"), 'password') + `<p class="tiny muted">${AieyesI18n.t("支持 OpenAI 和兼容 Responses API 的服务。保存后可切换使用。")}</p><div class="actions"><button type="button" id="api-test"></button><span role="status" id="api-result"></span></div><small id="api-deploy-note" class="muted">${AieyesI18n.t("保存并测试会先将连接部署到所选设备。")}</small>`,
+
+    async f => {if (!testedSave || dirty()) await save(f);}, 'api');
+    let testedSave = false;
+    const form = document.getElementById('editor-form'), test = document.getElementById('api-test'), result = document.getElementById('api-result');
+    const source = document.getElementById('field-apiSource');
+    const dirty = () => !c.id || source.value !== c.sourceId || form.elements.apiName.value.trim() !== c.name || form.elements.apiBaseUrl.value.trim() !== c.baseUrl || Boolean(form.elements.apiKey.value);
+    const update = () => {
+      test.textContent = dirty() ? AieyesI18n.t("保存并测试") : AieyesI18n.t("测试连接");
+      document.getElementById('api-deploy-note').hidden = !dirty();result.textContent = '';
+    };
+    for (const control of form.querySelectorAll('#editor-fields input,#editor-fields select')) {control.addEventListener('input',update);control.addEventListener('change',update);}
+    update();
+    test.onclick = async () => {
+      if (editorSaving) return;
+      const data = new FormData(form), deploy = dirty();
+      editorSaving = true;form.querySelector('#editor-fields').inert = true;
+      const submit = form.querySelector('[type=submit]');submit.disabled = true;
+      result.textContent = AieyesI18n.t("测试中…");result.className = 'muted';
+      try {
+        if (deploy) {
+          await save(data);testedSave = true;source.disabled = true;update();editorBaseline = editorSnapshot();
+          result.textContent = AieyesI18n.t("测试中…");
+        }
+        const response = await api('codexApi.probe',{id:c.id,sourceId:c.sourceId});
+        result.textContent = (response.reachable ? '✓ ' : '') + AieyesI18n.message(response.message) + (response.httpStatus ? ' · HTTP ' + response.httpStatus : '');
+        result.className = response.reachable === false ? 'error' : 'muted';
+      } catch (err) {result.className = 'error';result.textContent = AieyesI18n.message(err.message ?? String(err));}
+      finally {editorSaving = false;form.querySelector('#editor-fields').inert = false;form.oninput();test.focus();}
+    };
     document.getElementById('field-apiSource').disabled = Boolean(existing);
     document.getElementById('field-apiKey').autocomplete = 'new-password';
   }
@@ -91,7 +120,7 @@ window.AieyesCodexAPI = (() => {
       error ? '<div class="error" role="alert">' + e(AieyesI18n.message(error)) + '</div>' : '') + (
       prepared ? rows.length ? '<ul>' + rows.map((p) => '<li>' + e(p.name) + ' · PID ' + p.pid + (p.canClose ? '' : ' · ' + e(p.blockingReason)) + '</li>').join('') + '</ul>' : `<p>${AieyesI18n.t("没有需要关闭的进程。")}</p>` : '') + (
       prepared?.preservedProcesses?.length ? `<p class="tiny muted">${AieyesI18n.t("将保留 {0} 个独立 API 进程。", prepared.preservedProcesses.length)}</p>` : '') + `<div class="actions dialog-actions"><button id="api-switch-retry">${AieyesI18n.t("重新检查")}</button><button id="api-switch-cancel">${AieyesI18n.t("取消")}</button><button class="primary" id="api-switch-confirm" ` + (
-      !prepared || blocked ? 'disabled' : '') + `>${AieyesI18n.t("关闭并切换")}</button></div>`;
+      !prepared || blocked ? 'disabled' : '') + `>${rows.length ? AieyesI18n.t("关闭并切换") : AieyesI18n.t("立即切换")}</button></div>`;
       body.querySelector('#api-switch-cancel').onclick = finish;
       body.querySelector('#api-switch-retry').onclick = () => {error = '';void prepare();};
       const picker = body.querySelector('#api-switch-profile');if (picker) picker.onchange = () => {profileId = picker.value;error = '';void prepare();};

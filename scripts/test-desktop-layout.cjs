@@ -282,10 +282,11 @@ function setTextScale(page, scale) {
               overflow:card.scrollWidth - card.clientWidth,
               estimatesFit:estimates.length === 2 && estimates.every(button =>
                 textFits(button.querySelector('span')) && fits(button.lastElementChild.getBoundingClientRect())),
-              countsFit:textFits(content.querySelector('.device-count-line')),
+              devicesFit:[...content.querySelectorAll('[data-device-counts] .device-chip')].some(chip =>
+                chip.querySelector('.device-chip-name') && textFits(chip)) && [...content.querySelectorAll('[data-device-counts] .device-chip')].every(textFits),
             };
           });
-          assert(layout.overflow <= 1 && layout.estimatesFit && layout.countsFit,
+          assert(layout.overflow <= 1 && layout.estimatesFit && layout.devicesFit,
             `${platform} ${language} expanded quota card fits at ${scale * 100}%: ${JSON.stringify(layout)}`);
         }
       }

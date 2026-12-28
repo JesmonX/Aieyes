@@ -83,7 +83,10 @@ function fixture(){
       assert.equal(committed.params.closeProcesses,true);
       assert(!await page.evaluate(()=>apiFixture.calls.some(c=>['codexApi.default','codexApi.command','codexApi.deploy'].includes(c.method))));
       await page.locator('[data-codex-api="edit"]').click();assert(await page.locator('#field-apiSource').isDisabled());
-      await page.locator('#field-apiName').fill('更新 API');await page.locator('#editor-form button[type=submit]').click();await page.waitForFunction(()=>!document.querySelector('#editor').open);
+      assert.equal(await page.locator('#api-test').textContent(),'测试连接');
+      await page.locator('#api-test').click();await page.locator('#api-result').filter({hasText:'HTTP 200'}).waitFor();
+      assert.equal(await page.evaluate(()=>apiFixture.revision),1,'clean probe must not redeploy');
+      await page.locator('#field-apiName').fill('更新 API');assert.equal(await page.locator('#api-test').textContent(),'保存并测试');await page.locator('#editor-form button[type=submit]').click();await page.waitForFunction(()=>!document.querySelector('#editor').open);
       await page.waitForFunction(()=>document.querySelector('.codex-api-settings').textContent.includes('有已保存的更改'));
       assert.equal(await page.evaluate(()=>apiFixture.selected.revision),'revision-1');
       await page.locator('[data-codex-api="account"]').click();await page.locator('#api-switch-confirm').waitFor();

@@ -2,11 +2,12 @@
    the core saves them in the OS credential store and returns non-secret status. */
 (() => {
   let status = null, commands = [], sessions = [], pairing = null, error = '', loading = false, timer = null;
+  let countdown = null, copyReset = null, copiedPair = null;
   const readErrors = ['', '', ''];
   let generation = 0;
   const pendingActions = new Set();
   const escape = (value) => AieyesUI.escapeHTML(String(value ?? ''));
-  const t = (value) => AieyesI18n.t(value);
+  const t = (...args) => AieyesI18n.t(...args);
   const statuses = { queued: "等待提交", blocked: "待处理", automation: "等待桌面操作", dispatching: "正在提交", submitted: "已提交，待确认", confirmed: "已确认", uncertain: "结果待核对", cancelled: "已取消" };
   const connections = { disabled: "已停用", stopped: "未连接", connecting: "正在连接", connected: "已连接", reconnecting: "正在重连" };
   const visible = () => Boolean(document.querySelector('#channel-settings'));
@@ -19,15 +20,32 @@
     return `<ol class="channel-progress">${steps.map(([label, done], index) => `<li ${current === index ? 'aria-current="step"' : ''} data-done="${Boolean(done)}">${label}${current === index ? `<b> · ${action[index]}</b>` : ''}${done && index !== current ? ` <span aria-label="${t("已完成")}">✓</span>` : ''}</li>`).join('')}</ol>`
       + `<div class="setting-row"><span>${t("连接状态")}</span><span role="status">${t(connections[status.connection?.state] ?? "未连接")}</span></div>`
       + `<div class="setting-row"><span>${t("个人私聊")}</span><span>${status.paired ? t("已配对") : t("尚未配对")}</span></div>`
+      + `<p class="tiny muted">${status.allowTerminal ? t("输入方式：优先原生接口 · 终端回退已开启") : t("输入方式：优先原生接口 · 终端回退未开启")}</p>`
       + (status.appId ? `<div class="setting-row"><span>App ID</span><code data-user-text>${escape(status.appId)}</code></div>` : '')
       + (status.connection?.error ? `<p class="error" role="alert">${escape(t(status.connection.error))}</p>` : '')
       + (status.deliveryError || status.workerError ? `<p class="error" role="alert">${escape(t((status.deliveryError ?? status.workerError).message))}</p>` : '')
       + (status.undelivered > 0 ? `<p class="muted tiny">${escape(AieyesI18n.t("{0} 条消息未送达", status.undelivered))}</p>` : '')
       + `<div class="actions"><button type="button" data-channel-configure class="${current === 0 ? 'tinted' : ''}">${t("配置飞书")}</button><button type="button" data-channel-pair class="${current === 2 ? 'tinted' : ''}" ${!ready || readErrors[0] || status.paired ? 'disabled' : ''}>${t("创建配对码")}</button>${status.paired ? `<button type="button" class="danger" data-channel-unpair>${t("解除配对")}</button>` : ''}</div>`
+      + (!ready && !status.paired ? `<p class="tiny muted">${t("请先在「配置飞书」中启用并填写密钥")}</p>` : '');
+  }
+  function remaining() {
+    const seconds = Math.ceil(pairing?.expiresAt - Date.now() / 1000);
+    if (!(seconds > 0) || status?.paired) return '';
+    return t("剩余 {0}", [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':'));
+  }
+  function syncCountdown() {
+    const clock = document.querySelector('[data-channel-countdown]');
+    if (!clock || !remaining()) {
+      clearInterval(countdown);countdown = null;
+      if (pairing && !remaining()) {pairing = null;if (clock) repaint();}
+      return;
+    }
+    clock.textContent = remaining();
+    if (!countdown) countdown = setInterval(syncCountdown, 1000);
   }
   function pairingHTML() {
-    if (!pairing || pairing.expiresAt * 1000 <= Date.now() || status?.paired) return '';
-    return `<div class="channel-pairing"><p>${t("在飞书中私聊机器人，发送以下指令；配对码 10 分钟内有效。")}</p><code data-user-text>${escape(pairing.message)}</code><button type="button" data-channel-copy>${t("复制配对指令")}</button></div>`;
+    if (!remaining()) return '';
+    return `<div class="channel-pairing"><p>${t("在飞书中私聊机器人，发送以下指令；配对码 10 分钟内有效。")}</p><code data-user-text>${escape(pairing.message)}</code><div class="actions"><button type="button" data-channel-copy>${copiedPair === pairing ? t("✓ 已复制") : t("复制配对指令")}</button><span class="tiny muted" role="timer" data-channel-countdown>${remaining()}</span></div></div>`;
   }
   let historyLimit = 20, sessionLimit = 30, commandTotal = 0;
   const actionable = (command) => ['blocked', 'queued', 'automation'].includes(command.status);
@@ -39,10 +57,16 @@
   function more(kind, shown, total) {
     return `<div class="actions"><span class="muted">${shown} / ${total}</span>${shown < total ? `<button type="button" data-channel-more="${kind}">${t("显示更多")}</button>` : ''}</div>`;
   }
+  function commandHeader(command) {
+    const tone = ({confirmed: 'ok', blocked: 'warn', uncertain: 'danger', cancelled: 'neutral'})[command.status] ?? 'active';
+    const stamp = Number.isFinite(command.at) && command.at > 0 ? new Date(command.at * 1000) : null;
+    const time = stamp && Number.isFinite(stamp.getTime()) ? `<time class="muted tiny" datetime="${stamp.toISOString()}">${escape(stamp.toLocaleString(AieyesI18n.locale, {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', ...AieyesI18n.clock}))}</time>` : '';
+    return `<div class="between"><span class="channel-command-status" data-tone="${tone}">${t(statuses[command.status] ?? "未知状态")}</span>${time}</div>`;
+  }
   function commandsHTML() {
     if (!commands.length) return `<p class="muted">${t("暂无渠道指令")}</p>`;
     const rows = commands.slice(0, commands.filter(actionable).length + historyLimit);
-    return rows.map((command) => `<div class="channel-command" data-channel-command="${escape(command.id)}"><div class="between"><code>${escape(command.id)}</code><span>${t(statuses[command.status] ?? "未知状态")}</span></div><p class="channel-message" data-user-text>${escape(command.body)}</p>${command.reason ? `<p class="muted tiny">${escape(t(command.reason))}</p>` : ''}<div class="actions">${command.status === 'blocked' ? `<button type="button" data-channel-retry>${t("重试")}</button>` : ''}${actionable(command) ? `<button type="button" data-channel-cancel>${t("取消")}</button>` : ''}</div></div>`).join('') + more('commands', rows.length, commandTotal);
+    return rows.map((command) => `<div class="channel-command" data-channel-command="${escape(command.id)}">${commandHeader(command)}<p class="channel-message" data-user-text>${escape(command.body)}</p>${command.reason ? `<p class="muted tiny">${escape(t(command.reason))}</p>` : ''}<div class="actions"><code class="tiny muted" data-user-text>${escape(command.id)}</code>${command.status === 'blocked' ? `<button type="button" data-channel-retry>${t("重试")}</button>` : ''}${actionable(command) ? `<button type="button" data-channel-cancel>${t("取消")}</button>` : ''}</div></div>`).join('') + more('commands', rows.length, commandTotal);
   }
   function sessionsHTML() {
     if (!sessions.length) return `<p class="muted">${t("启用渠道后，这里显示已监测的会话。")}</p>`;
@@ -77,7 +101,8 @@
     root.querySelector('[data-channel-refresh]').hidden = !readErrors.some(Boolean);
     for (const button of root.querySelectorAll('[data-channel-configure],[data-channel-unpair]')) button.disabled = Boolean(readErrors[0]);
     const pair = root.querySelector('[data-channel-pair]');
-    if (pair) pair.disabled = Boolean(readErrors[0]) || !status.enabled || !status.hasSecret || status.paired;
+    if (pair) pair.disabled = Boolean(readErrors[0]) || !status.enabled || !status.appId || !status.hasSecret || status.paired;
+    syncCountdown();
     handlers();
     if ((focus || active?.hasAttribute('data-channel-command')) && !active.isConnected) {
       const button = focus && document.querySelector(focus);
@@ -159,7 +184,15 @@
       if (button.dataset.channelMore === 'sessions') {sessionLimit += 30;repaint();return;}
       historyLimit += 20;generation++;repaint();void refresh();
     });
-    const copy = document.querySelector('[data-channel-copy]');if (copy) copy.onclick = () => action(copy, async () => {await navigator.clipboard.writeText(pairing.message);notify(t("已复制"));});
+    const copy = document.querySelector('[data-channel-copy]');
+    if (copy) copy.onclick = () => action(copy, async () => {
+      const current = pairing;
+      if (!remaining()) return;
+      await navigator.clipboard.writeText(current.message);
+      if (pairing !== current) return;
+      copiedPair = current;clearTimeout(copyReset);
+      copyReset = setTimeout(() => {copiedPair = null;repaint();}, 1500);
+    });
     document.querySelectorAll('[data-channel-retry],[data-channel-cancel]').forEach((button) => button.onclick = () => action(button, async () => {
       const id = button.closest('[data-channel-command]').dataset.channelCommand;
       await api(button.hasAttribute('data-channel-retry') ? 'channels.retry' : 'channels.cancel', { id });

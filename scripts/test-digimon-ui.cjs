@@ -356,7 +356,7 @@ function digimonFixture(data) {
     const evolveActionCalled = await page.evaluate(() => digimonTest.calls.some((c) => c.name === 'desktop_action' && c.args?.action === 'digimon-evolve'));
     assert.equal(evolveActionCalled, true);
 
-    // 2. Settings UI in index.html — only unlocked stages are shown
+    // 2. Settings UI in index.html — locked milestones hide their names
     const settingsPage = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1024, height: 820 } });
     settingsPage.on('pageerror', (e) => errors.push(String(e)));
     await settingsPage.addInitScript(digimonFixture, data);
@@ -364,13 +364,12 @@ function digimonFixture(data) {
     await settingsPage.waitForFunction(() => typeof state !== 'undefined' && state.settings);
     await settingsPage.locator('[data-settings-tab=pets]').click();
     await settingsPage.waitForSelector('#digimon-settings');
-    // At stageIdx = 2 (Agumon), only stages 0, 1, 2 are unlocked; locked stages 3..5 stay hidden
-    assert.equal(await settingsPage.locator('#digimon-settings .digimon-stage-pill').count(), 3);
-    assert.equal(await settingsPage.locator('[data-digimon-stage="3"]').count(), 0);
-    assert.equal(await settingsPage.locator('[data-digimon-stage="4"]').count(), 0);
-    assert.equal(await settingsPage.locator('[data-digimon-stage="5"]').count(), 0);
-    const partialSettingsText = await settingsPage.locator('#digimon-settings').textContent();
-    assert.doesNotMatch(partialSettingsText, /暴龙兽|机械暴龙兽|战斗暴龙兽/);
+    const milestones = settingsPage.locator('#digimon-settings .digimon-stage-pill');
+    assert.equal(await milestones.count(), 7);
+    assert.equal(await settingsPage.locator('.digimon-stage-pill[data-unlocked=true]').count(), 3);
+    assert.equal(await settingsPage.locator('.digimon-stage-pill[data-unlocked=false]:disabled').count(), 4);
+    assert.match(await milestones.nth(5).innerText(), /🔒 究极体/);
+    assert.doesNotMatch(await milestones.allTextContents().then(rows => rows.join(' ')), /暴龙兽/);
 
     assert(await settingsPage.locator('#pet-scale').isVisible());
     const enableBox = settingsPage.locator('#digimon-enabled');
@@ -378,6 +377,7 @@ function digimonFixture(data) {
     assert(await settingsPage.locator('#pet-library').isVisible());
     await enableBox.click();
     await settingsPage.waitForSelector('#digimon-always-progress');
+    assert.equal(await settingsPage.locator('.digimon-stage-pill:visible').count(), 7);
     assert.equal(await settingsPage.locator('[data-digimon-line]').count(), 4);
     assert(await settingsPage.locator('#pet-library').isHidden());
     await settingsPage.waitForFunction(() => [...document.querySelectorAll('[data-digimon-line] img')].every(img => img.naturalWidth > 0));
@@ -410,7 +410,7 @@ function digimonFixture(data) {
     await settingsPage.waitForSelector('[data-digimon-line="tailmon"][data-line-state="available"]:enabled');
     assert.equal(await tailmon.isEnabled(), true);
     assert.equal(await gabumon.isEnabled(), true);
-    assert.equal(await settingsPage.locator('#digimon-settings .digimon-stage-pill').count(), 6);
+    assert.equal(await settingsPage.locator('#digimon-settings .digimon-stage-pill[data-unlocked=true]').count(), 6);
     const training = settingsPage.locator('#digimon-training');
     await training.selectOption('tailmon');
     await settingsPage.waitForSelector('[data-digimon-line="tailmon"][data-line-state="inProgress"]');
@@ -425,7 +425,7 @@ function digimonFixture(data) {
       window.AieyesDigimonSettings.update(ready);
     });
     await settingsPage.locator('#digimon-evolve-now').click();
-    await settingsPage.waitForSelector('[data-digimon-stage="6"]');
+    await settingsPage.waitForSelector('[data-digimon-stage="6"][data-unlocked=true]');
     assert.equal(await settingsPage.locator('#digimon-settings .digimon-stage-pill').count(), 7);
     assert.equal(await settingsPage.locator('.digimon-stage-pill').evaluateAll(cards =>
       new Set(cards.map(card => card.offsetTop)).size), 1, 'all seven stages fit on one row at 1024px');
@@ -437,7 +437,7 @@ function digimonFixture(data) {
     await tailmon.click();
     await settingsPage.waitForSelector('[data-digimon-line="tailmon"][data-active="true"][data-line-state="inProgress"]');
     assert.equal(await gabumon.isDisabled(), true);
-    assert.equal(await settingsPage.locator('#digimon-settings .digimon-stage-pill').count(), 1);
+    assert.equal(await settingsPage.locator('#digimon-settings .digimon-stage-pill[data-unlocked=true]').count(), 1);
     assert.match(await settingsPage.locator('.digimon-progress-card').textContent(), /雪球兽/);
     assert.match(await settingsPage.locator('.digimon-progress-card').textContent(), /累计 Token：0/);
     await agumon.click();
@@ -458,7 +458,7 @@ function digimonFixture(data) {
     await fusion.click();
     await settingsPage.waitForSelector('[data-digimon-line="omegamon"][data-active="true"]');
     assert.match(await settingsPage.locator('.digimon-progress-card').textContent(), /奥米加兽/);
-    assert.equal(await settingsPage.locator('#digimon-settings .digimon-stage-pill').count(), 1);
+    assert.equal(await settingsPage.locator('#digimon-settings .digimon-stage-pill[data-unlocked=true]').count(), 1);
     assert(await tailmon.isEnabled());
 
     // Use the real debug core response before the first evolution.

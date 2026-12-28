@@ -55,6 +55,37 @@
     }
     dispose() {this.observer.disconnect();lists.delete(this);this.nodes.clear();}
   }
+  function foldedSummary(host, sample) {
+    if (!sample) return '';
+    const facts = [], alerts = [];
+    const chip = (text, tone = 'warn') => alerts.push(`<span class="server-fold-alert" data-tone="${tone}">${escapeHTML(text)}</span>`);
+    const devices = key => hostDevices(host, key, sample[key]);
+    if (Number.isFinite(sample.load?.[0])) facts.push(AieyesI18n.t("负载 {0}", sample.load[0].toFixed(2)));
+    if (hostShows(host, 'uptime') && Number.isFinite(sample.uptime) && sample.uptime >= 0) {
+      const duration = sample.uptime >= 86400 ? AieyesI18n.t("{0} 天", Math.floor(sample.uptime / 86400)) : uptimeText(sample.uptime);
+      facts.push(AieyesI18n.t("运行 {0}", duration));
+    }
+    // Match the same metrics and device filters as the expanded lists. Show one peak per group.
+    if (hostShows(host, 'gpuThermals')) {
+      const peak = devices('gpu').reduce((max, gpu) => Number.isFinite(gpu.temperature) ? Math.max(max, gpu.temperature) : max, 0);
+      if (peak >= 85) chip(`GPU ${peak}°C`, 'danger');
+    }
+    if (hostShows(host, 'swap') && (host.metrics ?? Object.keys(groups)).includes('memory') && sample.memory) {
+      const {swapTotal, swapFree} = sample.memory;
+      const swap = capacityPercent(usedCapacity(swapTotal, swapFree), swapTotal);
+      if (swap >= 80) chip(`Swap ${Math.round(swap)}%`);
+    }
+    if (hostShows(host, 'inodes')) {
+      const peak = devices('filesystems').reduce((max, fs) => Math.max(max, capacityPercent(usedCapacity(fs.inodes, fs.inodesFree), fs.inodes) ?? 0), 0);
+      if (peak >= 90) chip(`inode ${Math.round(peak)}%`, 'danger');
+    }
+    if (hostShows(host, 'networkErrors')) {
+      const positive = n => Number.isFinite(n) && n > 0 ? n : 0;
+      const drops = devices('network').reduce((sum, net) => sum + positive(net.rxDrops) + positive(net.txDrops), 0);
+      if (drops) chip(AieyesI18n.t("丢包 {0}", compact(drops)));
+    }
+    return `<span class="server-fold-facts">${escapeHTML(facts.join(' · '))}${alerts.join('')}</span>`;
+  }
   function paintCard(card, host, result) {
     const {theme, chartPalette, chartContrast} = document.documentElement.dataset;
     const signature = JSON.stringify([theme, chartPalette, chartContrast, window.AieyesI18n?.language, host, result?.sampleSession && result?.sampleVersion != null ? [result.sampleSession, result.sampleVersion] : result, window.AieyesHostTrend?.revision ?? 0]);if (card.signature === signature) return;
@@ -62,13 +93,14 @@
     const sample = result?.sample;
     // Status is text under the name (with the sample age or failure reason); refreshing is its own button.
     const addresses = (sample?.addresses ?? []).filter((a) => a && typeof a.address === 'string');
-    const addressHTML = addresses.length ? `<div class="server-addresses" role="list" aria-label="${AieyesI18n.t("网络地址")}">${addresses.map((a) => `<button type="button" role="listitem" class="address-chip" data-copy-address="${escapeHTML(a.address)}" data-family="${a.family === 'ipv6' ? 'ipv6' : 'ipv4'}" title="${escapeHTML(AieyesI18n.t("{0} · {1} · 点击复制", a.interface || '—', a.family === 'ipv6' ? 'IPv6' : 'IPv4'))}"><span class="address-family" aria-hidden="true">${a.family === 'ipv6' ? 'v6' : 'v4'}</span>${escapeHTML(a.address)}</button>`).join('')}</div>` : '';
+    const addressHTML = addresses.length ? `<div class="server-addresses" role="list" aria-label="${AieyesI18n.t("网络地址")}">${addresses.map((a) => `<button type="button" role="listitem" class="address-chip" data-copy-address="${escapeHTML(a.address)}" data-family="${a.family === 'ipv6' ? 'ipv6' : 'ipv4'}" title="${escapeHTML(AieyesI18n.t("{0} · {1} · 点击复制", a.interface || '—', a.family === 'ipv6' ? 'IPv6' : 'IPv4'))}"><span class="address-family" aria-hidden="true">${a.family === 'ipv6' ? 'v6' : 'v4'}</span>${escapeHTML(a.address)}${uiIcon('copy')}</button>`).join('')}</div>` : '';
     const name = escapeHTML(host.name || host.target);
     patch(card.heading, `<div class="server-identity"><h2 style="margin:0">${name}</h2><div class="sub"><span class="server-target">${escapeHTML(host.target)}</span><span class="host-status" data-host-status="${escapeHTML(host.id)}"><i aria-hidden="true"></i><span data-host-status-label></span></span></div>${addressHTML}</div><div class="server-card-actions"><button type="button" class="host-reason" data-host-reason="${escapeHTML(host.id)}" hidden>${AieyesI18n.t("查看原因")}</button><button type="button" data-host-settings="${escapeHTML(host.id)}" aria-label="${AieyesI18n.t("{0}的监控设置", name)}">${AieyesI18n.t("监控设置")}</button><button type="button" class="host-refresh" data-host-refresh="${escapeHTML(host.id)}" aria-label="${AieyesI18n.t("立即采样这台主机")}" title="${AieyesI18n.t("立即采样这台主机")}">${uiIcon('refresh')}${PANEL ? '' : `<span>${AieyesI18n.t("刷新此机")}</span>`}</button></div>`);
     // A host without any reading is one row: name, status/refresh and settings; errors stay expandable below.
     card.el.toggleAttribute('data-compact', !sample);
     if (!sample) vramBreakdowns.delete(host.id);
     patch(card.summary, sample ? serverSummary(host, sample) : '');
+    patch(card.disclosure.querySelector('summary'), `<span>${AieyesI18n.t("设备明细")}</span>${foldedSummary(host, sample)}`);
     window.AieyesVramHover?.sync();
     patch(card.health, `${result?.error ? `<div class="server-feedback-summary">${AieyesUI.errorHTML(result.error, AieyesI18n.t("服务器连接失败"))}</div>` : ''}${Object.keys(sample?.errors ?? {}).filter((k) => (host.metrics ?? Object.keys(groups)).includes(k)).map((k) => `<p class="server-feedback-summary">${AieyesI18n.t("{0} · 采集失败", escapeHTML(groups[k] ?? k))}</p>`).join('')}`);
     if (!card.disclosure.open) return;
@@ -101,8 +133,8 @@
     for (const host of selected) {
       let card = cards.get(host.id);
       // The heading, actions and overview stay visible; only the per-metric details collapse, so no
-      // control is nested inside a <summary> and the toggle's name is just "设备明细".
-      if (!card) {const el = document.createElement('section');el.className = 'card server-card';el.innerHTML = `<div class="server-summary"><div class="between server-heading"></div><div data-server-summary></div><div data-server-health></div></div><details class="server-more" data-agent-detail="host:${escapeHTML(host.id)}"><summary>${AieyesI18n.t("设备明细")}</summary><div data-server-details></div><div data-server-feedback></div></details>`;const disclosure = el.querySelector('.server-more');card = { el, disclosure, heading: el.querySelector('.server-heading'), summary: el.querySelector('[data-server-summary]'), health: el.querySelector('[data-server-health]'), details: el.querySelector('[data-server-details]'), feedback: el.querySelector('[data-server-feedback]'), groups: new Map() };cards.set(host.id, card);disclosure.open = expansion.get('host:' + host.id) ?? disclosureOpen('host:' + host.id, false);disclosure.addEventListener('toggle', () => {expansion.set('host:' + host.id, disclosure.open);try {localStorage.setItem('aieyes.disclosure.v3.' + (PANEL ? 'panel.' : 'detail.') + 'host:' + host.id, String(disclosure.open));} catch (_) {};card.signature = null;if (!disclosure.open) {for (const g of card.groups.values()) g.list?.dispose();card.groups.clear();card.details.replaceChildren();card.feedback.replaceChildren();}request();});}
+      // control is nested inside the summary, even when it contains alert chips.
+      if (!card) {const el = document.createElement('section');el.className = 'card server-card';el.innerHTML = `<div class="server-summary"><div class="between server-heading"></div><div data-server-summary></div><div data-server-health></div></div><details class="server-more" data-agent-detail="host:${escapeHTML(host.id)}"><summary></summary><div data-server-details></div><div data-server-feedback></div></details>`;const disclosure = el.querySelector('.server-more');card = { el, disclosure, heading: el.querySelector('.server-heading'), summary: el.querySelector('[data-server-summary]'), health: el.querySelector('[data-server-health]'), details: el.querySelector('[data-server-details]'), feedback: el.querySelector('[data-server-feedback]'), groups: new Map() };cards.set(host.id, card);disclosure.open = expansion.get('host:' + host.id) ?? disclosureOpen('host:' + host.id, false);disclosure.addEventListener('toggle', () => {expansion.set('host:' + host.id, disclosure.open);try {localStorage.setItem('aieyes.disclosure.v3.' + (PANEL ? 'panel.' : 'detail.') + 'host:' + host.id, String(disclosure.open));} catch (_) {};card.signature = null;if (!disclosure.open) {for (const g of card.groups.values()) g.list?.dispose();card.groups.clear();card.details.replaceChildren();card.feedback.replaceChildren();}request();});}
       if (previous ? previous.nextSibling !== card.el : root.firstChild !== card.el) {if (previous) previous.after(card.el);else root.prepend(card.el);}previous = card.el;
       if (visible(card.el) || !card.signature) paintCard(card, host, samples.get(host.id));
     }

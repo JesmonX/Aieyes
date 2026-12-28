@@ -126,9 +126,29 @@ struct SessionTokenBreakdown: Decodable, Equatable {
 }
 struct SessionUsageLine: View {
     var session: LiveSession
+    // Compact session strips already wrap the entire row in a focus button.
+    var showsDetailsButton = false
+    @State private var showingDetails = false
+
     var body: some View {
-        Text(session.usageText ?? L("Token 暂未记录")).font(AppFont.secondary).foregroundStyle(.secondary)
-            .monospacedDigit().lineLimit(2).fixedSize(horizontal: false, vertical: true).help(session.usageHelp)
+        HStack(spacing: 3) {
+            Text(session.usageText ?? L("Token 暂未记录")).font(AppFont.secondary).foregroundStyle(.secondary)
+                .monospacedDigit().lineLimit(2).fixedSize(horizontal: false, vertical: true).help(session.usageHelp)
+            if showsDetailsButton {
+                Button { showingDetails.toggle() } label: {
+                    Image(systemName: "info.circle").font(AppFont.secondary)
+                        .frame(width: DesignTokens.hitTarget, height: DesignTokens.hitTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(L("用量详情")).help(L("用量详情"))
+                .popover(isPresented: $showingDetails) {
+                    Text(session.usageHelp).font(AppFont.secondary).monospacedDigit()
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        .frame(width: 320, alignment: .leading).padding(DesignTokens.spaceCard)
+                }
+            }
+        }
     }
 }
 struct SessionSnapshot: Decodable { var sessions: [LiveSession]; var unavailable: Bool; var pet: PetState? = nil; var digimon: DigimonStatus? = nil; var summary: String? = nil; var phase: String? = nil; var sources: [SessionSourceHealth]? = nil }

@@ -122,7 +122,7 @@ impl Tray for LinuxTray {
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        let mut items = vec![self.item(crate::localization::label("打开面板"), "open-panel", true)];
+        let mut items = Vec::new();
         for row in
             crate::context_menu::entries(false, self.pet_visible, self.can_hide, self.sampling)
         {

@@ -45,7 +45,11 @@ struct QuotaNotificationSettingsView: View {
         Section(L("订阅额度重置提醒")) {
             Toggle(L("提前重置时提醒"), isOn: binding(\.unexpected, fallback: true))
                 .settingsSearchTarget("订阅额度重置提醒")
+            Text(L("在上次预计的重置时间之前，查询确认额度已恢复时提醒。"))
+                .font(AppFont.secondary).foregroundStyle(.secondary)
             Toggle(L("到期重置时提醒"), isOn: binding(\.natural, fallback: false))
+            Text(L("到达或超过上次预计的重置时间后，查询确认额度已恢复时提醒。"))
+                .font(AppFont.secondary).foregroundStyle(.secondary)
             DisclosureGroup(L("检测条件")) {
                 Text(L("账户可单独设置提醒规则。退出应用或电脑休眠时暂停检测。")).font(AppFont.secondary).foregroundStyle(.secondary)
                 Text(L("以实时查询确认的额度重置为准，按上次预计重置时间区分提前与到期。持续满额时不提醒；关闭窗口后仍会检测。")).font(AppFont.secondary).foregroundStyle(.secondary)

@@ -350,6 +350,49 @@
   }
   window.__TAURI__?.event?.listen('desktop:celebrate', celebrate).catch(() => {});
   window.__TAURI__?.event?.listen('desktop:digimon-evolve', (event) => { void playEvolution(event?.payload); }).catch(() => {});
+  const orbitLayer = document.querySelector('#pet-orbit-layer');
+  const orbitAngles = { 1: [-90], 2: [-132, -48], 3: [-155, -90, -25], 4: [-168, -116, -64, -12], 5: [-176, -133, -90, -47, -4], 6: [-180, -144, -108, -72, -36, 0], 7: [-184, -153, -121, -90, -59, -27, 4] };
+  function renderOrbitNodes(agents) {
+    if (!orbitLayer || !window.AieyesOrbit) return;
+    const { orbitRingSVG, orbitProviderName, orbitQuotaSummary } = window.AieyesOrbit;
+    const angles = orbitAngles[Math.min(7, agents.length)] || [];
+    const icons = window.AieyesContract?.providerIcons || {};
+    orbitLayer.style.setProperty('--pet-scale', String(scale));
+    // Keep each button alive across status ticks so a pending hover or keyboard focus survives.
+    const previous = new Map(Array.from(orbitLayer.children, node => [node.dataset.orbitProvider, node]));
+    angles.forEach((angle, i) => {
+      const agent = agents[i], provider = agent.displayProvider || agent.provider;
+      let node = previous.get(agent.provider);
+      if (!node) {
+        node = document.createElement('button');
+        node.type = 'button';
+        node.className = 'pet-orbit-node';
+        node.dataset.orbitProvider = agent.provider;
+        node.addEventListener('click', () => {
+          window.__TAURI__?.core?.invoke('desktop_action', { action: 'orbit-agent:' + node.dataset.orbitProvider }).catch(() => {});
+        });
+      }
+      previous.delete(agent.provider);
+      const rad = angle * Math.PI / 180;
+      node.style.left = `${((116 + 84 * Math.cos(rad)) * scale).toFixed(1)}px`;
+      node.style.top = `${((122 + 76 * Math.sin(rad)) * scale).toFixed(1)}px`;
+      node.style.setProperty('--orbit-delay', `${(i * -0.35).toFixed(2)}s`);
+      node.dataset.phase = agent.phase;
+      const count = Number(agent.activeCount) || 0;
+      const label = [orbitProviderName(provider), AieyesI18n.t("{0} 个进行中", count), orbitQuotaSummary(agent, ' · '), AieyesI18n.t("单击查看会话")].filter(Boolean).join(' · ');
+      if (node.getAttribute('aria-label') !== label) {
+        node.title = label;
+        node.setAttribute('aria-label', label);
+      }
+      const overflow = agent.provider === '__overflow__', key = icons[provider];
+      const inner = overflow ? `<span>+${(agent.overflowProviders || []).length}</span>` : (key ? `<img src="provider-${key}.png" alt="">` : '');
+      const badge = !overflow && count > 1 ? `<span class="pet-orbit-badge">${count > 9 ? '9+' : count}</span>` : '';
+      const html = orbitRingSVG(agent.quota?.ring, provider) + inner + badge;
+      if (node._orbitHTML !== html) { node.innerHTML = html; node._orbitHTML = html; }
+      if (orbitLayer.children[i] !== node) orbitLayer.insertBefore(node, orbitLayer.children[i] || null);
+    });
+    for (const node of previous.values()) node.remove();
+  }
   function update(info) {
     const previousBehavior = state?.behavior;
     digimon = info.digimon?.enabled ? info.digimon : null;
@@ -363,6 +406,7 @@
       if (!state || previousBehavior !== info.pet.behavior || animationSignature !== signature) startAnimation(previousBehavior, info.pet.behavior, info.petAsset);
       animationSignature = signature;state = info.pet;
     }
+    if (orbitLayer) orbitLayer.hidden = !enabled || !state || !info.petOrbit?.length;
     if (state && info.petEnabled) {
       document.body.dataset.petBehavior = state.behavior;
       const phase = { attention: 'needsInput', blocked: 'failed', success: 'complete', rest: 'interrupted', running: 'working', working: 'tool', thinking: 'thinking', unknown: 'unknown', idle: 'idle' }[state.behavior] || 'unknown';
@@ -376,27 +420,7 @@
       ball.style.height = (padTop + 168 + 18 * (label.split('\n').length - 1)) * scale + 'px';
       if (sprite) sprite.style.marginTop = padTop * scale + 'px';
       renderDigimonHud();
-      const orbitLayer = document.querySelector('#pet-orbit-layer');
-      if (orbitLayer) {
-        const anglesMap = { 1: [-90], 2: [-132, -48], 3: [-155, -90, -25], 4: [-168, -116, -64, -12], 5: [-176, -133, -90, -47, -4], 6: [-180, -144, -108, -72, -36, 0], 7: [-184, -153, -121, -90, -59, -27, 4] };
-        const angles = anglesMap[Math.min(7, orbitAgents.length)] || [];
-        const icons = window.AieyesContract?.providerIcons || {};
-        orbitLayer.innerHTML = orbitAgents.slice(0, 7).map((agent, i) => {
-          const rad = angles[i] * Math.PI / 180;
-          const cx = (116 + 84 * Math.cos(rad)) * scale, cy = (122 + 76 * Math.sin(rad)) * scale;
-          const key = icons[agent.displayProvider];
-          const inner = agent.provider === '__overflow__' ? `<span>+${(agent.overflowProviders || []).length}</span>` : (key ? `<img src="provider-${key}.png" alt="">` : '');
-          const badge = agent.provider !== '__overflow__' && agent.activeCount > 1 ? `<span class="pet-orbit-badge">${agent.activeCount > 9 ? '9+' : agent.activeCount}</span>` : '';
-          return `<span class="pet-orbit-node" data-orbit-provider="${agent.provider}" data-phase="${agent.phase}" style="left:${cx.toFixed(1)}px;top:${cy.toFixed(1)}px;--orbit-delay:${(i * -0.35).toFixed(2)}s">${inner}${badge}</span>`;
-        }).join('');
-        for (const node of orbitLayer.querySelectorAll('.pet-orbit-node')) {
-          node.addEventListener('click', (event) => {
-            event.stopPropagation();
-            event.preventDefault();
-            window.__TAURI__?.core?.invoke('desktop_action', { action: 'orbit-agent:' + node.dataset.orbitProvider }).catch(() => {});
-          });
-        }
-      }
+      if (enabled) renderOrbitNodes(orbitAgents);
       ball.title = AieyesI18n.t("Aieyes · {0}\n单击打开面板 · 拖动移动 · 右键菜单", label);
       ball.setAttribute('aria-label', ball.title);
     }

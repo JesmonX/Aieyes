@@ -43,14 +43,15 @@ function rpc(method,params={}){return new Promise((resolve,reject)=>{const id=++
   await page.evaluate(()=>{const saved=structuredClone(state.settings);for(const r of saved.nativeConnections)r.checkedAt+=1;AieyesAgentSettings.accept(saved);});
   assert.equal(calls.filter(c=>c.method==='accounts.status.refreshBatch').length,refreshes,'scan timestamps do not invalidate device configuration');
   const credentials=page.locator('[data-agent-detail="native-connections-opencode-api"]');
-  assert.equal(await credentials.getAttribute('open'),null,'scanned credentials are collapsed by default');
-  await credentials.locator('summary').click();assert(await page.locator('[data-native-remove]').isVisible());
-  await credentials.locator('summary').click();
+  assert.equal(await credentials.locator('details').count(),0,'only one disclosure for API credentials');
+  if (!await credentials.evaluate(el=>el.open)) await credentials.locator('summary').click();
+  assert(await page.locator('[data-native-remove]').isVisible());
+  assert.equal(await page.locator('[data-native-remove]').textContent(),'从列表隐藏');
   // Unlinking everything is confirmed first: danger confirm, focus on Cancel, files untouched.
   await page.locator('[data-native-remove-all="opencode"]').click();
   const confirm=page.locator('#editor-form button[type=submit]');await confirm.waitFor();
-  assert.equal(await page.locator('#editor-title').textContent(),'取消全部引用？');
-  assert(await confirm.evaluate(el=>el.classList.contains('danger')&&el.textContent==='取消全部引用'),'unlink-all confirms with a danger button');
+  assert.equal(await page.locator('#editor-title').textContent(),'全部隐藏？');
+  assert(await confirm.evaluate(el=>el.classList.contains('danger')&&el.textContent==='全部隐藏'),'unlink-all confirms with a danger button');
   assert.equal(await page.evaluate(()=>document.activeElement?.id),'cancel-editor','destructive confirmations start on Cancel');
   assert(await page.evaluate(()=>state.settings.nativeConnections.some(r=>r.provider==='opencode')),'nothing is unlinked before confirming');
   await confirm.click();await page.waitForFunction(()=>!state.settings.nativeConnections.some(r=>r.provider==='opencode'));

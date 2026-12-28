@@ -158,7 +158,7 @@ function openRefreshStatus(key) {
   pop.dataset.key = key;
   const keys = key === 'scan' ? ['scan', 'prices'] : [key],rows = keys.flatMap((k) => (state.refreshState[k]?.failures ?? []).filter((r) => !r.dismissed).map((r) => ({ ...r, key: k, failure: r })));
   pop.innerHTML = '<strong id="refresh-status-title">' + escapeHTML(refreshLabels[key]) + '</strong>' + (rows.length ? rows.map((r, i) => '<div class="error-row"><p>' + escapeHTML(AieyesI18n.message((r.name || r.id || r.accountId || AieyesI18n.t("数据源")) + ' · ' + r.error)) + '</p><button data-status-retry="' + i + `">${AieyesI18n.t("重试")}</button><button data-status-dismiss="` + i + `">${AieyesI18n.t("关闭")}</button></div>`).join('') : '<p>' + escapeHTML(AieyesI18n.message(state.refreshState[key]?.busy ? AieyesI18n.t("正在刷新…") : keys.some((k) => state.refreshState[k]?.error) ? AieyesI18n.t("本次错误提示已关闭") : state.refreshState[key]?.success ? AieyesI18n.t("上次成功：{0}", timeLabel(state.refreshState[key].success)) : AieyesI18n.t("尚未刷新"))) + '</p>');
-  pop.querySelectorAll('[data-status-dismiss]').forEach((b) => b.onclick = () => {rows[Number(b.dataset.statusDismiss)].failure.dismissed = true;openRefreshStatus(key);});
+  pop.querySelectorAll('[data-status-dismiss]').forEach((b) => b.onclick = () => {rows[Number(b.dataset.statusDismiss)].failure.dismissed = true;updateActivity();openRefreshStatus(key);});
   pop.querySelectorAll('[data-status-retry]').forEach((b) => b.onclick = () => {const r = rows[Number(b.dataset.statusRetry)];pop.hidePopover();userRefresh(r.key, r.key === 'quotas' ? r.accountId : r.id);});pop.showPopover();if (key === 'scan') {renderQueryStatus();const query = $('#query-status');pop.append(query);query.hidden = !state.dashboardPending && !state.dashboardError;}
   if (!wasOpen || active) ((restore && pop.querySelector(restore)) ?? pop.querySelector('button') ?? pop).focus({ preventScroll: true });
 }
@@ -349,59 +349,111 @@ const narrowPanelStatus = matchMedia('(max-width: 390px)');
 const compactActivity = () => PANEL ? narrowPanelStatus.matches : document.body.classList.contains('sidebar-collapsed');
 let activitySummary = '', activityShort = '', activitySource = '';
 function activityNetwork() {return PANEL ? window.AieyesNetwork?.statusText() ?? '' : '';}
-function drawActivityLine() {
+// Reconcile the most recent refresh with cached readings. An item can appear in both.
+function systemIssues() {
+  if (!state.settings) return [];
+  const groups = [];
+  const sources = new Map(AieyesUI.usageSources(state.settings).map(s => [s.id, s]));
+  const hosts = new Map(monitoredHosts().filter(h => h.enabled).map(h => [h.id, h]));
+  const accounts = new Map(quotaCardAccounts(undefined, false).map(a => [a.id, a]));
+  function collect(key, allowed, readings, label) {
+    const refresh = state.refreshState[key], errors = new Map();
+    for (const row of readings) {
+      const id = row.accountId ?? row.id;
+      if (allowed && !allowed.has(id)) continue;
+      const error = key === 'scan' ? AieyesUI.syncFailure(row.status) : row.error;
+      if (error) errors.set(id, { ...row, error, id });
+    }
+    for (const row of refresh?.failures ?? []) {
+      const id = row.accountId ?? row.id;
+      if (id && allowed && !allowed.has(id)) continue;
+      if (row.dismissed) errors.delete(id);
+      else errors.set(id, { ...errors.get(id), ...row, id });
+    }
+    if (!errors.size && !refresh?.failures?.length && refresh?.error) errors.set(null, { error: refresh.error });
+    if (!errors.size) return;
+    const rows = [...errors.values()].map(row => {
+      const item = allowed?.get(row.id);
+      return { ...row, name: item?.name || row.name || row.id, provider: item?.provider ?? row.provider };
+    });
+    groups.push({ key, title: label(rows.length), rows });
+  }
+  collect('scan', sources, state.dashboard?.sources ?? [], n => AieyesI18n.t("{0} 个来源同步失败", n));
+  collect('quotas', accounts, state.dashboard?.quotas ?? [], n => AieyesI18n.t("{0} 个账户查询失败", n));
+  collect('hosts', hosts, state.hosts, n => AieyesI18n.t("{0} 台主机连接失败", n));
+  for (const key of ['prices','rescan']) collect(key, null, [], () => refreshLabels[key]);
+  if (state.saveError) groups.push({key:'save', title:AieyesI18n.t("保存失败"), rows:[{error:state.saveError}]});
+  if (mappingFailure) groups.push({key:'mapping', title:AieyesI18n.t("模型价格"), rows:[{error:mappingFailure.message}]});
+  return groups;
+}
+function drawActivityLine(issues = systemIssues()) {
+  if (!Array.isArray(issues)) issues = systemIssues(); // resize event
   const el = $('#activity'), compact = compactActivity(), network = activityNetwork();
-  const text = compact ? (PANEL ? activitySummary : activityShort) : [activitySummary, network].filter(Boolean).join(' · ');
-  if (!text) return;
-  const description = compact ? AieyesI18n.t("状态详情") : AieyesI18n.t(state.page === 'servers' ? "刷新服务器" : "同步记录");
-  const label = [activitySummary, network, description].filter(Boolean).join(' · ');
-  const hint = [label, activitySource, PANEL ? window.AieyesNetwork?.statusDetail() : ''].filter(Boolean).join('\n');
-  // Failures in the main window read as a short block: what failed, what is still current, and where to go.
-  const block = !PANEL && !compact && el.dataset.status === 'error' ? activityFailureHTML() : '';
+  const count = issues.reduce((sum,g) => sum + g.rows.length, 0);
+  const status = compact ? (PANEL ? activitySummary : activityShort) : [activitySummary, network].filter(Boolean).join(' · ');
+  if (!status) return;
+  const text = count && PANEL ? `⚠ ${AieyesI18n.t("{0} 项异常 · 查看", count)}` : status;
+  const title = issues.map(g => g.title).join(' · ');
+  const label = [title, activitySummary, network, AieyesI18n.t("状态详情")].filter(Boolean).join(' · ');
+  const hint = [label, activitySource, window.AieyesNetwork?.statusDetail()].filter(Boolean).join('\n');
+  const block = !PANEL && !compact && count ? activityFailureHTML(title) : '';
   if (block) {if (el._block !== block) {el._block = block;el.innerHTML = block;}el.dataset.block = 'true';}
   else {if (el._block || el.textContent !== text) {el._block = null;el.textContent = text;}delete el.dataset.block;}
   if (el.title !== hint && el.dataset.hint !== hint) el.title = hint;
   if (el.getAttribute('aria-label') !== label) el.setAttribute('aria-label', label);
-  if (compact) {el.setAttribute('aria-haspopup', 'dialog');el.setAttribute('aria-controls', 'activity-details');}
-  else {el.removeAttribute('aria-haspopup');el.removeAttribute('aria-controls');}
   const pop = $('#activity-details');
-  if (pop?.matches(':popover-open')) updateActivityDetails(pop);
+  if (pop?.matches(':popover-open')) updateActivityDetails(pop, issues);
 }
-function activityFailureHTML() {
-  const fresh = AieyesUI.freshness(state.settings, state.dashboard),failures = (state.refreshState.scan?.failures ?? []).filter((r) => !r.dismissed).length;
-  const count = state.page === 'servers' ? state.hosts.filter((h) => h.error).length : Math.max(fresh.failed, failures);
-  const title = count ? AieyesI18n.t(state.page === 'servers' ? "{0} 台主机连接失败" : "{0} 个来源同步失败", count) : AieyesI18n.t("部分失败");
-  const rest = state.page !== 'servers' && fresh.timestamp ? AieyesI18n.t("其余已同步于 {0}", timeLabel(fresh.timestamp * 1000)) : '';
-  return `<b>${escapeHTML(title)}</b>${rest ? `<span>${escapeHTML(rest)}</span>` : ''}<span class="activity-action">${AieyesI18n.t("查看并重试 ›")}</span>`;
+function activityFailureHTML(title) {
+  return `<b>${escapeHTML(title)}</b><span class="activity-action">${AieyesI18n.t("查看并重试 ›")}</span>`;
 }
-function updateActivityDetails(pop) {
-  const summary = [activitySummary, activityNetwork()].filter(Boolean).join(' · ');
-  if (pop.querySelector('p').textContent !== summary) pop.querySelector('p').textContent = summary;
-  const network = [activitySource, PANEL ? window.AieyesNetwork?.statusDetail() : ''].filter(Boolean).join('\n');
-  const info = pop.querySelector('small');
-  info.hidden = !network;
-  if (info.textContent !== network) info.textContent = network;
-  pop.querySelector('button').textContent = AieyesI18n.t(state.page === 'servers' ? "刷新服务器" : "同步记录");
+function updateActivityDetails(pop, issues = systemIssues()) {
+  const description = [activitySummary, window.AieyesNetwork?.statusText()].filter(Boolean).join(' · ');
+  const detail = [activitySource, window.AieyesNetwork?.statusDetail()].filter(Boolean).join('\n');
+  pop.querySelector('p').textContent = description;
+  pop.querySelector('small').textContent = detail;
+  const list = pop.querySelector('.activity-issues');
+  const html = issues.map(({key,title,rows}) => `<section><strong>${escapeHTML(title)}</strong>${rows.map(row => {
+    const login = key === 'quotas' && row.provider && credentialFailure(row.error);
+    const summary = AieyesUI.errorPresentation(row.error, AieyesI18n.t("读取失败")).summary;
+    return `<div>${escapeHTML([row.name,summary].filter(Boolean).join(' · '))}<div class="actions">${login ? `<button type="button" data-quota-login="${escapeHTML(row.provider + ':' + row.id)}" data-provider="${escapeHTML(row.provider)}">${AieyesI18n.t("重新登录")}</button>` : ''}<button type="button" data-issue-retry="${key}" data-id="${escapeHTML(row.id ?? '')}" ${state.refreshState[key]?.busy ? 'disabled' : ''}>${AieyesI18n.t("重试")}</button></div></div>`;
+  }).join('')}</section>`).join('');
+  if (list._html !== html) {
+    const focused = list.contains(document.activeElement);
+    list.innerHTML = html;list._html = html;
+    if (focused) pop.querySelector('[data-activity-page]').focus({preventScroll:true});
+  }
 }
 function activateActivity() {
-  const key = state.page === 'servers' ? 'hosts' : 'scan';
-  if ($('#activity')?.dataset.block) {openRefreshStatus(key);return;}
-  if (!compactActivity()) {void userRefresh(key);return;}
   const el = $('#activity');
   let pop = $('#activity-details');
   if (!pop) {
     pop = document.createElement('div');pop.id = 'activity-details';pop.popover = 'auto';pop.setAttribute('role', 'dialog');pop.setAttribute('aria-labelledby', 'activity-details-title');
-    pop.innerHTML = '<strong id="activity-details-title"></strong><p></p><small></small><button type="button"></button>';
-    pop.querySelector('button').onclick = () => {pop.hidePopover();el.focus();void userRefresh(state.page === 'servers' ? 'hosts' : 'scan');};
-    pop.addEventListener('toggle', () => {if (compactActivity()) el.setAttribute('aria-expanded', String(pop.matches(':popover-open')));else el.removeAttribute('aria-expanded');});
+    pop.innerHTML = `<strong id="activity-details-title"></strong><p></p><div class="activity-issues"></div><small></small><div class="actions"><button type="button" data-activity-page></button><button type="button" data-activity-network></button></div>`;
+    pop.onclick = event => {
+      const button = event.target.closest('button');if (!button) return;
+      if (button.hasAttribute('data-activity-network')) {void window.AieyesNetwork?.refresh(true);return;}
+      pop.hidePopover();el.focus({preventScroll:true});
+      const key = button.dataset.issueRetry;
+      if (key === 'save') scheduleGeneralSave();
+      else if (key === 'mapping') void submitMapping(mappingFailure?.reprice);
+      else if (key) void userRefresh(key, ...(button.dataset.id ? [button.dataset.id] : []));
+      else if (button.hasAttribute('data-activity-page')) void refreshPage();
+    };
+    pop.addEventListener('toggle', () => el.setAttribute('aria-expanded', String(pop.matches(':popover-open'))));
+    pop.onkeydown = e => {if (e.key === 'Escape') {e.preventDefault();pop.hidePopover();el.focus();}};
     document.body.append(pop);
   }
   if (pop.matches(':popover-open')) {pop.hidePopover();return;}
-  pop.querySelector('strong').textContent = AieyesI18n.t("状态详情");updateActivityDetails(pop);
+  pop.querySelector('strong').textContent = AieyesI18n.t("状态详情");
+  pop.querySelector('[data-activity-page]').textContent = AieyesI18n.t("刷新本页");
+  pop.querySelector('[data-activity-network]').textContent = AieyesI18n.t("立即测速");
+  updateActivityDetails(pop);
   const rect = el.getBoundingClientRect();
   pop.style.left = Math.max(8, Math.min(rect.left, innerWidth - 328)) + 'px';
   pop.style.bottom = Math.max(8, innerHeight - rect.top + 6) + 'px';
-  pop.showPopover();pop.querySelector('button').focus({preventScroll:true});
+  pop.style.maxHeight = Math.max(88, rect.top - 14) + 'px';
+  pop.showPopover();pop.querySelector('button:not(:disabled)').focus({preventScroll:true});
 }
 addEventListener('resize', drawActivityLine);
 function updateActivity() {
@@ -411,7 +463,7 @@ function updateActivity() {
   const enabledHosts = monitoredHosts().filter((h) => h.enabled),updatedHosts = enabledHosts.filter((h) => hostStatus(h, state.hosts.find((r) => r.id === h.id)) === 'ok').length;
   // Background host monitoring samples every few seconds; only an explicit refresh counts as busy.
   const running = Object.entries(state.refreshState).filter(([k, v]) => v.busy && !(k === 'hosts' && state.hostMonitoring && !hostMonitorRequestBusy)).map(([k]) => refreshLabels[k]);
-  const failed = mappingFailure || state.saveError || fresh.failed || Object.values(state.refreshState).some((v) => v.error) || state.hosts.some((h) => h.error);
+  const failed = systemIssues().length > 0;
   const engineBusy = ['scan', 'rescan', 'prices'].some((key) => state.refreshState[key]?.busy);
   const status = state.busy || running.length ? 'busy' : failed ? 'error' : fresh.delayed ? 'warning' : data ? 'success' : 'info';
   if (el.dataset.status !== status) el.dataset.status = status;
@@ -419,7 +471,7 @@ function updateActivity() {
   const detail = running.length ? AieyesI18n.t("{0}中…", running.join("、")) : state.busy ? AieyesI18n.t("保存中…") : failed ? AieyesI18n.t("部分失败") : state.page === 'servers' ? updatedHosts < enabledHosts.length ? AieyesI18n.t("存在延迟或未采样") : '' : fresh.delayed ? AieyesI18n.t("{0} 个来源有延迟", fresh.delayed) : '';
   const text = [state.page === 'servers' ? AieyesI18n.t("{0}/{1} 台已更新", updatedHosts, enabledHosts.length) : data ? AieyesI18n.t("记录同步于 {0}", timeLabel(data * 1000)) : fresh.total ? AieyesI18n.t("记录尚未全部同步") : AieyesI18n.t("未接入用量来源"), detail].filter(Boolean).join(' · ');
   activitySummary = text;
-  activitySource = state.page === 'servers' ? AieyesI18n.t("按每台已启用主机的状态统计；点击刷新服务器") : AieyesI18n.t("各来源最后成功同步时间（取最早）；查询生成于 {0}；点击同步记录", date(state.dashboard?.generatedAt));
+  activitySource = state.page === 'servers' ? AieyesI18n.t("按每台已启用主机的状态统计") : AieyesI18n.t("各来源最后成功同步时间（取最早）；查询生成于 {0}", date(state.dashboard?.generatedAt));
   activityShort = status === 'busy' ? AieyesI18n.t("进行中") : status === 'error' ? AieyesI18n.t("异常") : status === 'warning' || detail ? AieyesI18n.t("延迟") : data || state.page === 'servers' && updatedHosts ? AieyesI18n.t("已同步") : AieyesI18n.t("待同步");
   // Not a live region: background refreshes rewrite it often and must stay silent.
   if (el.getAttribute('role') !== 'button') {el.tabIndex = 0;el.setAttribute('role', 'button');}
@@ -532,7 +584,8 @@ document.addEventListener('toggle', (event) => {
 function quotaNeedsAttention(q) {return typeof q?.error === 'string' && q.error.trim().length > 0;}
 function quotaGroupFailures(provider) {
   const group = document.querySelector('.quota-group[data-provider="' + CSS.escape(provider) + '"]');
-  const visible = new Set([...(group?.querySelectorAll('[data-quota]') ?? [])].map((node) => node.dataset.quota));
+  const visible = provider === '*' ? new Set([...document.querySelectorAll('.quota-rings [data-quota-account]')].map(node => node.dataset.quotaAccount))
+    : new Set([...(group?.querySelectorAll('[data-quota]') ?? [])].map((node) => node.dataset.quota));
   const accounts = new Set((state.settings?.accounts ?? []).filter((a) => a.quotaEnabled && !a.archived).map((a) => a.provider + ':' + a.id));
   const quotas = new Map((state.dashboard?.quotas ?? []).map((q) => [q.provider + ':' + q.accountId, q]));
   return [...visible].filter((key) => accounts.has(key)).map((key) => quotas.get(key)).filter(quotaNeedsAttention);
@@ -589,7 +642,7 @@ function openQuotaFailures(provider) {
     pop.addEventListener('toggle', () => {for (const button of document.querySelectorAll('[data-quota-failures]')) button.setAttribute('aria-expanded', String(pop.matches(':popover-open') && button.dataset.quotaFailures === pop.dataset.provider));if (!pop.matches(':popover-open')) flushRender();});
     document.body.append(pop);
   }
-  pop.dataset.provider = provider;pop.querySelector('#quota-failures-title').textContent = AieyesI18n.t("{0} · 额度查询失败", providers[provider] ?? provider);
+  pop.dataset.provider = provider;pop.querySelector('#quota-failures-title').textContent = provider === '*' ? AieyesI18n.t("额度查询失败") : AieyesI18n.t("{0} · 额度查询失败", providers[provider] ?? provider);
   pop.showPopover();updateQuotaFailurePopover();pop.querySelector('[data-quota-failure-close]').focus({ preventScroll: true });
 }
 document.addEventListener('click', (event) => {const button = event.target.closest('[data-quota-failures]');if (button) {event.preventDefault();openQuotaFailures(button.dataset.quotaFailures);}});
@@ -601,6 +654,11 @@ document.addEventListener('keydown', (event) => {
 window.addEventListener('resize', positionQuotaFailures);
 document.addEventListener('scroll', positionQuotaFailures, true);
 function updateQuotaGroupAttention() {
+  const all = document.querySelector('[data-quota-failures="*"]');
+  if (all) {
+    const count = quotaGroupFailures('*').length;
+    all.hidden = !count;all.textContent = `⚠ ${AieyesI18n.t("{0} 个失败", count)}`;
+  }
   for (const group of document.querySelectorAll('.quota-group')) {
     const count = quotaGroupFailures(group.dataset.provider).length;
     const badge = document.querySelector('[data-quota-failures="' + CSS.escape(group.dataset.provider) + '"]');if (!badge) continue;
@@ -712,10 +770,14 @@ function quotaSection(d) {
   if (!accounts.length && !eligible.some(filtered) && quotaCardAccounts(d.quotas, false).some(filtered)) return `<div class="card empty-quota" data-free-quota-hidden>${AieyesUI.emptyStateHTML({ icon: 'eye', title: AieyesI18n.t("免费账户的额度卡片已隐藏"), message: AieyesI18n.t("可在高级设置中重新显示免费账户的额度。"), action: `<button type="button" data-open-advanced>${AieyesI18n.t("高级设置")}</button>`, compact: PANEL })}</div>`;
   if (!accounts.length) return `<div class="card empty-quota">${AieyesUI.emptyStateHTML({ icon: 'account', title: state.provider ? AieyesI18n.t("此 Agent 暂无显示账户") : AieyesI18n.t("尚未显示账户"), message: PANEL && eligible.length ? AieyesI18n.t("选择要在面板中查看的账户。") : AieyesI18n.t("接入账户后，可在这里查看订阅额度与重置时间。"), action: PANEL && eligible.length ? `<button type="button" data-empty-panel-accounts>${AieyesI18n.t("选择面板账户")}</button>` : `<button data-add-quota>${AieyesI18n.t("接入账户")}</button>`, compact: PANEL })}</div>`;
   const groups = [...new Set(accounts.map((a) => AieyesUI.agentProvider(a.provider)))],rings = window.AieyesQuotaRings,ringStyle = rings?.style() ?? 'card';
-  const displayTools = `${rings?.switchHTML(ringStyle) ?? ''}${quotaSortMenu(sortMode)}`;
-  const displayMenu = PANEL ? displayTools : `<details class="quota-view-menu" ${compactQuotaControls.matches ? '' : 'open'}><summary title="${AieyesI18n.t("更多操作")}">${uiIcon('more')}<span>${AieyesI18n.t("更多操作")}</span></summary><div class="quota-view-options">${displayTools}</div></details>`;
+  const displayTools = (rings?.switchHTML(ringStyle) ?? '') + quotaSortMenu(sortMode);
+  const styleName = {card:AieyesI18n.t("卡片"),dial:AieyesI18n.t("表盘"),tile:AieyesI18n.t("小卡")}[ringStyle];
+  const sortName = {custom:AieyesI18n.t("自定义"),remaining:AieyesI18n.t("剩余额度"),reset:AieyesI18n.t("重置时间")}[sortMode];
+  const failed = accounts.filter(a => quotaNeedsAttention(quotaFor(a))).length;
+  const failureButton = ringStyle === 'card' ? '' : `<button type="button" class="quota-error-count" data-quota-failures="*" aria-haspopup="dialog" aria-expanded="false" ${failed ? '' : 'hidden'}>⚠ ${AieyesI18n.t("{0} 个失败", failed)}</button>`;
+  const displayMenu = PANEL ? displayTools : `<details class="quota-view-menu" ${compactQuotaControls.matches ? '' : 'open'}><summary title="${AieyesI18n.t("更多操作")}"><span>${styleName} · ${sortName}</span>${uiIcon('down')}</summary><div class="quota-view-options">${displayTools}</div></details>`;
   const ringLegend = ringStyle !== 'card' && rings?.legendHTML ? rings.legendHTML() : '';
-  const heading = `<div class="section-head quota-heading"><h2>${AieyesI18n.t("账户额度")} <span class="count">${AieyesI18n.t("{0} 个账户", accounts.length)}</span>${refreshIndicator('quotas')}${ringLegend}</h2><div class="section-actions">${displayMenu}<button id="read-quotas" ${state.quotaBusy || state.refreshState.quotas?.busy ? 'disabled' : ''}>${state.quotaBusy ? AieyesI18n.t("读取中…") : AieyesI18n.t("刷新额度")}</button></div></div>`;
+  const heading = `<div class="section-head quota-heading"><h2>${AieyesI18n.t("账户额度")} <span class="count">${AieyesI18n.t("{0} 个账户", accounts.length)}</span>${refreshIndicator('quotas')}${failureButton}${ringLegend}</h2><div class="section-actions">${displayMenu}<button id="read-quotas" ${state.quotaBusy || state.refreshState.quotas?.busy ? 'disabled' : ''}>${state.quotaBusy ? AieyesI18n.t("读取中…") : AieyesI18n.t("刷新额度")}</button></div></div>`;
   // Dial and tile styles list every account in one flat grid, in the same order and filters.
   if (ringStyle !== 'card') return heading + rings.gridHTML(accounts.map((account) => ({ account, quota: visibleQuota(quotaFor(account)) })), ringStyle);
   return heading + `<div class="quota-groups">` + groups.map((provider) => {
@@ -1553,7 +1615,8 @@ const credentialFailure = (message) => /凭据|登录|授权|过期|token|unauth
 function quotaErrorHTML(q, key) {
   const { summary, details } = AieyesUI.errorPresentation(q.error, AieyesI18n.t("额度查询失败")),credential = credentialFailure(q.error);
   const stamp = q.snapshotAt > 0 ? q.snapshotAt : q.updatedAt;
-  const age = stamp > 0 ? `<small>${escapeHTML(AieyesI18n.t("下方是 {0} 的读数", timeLabel(stamp * 1000)))}</small>` : '';
+  const hasReading = q.windows?.length || q.balances?.length || q.meters?.length || q.credits || q.extraUsage || q.bankReset;
+  const age = hasReading && stamp > 0 ? `<small>${escapeHTML(AieyesI18n.t("下方保留 {0} 的上次读数", timeLabel(stamp * 1000)))}</small>` : '';
   return `<div class="error quota-error" data-kind="${credential ? 'credential' : 'other'}"><span class="quota-error-icon" aria-hidden="true">${uiIcon(credential ? 'account' : 'warning')}</span><span class="quota-error-text"><strong>${escapeHTML(summary)}</strong>${age}</span><span class="quota-error-actions">${credential ? `<button type="button" class="tinted" data-quota-login="${escapeHTML(key)}" data-provider="${escapeHTML(q.provider)}">${AieyesI18n.t("重新登录")}</button>` : ''}<button type="button" data-retry-quota="${escapeHTML(q.accountId)}">${AieyesI18n.t("重试")}</button></span>${details ? `<div class="error-detail"><details class="error-details"><summary>${AieyesI18n.t("错误详情")}</summary><pre tabindex="0">${escapeHTML(details)}</pre></details></div>` : ''}</div>`;
 }
 document.addEventListener('click', (event) => {const button = event.target instanceof Element ? event.target.closest('[data-quota-login]') : null;if (button) void openSettings({ provider: button.dataset.provider, accountKey: button.dataset.quotaLogin, section: 'accounts' });});
@@ -1573,7 +1636,6 @@ function quotaSupplement(q, item = AieyesQuotaRings.models(q)[0]) {
   const creditText = q.credits?.unlimited ? AieyesI18n.t("无限") : q.credits?.balance != null ? creditAmount(q.credits.balance) + ' credits' : q.credits?.hasCredits ? AieyesI18n.t("数量未知") : '—';
   const creditValue = !q.credits?.unlimited && q.credits?.balance != null && Number.isFinite(Number(q.credits.balance)) && creditRecord?.status !== 'pending' && Number.isFinite(creditRecord?.valuePer1000) ? Number(q.credits.balance) * creditRecord.valuePer1000 / 1000 : null;
   const creditSummary = creditText + (Number.isFinite(creditValue) ? ' ≈ ' + money(creditValue) + ' USD' : '');
-  const valueOrb = (label, value, hint = '') => `<span class="orb-label">${escapeHTML(label)}</span><span class="value-orb" title="${escapeHTML(hint)}"><strong>${escapeHTML(value)}</strong></span>`;
   const estimates = (rows, credit = false) => {
     const entries = AieyesUI.estimateEntries(rows, credit, q, groupId);
     const attr = credit ? `data-credit-estimate="${escapeHTML(key)}"` : `data-estimate="${escapeHTML(key)}" data-estimate-group="${escapeHTML(groupId)}"`;
@@ -1584,6 +1646,7 @@ function quotaSupplement(q, item = AieyesQuotaRings.models(q)[0]) {
   const metric = (title, reset, resetHelp, remaining, summary = '', extraClass = '', typeId = '') => `<div class="supplement-period ${extraClass}"${typeId ? ` data-quota-type="${escapeHTML(typeId)}"` : ''}><div class="period-heading"><span>${escapeHTML(title)}</span>${reset ? `<time title="${escapeHTML(resetHelp)}">${escapeHTML(reset)}</time>` : ''}</div><strong aria-label="${escapeHTML(summary || AieyesI18n.t("剩余 {0}",pct(remaining)))}"${summary ? ' class="meter-summary"' : ''}>${escapeHTML(summary || pct(remaining))}</strong>${remaining == null ? '' : resourceBar(remaining,AieyesI18n.t("剩余 {0}",pct(remaining)),true)}</div>`;
   return `<section class="quota-supplement" data-ring-detail data-quota="${escapeHTML(key)}" data-quota-type="${escapeHTML(item?.typeId)}" data-provider="${escapeHTML(q.provider)}">
     <div class="orb-account">${providerMark(q.provider)}<span class="supplement-identity">${escapeHTML(q.identity?.email || q.identity?.providerAccountId || q.name)}</span>${q.plan && AieyesUI.subscription(q.plan).length <= 10 ? subscriptionBadge(q.plan) : ''}${window.AieyesAccountTargets?.eligible(key) ? `<button data-switch-account="${escapeHTML(key)}" title="${AieyesI18n.t("切换账户")}" aria-label="${AieyesI18n.t("切换账户")}">${uiIcon('switch')}</button>` : ''}${PANEL ? `<button data-show-account="${escapeHTML(key)}" title="${AieyesI18n.t("在主窗口中查看")}" aria-label="${AieyesI18n.t("在主窗口中查看")}">${uiIcon('expand')}</button>` : ''}<button type="button" data-close-ring-detail aria-label="${AieyesI18n.t("收起")}" title="${AieyesI18n.t("收起")}">${uiIcon('chevron')}</button></div>
+    ${q.error ? quotaErrorHTML(q, key) : ''}
     ${group || q.plan && AieyesUI.subscription(q.plan).length > 10 ? `<div class="orb-context">${group ? `<span class="agy-group-head">${AieyesQuotaRings.groupIconHTML(group)}<strong>${escapeHTML(group)}</strong></span>` : ''}${q.plan && AieyesUI.subscription(q.plan).length > 10 ? subscriptionBadge(q.plan) : ''}</div>` : ''}
     <div class="supplement-content"><div class="supplement-primary">${windows.length ? `<div class="supplement-periods">${windows.map(w => {
       const remaining = Number.isFinite(w.usedPercent) ? resourcePercent(100 - w.usedPercent) : null;
@@ -1595,15 +1658,22 @@ function quotaSupplement(q, item = AieyesQuotaRings.models(q)[0]) {
       if (creditsMeter) return metric(["qoder","qoder-cn"].includes(q.provider) ? AieyesQuotaRings.meterLabel(m) : AieyesI18n.message(m.label),m.resetsAt ? date(m.resetsAt) : '',m.resetsAt ? date(m.resetsAt) : '',remaining,quotaMeterSummary(m,true),'meter-bar', AieyesQuotaRings.meterType(m).id);
       return `<div class="meter-orbit" data-quota-type="${escapeHTML(AieyesQuotaRings.meterType(m).id)}"><span class="detail-ring">${AieyesQuotaRings.ringSVG(AieyesQuotaRings.ring({...q,windows:[],meters:[m]}),28,3)}<span>${uiIcon('credit')}</span></span><div><b>${escapeHTML(m.label)}</b><strong>${escapeHTML(quotaMeterSummary(m))}</strong>${m.resetsAt ? `<small>↻ ${escapeHTML(date(m.resetsAt))}</small>` : ''}</div></div>`;
     }).join('')}</div></div><div class="supplement-facts">${windows.length ? estimates(records) : ''}
-    ${(q.balances ?? []).map(b => `<div class="wallet-orbit" data-quota-type="balance">${valueOrb(b.currency, b.total)}<small>${escapeHTML(AieyesI18n.t("赠送 {0}", b.granted))} · ${escapeHTML(AieyesI18n.t("充值 {0}", b.toppedUp))}</small></div>`).join('')}${extraUsageHTML(q.extraUsage)}
-    ${q.provider === 'codex' && !q.hiddenQuotaTypes?.has('credits') ? `<button class="supplement-row credit-value-row" data-quota-type="credits" data-credit-estimate="${escapeHTML(key)}">${uiIcon('money')}<span>${AieyesI18n.t("余额")}</span><strong>${escapeHTML(creditSummary)}</strong>${uiIcon('right')}</button>` : ''}
+    ${(q.balances ?? []).map(b => balanceHTML(b, 'wallet-orbit')).join('')}${extraUsageHTML(q.extraUsage)}
+    ${q.provider === 'codex' && !q.hiddenQuotaTypes?.has('credits') ? `<button class="supplement-row credit-value-row" data-quota-type="credits" data-credit-estimate="${escapeHTML(key)}">${uiIcon('credit')}<span>${AieyesI18n.t("Credits 余额")}</span><strong>${escapeHTML(creditSummary)}</strong>${uiIcon('right')}</button>` : ''}
     <button class="supplement-row analysis-row" data-view-analysis="${escapeHTML(key)}">${uiIcon('trend')}<span>${AieyesI18n.t("查看分析")}</span><strong></strong>${uiIcon('right')}</button>
     </div></div>
-    ${q.bankReset ? `<details class="supplement-disclosure" data-agent-detail="ring-bank:${escapeHTML(key)}"><summary class="supplement-row">${uiIcon('stack')}<span>Bank Reset</span><strong>${AieyesI18n.t("{0} 次可用",q.bankReset.availableCount)}</strong>${uiIcon('right')}</summary><div class="bank-items">${(q.bankReset.credits ?? []).map(c => `<div><b>${escapeHTML(c.title || 'Reset Credit')}</b><small>${escapeHTML(AieyesI18n.message(({available:'可用',redeeming:'处理中',redeemed:'已使用'})[c.status] || '未知状态'))} · ${escapeHTML(c.expiresAt ? date(c.expiresAt) : AieyesI18n.t("无到期时间"))}</small></div>`).join('') || escapeHTML(AieyesI18n.t("未提供"))}</div></details>` : ''}
-    ${q.metadataError ? `<small class="muted">${escapeHTML(AieyesI18n.message(q.metadataError))}</small>` : ''}${q.error ? `<div class="error">${AieyesUI.errorHTML(q.error)}<button data-retry-quota="${escapeHTML(q.accountId)}">${AieyesI18n.t("重试")}</button></div>` : ''}
-    <div class="orb-footer">${quotaAgeHTML(q)}</div></section>`;
+    ${q.bankReset ? `<details class="supplement-disclosure" data-agent-detail="ring-bank:${escapeHTML(key)}"><summary class="supplement-row">${uiIcon('stack')}${bankResetLabel()}<strong>${AieyesI18n.t("{0} 次可用",q.bankReset.availableCount)}</strong>${uiIcon('right')}</summary><div class="bank-items">${(q.bankReset.credits ?? []).map(c => `<div><b>${escapeHTML(c.title || AieyesI18n.t("重置卡"))}</b><small>${escapeHTML(AieyesI18n.message(({available:'可用',redeeming:'处理中',redeemed:'已使用'})[c.status] || '未知状态'))} · ${escapeHTML(c.expiresAt ? date(c.expiresAt) : AieyesI18n.t("无到期时间"))}</small></div>`).join('') || escapeHTML(AieyesI18n.t("未提供"))}</div></details>` : ''}
+    ${q.metadataError ? `<small class="muted">${escapeHTML(AieyesI18n.message(q.metadataError))}</small>` : ''}
+    <div class="orb-footer">${q.updatedAt > 0 ? `<time>${escapeHTML(date(q.updatedAt))}</time>` : ''}${quotaAgeHTML(q)}</div></section>`;
 }
 // `ring`: the full card opened from a ring tile, always expanded; its title collapses it back into the tile.
+function balanceHTML(b, className) {
+  const breakdown = b.granted != null || b.toppedUp != null ? AieyesI18n.t("其中赠送 {0} · 充值 {1}", balanceText(b.currency, b.granted ?? '0'), balanceText(b.currency, b.toppedUp ?? '0')) : '';
+  return `<div class="${className}" data-quota-type="balance"><div class="balance-line"><span class="credit-label">${uiIcon('credit')}${AieyesI18n.t("余额")}</span> <strong>${escapeHTML(balanceText(b.currency, b.total))}</strong></div>${breakdown ? `<div class="tiny muted balance-detail">${escapeHTML(breakdown)}</div>` : ''}</div>`;
+}
+function bankResetLabel() {
+  return `<span title="${AieyesI18n.t("可在服务商处使用重置卡，提前恢复符合条件的额度。")}">${AieyesI18n.t("重置卡（Bank Reset）")} ⓘ</span>`;
+}
 function quotaCard(q, visibleAccounts = 1, ring = false) {
   const cardIdentity = q.identity?.email || (!["qoder", "qoder-cn"].includes(q.provider) ? q.identity?.providerAccountId : '');
   const key = q.provider + ':' + q.accountId,records = [...(state.dashboard?.quotaEstimates ?? []), ...(state.dashboard?.automaticEstimateSummaries ?? []).filter((e) => e.kind === 'quota')].filter((e) => e.accountKey === key),credits = [...(state.dashboard?.creditEstimates ?? []), ...(state.dashboard?.automaticEstimateSummaries ?? []).filter((e) => e.kind === 'credits')].filter((e) => e.accountKey === key),latest = AieyesUI.canonicalEstimates(records)[0],credit = AieyesUI.estimateEntries(credits, true)[0]?.record ?? AieyesUI.canonicalEstimates(credits)[0];
@@ -1616,7 +1686,7 @@ function quotaCard(q, visibleAccounts = 1, ring = false) {
     const groups = AieyesQuotaRings.windowSets(q).map(({label, windows}) => [label, windows]);
     windows = `<div class="agy-groups">${[...groups].map(([group, rows]) => `<div class="agy-group" data-quota-type="${escapeHTML(AieyesQuotaRings.windowType(q, rows[0]).id)}"><div class="agy-group-head">${AieyesQuotaRings.groupIconHTML(group)}<strong title="${escapeHTML(group)}">${escapeHTML(group)}</strong></div><div class="agy-windows">${rows.sort((a, b) => (a.windowMinutes ?? 0) - (b.windowMinutes ?? 0)).map((w) => windowHTML({ ...w, name: w.windowMinutes === window.AieyesContract.windows.week ? '7d' : w.windowMinutes === window.AieyesContract.windows.fiveHour ? '5h' : w.name })).join('')}</div>${estimateEntry(q, records.filter((e) => e.groupId === (rows[0]?.groupId || group)), rows[0]?.groupId || group)}</div>`).join('')}</div>`;
   }
-  return `<div class="card quota-card" tabindex="0" data-provider="${escapeHTML(q.provider)}" data-quota="${escapeHTML(key)}"${ring ? ' data-ring-detail' : ''}${q.error ? ' data-quota-failed="true"' : ''}><details class="quota-disclosure" data-collapsible="${collapsible}" data-agent-detail="quota:${escapeHTML(key)}" ${expanded ? 'open' : ''}><summary class="quota-title"><h3>${providerMark(q.provider)}<span class="quota-heading-label"><span class="quota-name" title="${escapeHTML(q.name)}">${AieyesUI.splitName(q.name)}</span>${cardIdentity && cardIdentity !== q.name ? `<small class="quota-email" title="${escapeHTML(cardIdentity)}">${escapeHTML(cardIdentity)}</small>` : ''}</span>${q.plan ? `<span class="quota-subscription">${subscriptionBadge(q.plan)}${subscriptionRemaining(q.subscriptionExpiresAt)}</span>` : ''}</h3>${q.provider === 'codex' ? `<span class="quota-collapsed-summary">${q.hiddenQuotaTypes?.has('credits') ? '' : creditBalance(q, credit, true)}${q.bankReset ? `<span>${AieyesI18n.t("Bank Reset · {0} 次可用", `<strong>${escapeHTML(String(q.bankReset.availableCount))}</strong>`)}</span>` : ''}</span>` : ''}</summary></details><div class="quota-content">${window.AieyesAccountTargets?.eligible(key) ? `<div class="account-switch-row"><button class="account-switch-entry" data-switch-account="${escapeHTML(key)}">${AieyesI18n.t("{0}切换账户", uiIcon('switch'))}</button><span class="account-device-counts" data-device-counts="${escapeHTML(key)}">${window.AieyesAgentSettings?.countsHTML(key) ?? ''}</span></div>` : ['codex', 'antigravity'].includes(q.provider) ? `<div class="account-switch-row"><span class="muted tiny">${AieyesI18n.t("暂无可用机器")}</span><button data-account-machine-settings>${AieyesI18n.t("机器设置")}</button></div>` : ''}${q.metadataError ? `<p class="tiny muted quota-identity-note">${escapeHTML(AieyesI18n.message(q.metadataError))}${q.identity?.stale && q.plan ? AieyesI18n.t(" · 显示上次订阅") : ''}</p>` : ''}${(q.balances ?? []).map((b) => `<div class="quota-window balance-window" data-quota-type="balance"><div class="balance-line"><span class="credit-label">${uiIcon('credit')}${AieyesI18n.t("余额")}</span> <strong>${escapeHTML(balanceText(b.currency, b.total))}</strong></div>${b.granted != null || b.toppedUp != null ? `<div class="tiny muted balance-detail">${escapeHTML(AieyesI18n.t("其中赠送 {0} · 充值 {1}", balanceText(b.currency, b.granted ?? '0'), balanceText(b.currency, b.toppedUp ?? '0')))}</div>` : ''}</div>`).join('')}${extraUsageHTML(q.extraUsage)}${q.isAvailable === false ? `<div class="error">${AieyesI18n.t("当前余额不足以调用 API")}</div>` : ''}${quotaMetersHTML(q)}${windows}${quotaNoticeHTML(q)}${q.error ? quotaErrorHTML(q, key) : ''}<div class="quota-value-details">${!quotaGroupsWindows(q) && !q.hiddenQuotaTypes?.has('windows') && (q.windows.some((w) => w.windowMinutes === window.AieyesContract.windows.fiveHour || w.windowMinutes === window.AieyesContract.windows.week) || latest) ? estimateEntry(q, records) : ''}${q.provider === 'codex' && !q.hiddenQuotaTypes?.has('credits') ? creditRow(q, credit, credits) : ''}${q.bankReset ? `<details class="bank" data-agent-detail="bank:${escapeHTML(key)}"><summary>${uiIcon("stack")}<span>Bank Reset</span><span class="bank-count">${AieyesI18n.t("{0} 次可用", q.bankReset.availableCount)}</span></summary>${(q.bankReset.credits ?? []).map((c) => `<div class="between tiny muted"><span>${escapeHTML(c.title ?? 'Reset Credit')}</span><span>${AieyesI18n.t("到期 {0}", date(c.expiresAt))}</span></div>`).join('')}</details>` : ''}</div><div class="quota-footer">${q.updatedAt > 0 ? `<div class="between tiny muted quota-meta"><span>${q.origin === 'log' ? AieyesI18n.t("记录") : AieyesI18n.t("更新")} ${date(q.updatedAt)}</span>${quotaAgeHTML(q)}</div>` : ''}<span class="quota-links">${PANEL ? `<button class="quota-analysis" data-show-account="${escapeHTML(key)}" title="${AieyesI18n.t("在主窗口中查看")}">${uiIcon('expand')}${AieyesI18n.t("主窗口")}</button>` : ''}<button class="quota-analysis" data-view-analysis="${escapeHTML(key)}">${AieyesI18n.t("查看分析 {0}", uiIcon('right'))}</button></span></div></div></div>`;
+  return `<div class="card quota-card" tabindex="0" data-provider="${escapeHTML(q.provider)}" data-quota="${escapeHTML(key)}"${ring ? ' data-ring-detail' : ''}${q.error ? ' data-quota-failed="true"' : ''}><details class="quota-disclosure" data-collapsible="${collapsible}" data-agent-detail="quota:${escapeHTML(key)}" ${expanded ? 'open' : ''}><summary class="quota-title"><h3>${providerMark(q.provider)}<span class="quota-heading-label"><span class="quota-name" title="${escapeHTML(q.name)}">${AieyesUI.splitName(q.name)}</span>${cardIdentity && cardIdentity !== q.name ? `<small class="quota-email" title="${escapeHTML(cardIdentity)}">${escapeHTML(cardIdentity)}</small>` : ''}</span>${q.plan ? `<span class="quota-subscription">${subscriptionBadge(q.plan)}${subscriptionRemaining(q.subscriptionExpiresAt)}</span>` : ''}</h3>${q.provider === 'codex' ? `<span class="quota-collapsed-summary">${q.hiddenQuotaTypes?.has('credits') ? '' : creditBalance(q, credit, true)}${q.bankReset ? `<span>${AieyesI18n.t("重置卡（Bank Reset） · {0} 次可用", `<strong>${escapeHTML(String(q.bankReset.availableCount))}</strong>`)}</span>` : ''}</span>` : ''}</summary></details><div class="quota-content">${window.AieyesAccountTargets?.eligible(key) ? `<div class="account-switch-row"><button class="account-switch-entry" data-switch-account="${escapeHTML(key)}">${AieyesI18n.t("{0}切换账户", uiIcon('switch'))}</button><span class="account-device-counts" data-device-counts="${escapeHTML(key)}">${window.AieyesAgentSettings?.devicePillsHTML?.(key) ?? ''}</span></div>` : ['codex', 'antigravity'].includes(q.provider) ? `<div class="account-switch-row"><span class="muted tiny">${AieyesI18n.t("暂无可用机器")}</span><button data-account-machine-settings>${AieyesI18n.t("机器设置")}</button></div>` : ''}${q.metadataError ? `<p class="tiny muted quota-identity-note">${escapeHTML(AieyesI18n.message(q.metadataError))}${q.identity?.stale && q.plan ? AieyesI18n.t(" · 显示上次订阅") : ''}</p>` : ''}${q.error ? quotaErrorHTML(q, key) : ''}${(q.balances ?? []).map(b => balanceHTML(b, 'quota-window balance-window')).join('')}${extraUsageHTML(q.extraUsage)}${q.isAvailable === false ? `<div class="error">${AieyesI18n.t("当前余额不足以调用 API")}</div>` : ''}${quotaMetersHTML(q)}${windows}${quotaNoticeHTML(q)}<div class="quota-value-details">${!quotaGroupsWindows(q) && !q.hiddenQuotaTypes?.has('windows') && (q.windows.some((w) => w.windowMinutes === window.AieyesContract.windows.fiveHour || w.windowMinutes === window.AieyesContract.windows.week) || latest) ? estimateEntry(q, records) : ''}${q.provider === 'codex' && !q.hiddenQuotaTypes?.has('credits') ? creditRow(q, credit, credits) : ''}${q.bankReset ? `<details class="bank" data-agent-detail="bank:${escapeHTML(key)}"><summary>${uiIcon("stack")}${bankResetLabel()}<span class="bank-count">${AieyesI18n.t("{0} 次可用", q.bankReset.availableCount)}</span></summary>${(q.bankReset.credits ?? []).map((c) => `<div class="between tiny muted"><span>${escapeHTML(c.title || AieyesI18n.t("重置卡"))}</span><span>${AieyesI18n.t("到期 {0}", date(c.expiresAt))}</span></div>`).join('')}</details>` : ''}</div><div class="quota-footer">${q.updatedAt > 0 ? `<div class="between tiny muted quota-meta"><span>${q.origin === 'log' ? AieyesI18n.t("记录") : AieyesI18n.t("更新")} ${date(q.updatedAt)}</span>${quotaAgeHTML(q)}</div>` : ''}<span class="quota-links"><button type="button" data-quota-menu aria-haspopup="menu" aria-label="${AieyesI18n.t("账户操作")}" title="${AieyesI18n.t("账户操作")}">${uiIcon('more')}</button>${PANEL ? `<button class="quota-analysis" data-show-account="${escapeHTML(key)}" title="${AieyesI18n.t("在主窗口中查看")}">${uiIcon('expand')}${AieyesI18n.t("主窗口")}</button>` : ''}<button class="quota-analysis" data-view-analysis="${escapeHTML(key)}">${AieyesI18n.t("查看分析 {0}", uiIcon('right'))}</button></span></div></div></div>`;
 }
 
 // Round axis steps (1, 2, 2.5 or 5 × 10ⁿ) give readable ticks; the plot scales to the rounded top.
@@ -1993,11 +2063,12 @@ function serverSummary(host, sample) {
     const segments = vram?.byGPU.get(g.id);
     const detail = g.memoryUsedMiB == null && !(g.memoryTotalMiB > 0) ? AieyesI18n.t("暂无读数") : capacityPair(g.memoryUsedMiB == null ? null : g.memoryUsedMiB * 1048576, g.memoryTotalMiB == null ? null : g.memoryTotalMiB * 1048576);
     const memoryStrip = showMemory ? resourceStrip(AieyesI18n.t("显存"), capacityPercent(g.memoryUsedMiB, g.memoryTotalMiB), detail, true, segments, g.id) : '';
-    return `<div class="server-gpu" data-resource="gpu" data-gpu="${escapeHTML(g.id)}"><div class="server-gpu-title"><strong>GPU ${escapeHTML(g.id)}</strong><span title="${escapeHTML(g.name ?? '—')}">${escapeHTML(g.name ?? '—')}</span>${reported.length === 1 ? gpuTrend : ''}</div><div class="server-gpu-metrics" data-memory="${showMemory}">${resourceStrip(AieyesI18n.t("利用率"), g.utilization, '', false)}${memoryStrip}</div></div>`;
+    const thermals = hostShows(host, 'gpuThermals') ? [Number.isFinite(g.temperature) ? `${g.temperature}°C` : '', Number.isFinite(g.powerWatts) ? `${g.powerWatts} W` : ''].filter(Boolean).join(' · ') : '';
+    return `<div class="server-gpu" data-resource="gpu" data-gpu="${escapeHTML(g.id)}"><div class="server-gpu-title"><strong>GPU ${escapeHTML(g.id)}</strong><span title="${escapeHTML(g.name ?? '—')}">${escapeHTML(g.name ?? '—')}</span>${thermals ? `<small class="gpu-thermals" data-hot="${g.temperature >= 85}">${thermals}</small>` : ''}${reported.length === 1 ? gpuTrend : ''}</div><div class="server-gpu-metrics" data-memory="${showMemory}">${resourceStrip(AieyesI18n.t("利用率"), g.utilization, '', false)}${memoryStrip}</div></div>`;
   }).join('');
   const gpuList = `<div class="server-gpu-list balanced-grid"${vram ? ` data-vram-host="${escapeHTML(host.id)}"` : ''}>${gpuCards}</div>`;
   const filesystems = hostDevices(host, 'filesystems', sample?.filesystems),fsSummary = enabled('filesystems') ? `<div class="server-filesystems" data-resource="storage"><span class="muted">${AieyesI18n.t("文件系统")}</span><div class="server-filesystem-list balanced-grid">${filesystems.length ? filesystems.map((fs) => `<div data-filesystem="${escapeHTML(fs.id)}">${resourceStrip(fs.id, capacityPercent(fs.used, fs.total), capacityPair(fs.used, fs.total))}</div>`).join('') : `<span class="muted">${sample?.filesystems ? AieyesI18n.t("无已选挂载点") : '—'}</span>`}</div></div>` : '';
-  return `<div class="server-summary-metrics">${system ? `<div class="server-system-metrics">${system}</div>` : ''}${busiest}${gpuCards ? gpuList : enabled('gpu') ? `<span class="muted">GPU ${sample?.gpu ? AieyesI18n.t("无已选设备") : '—'}</span>` : ''}${fsSummary}${enabled('network') ? `<div class="server-network-rates balanced-grid" data-resource="network">${networks.length ? [primaryNetwork(networks)].map((n) => `<div><span>${escapeHTML(n.id)}</span><strong>↓ ${speed(n.rxBytesPerSecond)} · ↑ ${speed(n.txBytesPerSecond)}</strong></div>`).join('') : `<span>${AieyesI18n.t("网络 —")}</span>`}</div>` : ''}<div class="server-summary-facts">${hostShows(host, 'uptime') ? `<span data-host-uptime>${AieyesI18n.t("连续运行 ")}<strong>${uptimeText(sample?.uptime)}</strong></span>` : ''}<span class="server-sample-time muted">${AieyesI18n.t("采样 {0}{1}", date(sample?.timestamp), !host.enabled ? AieyesI18n.t(" · 已暂停，保留旧读数") : '')}</span></div></div>`;
+  return `<div class="server-summary-metrics">${system ? `<div class="server-system-metrics">${system}</div>` : ''}${busiest}${gpuCards ? gpuList : enabled('gpu') ? `<span class="muted">GPU ${sample?.gpu ? AieyesI18n.t("无已选设备") : '—'}</span>` : ''}${fsSummary}${enabled('network') ? `<div class="server-network-rates balanced-grid" data-resource="network">${networks.length ? [primaryNetwork(networks)].map((n) => `<div><span>${escapeHTML(n.id)}</span><strong>↓ ${speed(n.rxBytesPerSecond)} · ↑ ${speed(n.txBytesPerSecond)}</strong></div>`).join('') : `<span>${AieyesI18n.t("网络 —")}</span>`}</div>` : ''}<div class="server-summary-facts">${hostShows(host, 'uptime') ? `<span data-host-uptime>${AieyesI18n.t("连续运行 ")}<strong>${uptimeText(sample?.uptime)}</strong></span>` : ''}${host.enabled === false ? `<span class="server-sample-time muted">${AieyesI18n.t("采样 {0}{1}", date(sample?.timestamp), AieyesI18n.t(" · 已暂停，保留旧读数"))}</span>` : ''}</div></div>`;
 }
 function renderServers() {window.AieyesMotion?.captureNavigation();window.AieyesServers.render();window.AieyesSingleSelect?.mountAll($('#content'));window.AieyesMotion?.didRender('servers');}
 function serverGroupContent(key, value, host) {
@@ -2402,7 +2473,7 @@ function generalSettingsHTML(s, tab = state.generalTab) {
       + group('tray', AieyesI18n.t("系统状态栏 / 托盘"), trayRingSettingsHTML(s));
   }
   if (tab === 'storage') {
-    body = '<section class="card" id="storage-report" aria-live="polite"></section>';
+    body = '<section id="storage-report" aria-live="polite"></section>';
     queueMicrotask(() => refreshStorage());
   }
   if (tab === 'advanced') fields = `<h2>${AieyesI18n.t("账户额度")}</h2><div class="setting-row"><label><input id="field-hideFreeQuotaCards" type="checkbox" role="switch" name="hideFreeQuotaCards" ${s.hideFreeQuotaCards ? 'checked' : ''}>${AieyesI18n.t("隐藏免费账户的额度卡片")}</label>${helpHTML(AieyesI18n.t("隐藏免费账户的额度卡片"), AieyesI18n.t("适用于所有有付费套餐的 Agent。服务商返回免费套餐时隐藏该账户的额度卡片；套餐未知或读取失败时照常显示。隐藏的账户仍会查询额度，升级后自动显示。"))}</div><p class="muted tiny">${AieyesI18n.t("主窗口与面板都不显示免费账户的额度卡片")}</p>`;
@@ -2418,7 +2489,7 @@ function generalSettingsHTML(s, tab = state.generalTab) {
       return `<div class="setting-row sound-row"><label><input type="checkbox" role="switch" name="${name}" ${checked ? 'checked' : ''}>${label}</label><div class="sound-options"><select name="${key}" aria-label="${kind === 'needsInput' ? AieyesI18n.t("等待输入音色") : AieyesI18n.t("任务完成音色")}">${window.AieyesContract.sessionSoundTones.map((row) => `<option value="${row.id}" ${row.id === tone ? 'selected' : ''}>${AieyesI18n.t(row.name)}</option>`).join('')}</select><button type="button" data-sound-preview="${kind}" aria-label="${kind === 'needsInput' ? AieyesI18n.t("试听等待输入") : AieyesI18n.t("试听任务完成")}">${AieyesI18n.t("试听")}</button></div></div>`;
     };
     const volume = Math.round(Math.min(1, Math.max(0, Number.isFinite(s.sessionSounds?.volume) ? s.sessionSounds.volume : 1)) * 100);
-    fields = `<div class="between"><h2>${AieyesI18n.t("会话提示音")}</h2>${helpHTML(AieyesI18n.t("会话提示音"), AieyesI18n.t("仅在新状态发生时播放；关闭面板后仍有效。音量相对于系统输出，0% 为静音。"))}</div>${sound('needsInputSound','needsInput',AieyesI18n.t("等待输入提示音"),s.sessionSounds?.needsInput !== false)}${sound('completeSound','complete',AieyesI18n.t("任务完成提示音"),s.sessionSounds?.complete !== false)}<div class="setting-row"><label for="field-soundVolume">${AieyesI18n.t("提示音音量")}</label><div class="sound-volume"><input id="field-soundVolume" type="range" name="soundVolume" min="0" max="100" step="1" value="${volume}"><output for="field-soundVolume" data-sound-volume>${volume}%</output></div></div><p data-sound-result role="status"></p><h3>${AieyesI18n.t("订阅额度重置提醒")}</h3><div class="setting-row"><label><input type="checkbox" role="switch" name="unexpectedResetNotification" ${s.quotaResetNotifications?.unexpected !== false ? 'checked' : ''}>${AieyesI18n.t("提前重置时提醒")}</label></div><div class="setting-row"><label><input type="checkbox" role="switch" name="naturalResetNotification" ${s.quotaResetNotifications?.natural ? 'checked' : ''}>${AieyesI18n.t("到期重置时提醒")}</label></div><details class="settings-details"><summary>${AieyesI18n.t("检测条件")}</summary><p>${AieyesI18n.t("账户可单独设置提醒规则。退出应用或电脑休眠时暂停检测。")}</p><p>${AieyesI18n.t("以实时查询确认的额度重置为准，按上次预计重置时间区分提前与到期。持续满额时不提醒；关闭窗口后仍会检测。")}</p></details>`;
+    fields = `<div class="between"><h2>${AieyesI18n.t("会话提示音")}</h2>${helpHTML(AieyesI18n.t("会话提示音"), AieyesI18n.t("仅在新状态发生时播放；关闭面板后仍有效。音量相对于系统输出，0% 为静音。"))}</div>${sound('needsInputSound','needsInput',AieyesI18n.t("等待输入提示音"),s.sessionSounds?.needsInput !== false)}${sound('completeSound','complete',AieyesI18n.t("任务完成提示音"),s.sessionSounds?.complete !== false)}<div class="setting-row"><label for="field-soundVolume">${AieyesI18n.t("提示音音量")}</label><div class="sound-volume"><input id="field-soundVolume" type="range" name="soundVolume" min="0" max="100" step="1" value="${volume}"><output for="field-soundVolume" data-sound-volume>${volume}%</output></div></div><p data-sound-result role="status"></p><h3>${AieyesI18n.t("订阅额度重置提醒")}</h3><div class="setting-row"><div class="setting-row-copy"><label><input type="checkbox" role="switch" aria-describedby="unexpected-reset-description" name="unexpectedResetNotification" ${s.quotaResetNotifications?.unexpected !== false ? 'checked' : ''}>${AieyesI18n.t("提前重置时提醒")}</label><small class="muted" id="unexpected-reset-description">${AieyesI18n.t("预计重置时间之前，检测到额度恢复时通知。")}</small></div></div><div class="setting-row"><div class="setting-row-copy"><label><input type="checkbox" role="switch" aria-describedby="natural-reset-description" name="naturalResetNotification" ${s.quotaResetNotifications?.natural ? 'checked' : ''}>${AieyesI18n.t("到期重置时提醒")}</label><small class="muted" id="natural-reset-description">${AieyesI18n.t("到达预计重置时间后，确认新周期开始时通知。")}</small></div></div><details class="settings-details"><summary>${AieyesI18n.t("检测条件")}</summary><p>${AieyesI18n.t("账户可单独设置提醒规则。退出应用或电脑休眠时暂停检测。")}</p><p>${AieyesI18n.t("以实时查询确认的额度重置为准，按上次预计重置时间区分提前与到期。持续满额时不提醒；关闭窗口后仍会检测。")}</p></details>`;
     body = window.AieyesNotifications?.settingsHTML() ?? '';
   }
   if (tab === 'desktop') {
@@ -2907,6 +2978,8 @@ document.addEventListener('keydown', (event) => {
   if (next == null || index < 0) return;
   event.preventDefault();buttons.forEach((b, i) => b.tabIndex = i === next ? 0 : -1);buttons[next].focus();buttons[next].scrollIntoView({ block: 'nearest', inline: 'nearest' });
 });
+$('#activity').setAttribute('aria-haspopup','dialog');$('#activity').setAttribute('aria-controls','activity-details');
+$('#activity').setAttribute('role','button');$('#activity').tabIndex = 0;
 $('#activity').onclick = activateActivity;$('#activity').onkeydown = (e) => {if (e.key === 'Enter' || e.key === ' ') {e.preventDefault();activateActivity();}};
 document.addEventListener('keydown', (e) => {if ($('#editor')?.open || $('#quota-dialog')?.open) return;const refreshKey = e.key === 'F5' || ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'r');if (refreshKey) {e.preventDefault();if (!e.repeat) void refreshPage();return;}if (!(e.ctrlKey || e.metaKey)) return;const pageKey = { '1': 'agent', '2': 'analysis', '3': 'servers', '4': 'sessions' }[e.key];if (pageKey && !e.shiftKey && !e.altKey) {e.preventDefault();void navigatePage(pageKey);return;}if (e.key.toLowerCase() === 's' && state.page === 'settings' && !PANEL) {e.preventDefault();saveCurrentDraft();return;}if (e.key === ',') {e.preventDefault();void openSettings({ category: 'general' }).catch((error) => notify(String(error), 'error'));}if (e.shiftKey && e.key.toLowerCase() === 'd') {e.preventDefault();if (PANEL) openDetail();else {void navigatePage('agent');}}});
 // Error text remains selectable; only the explicit close control dismisses it.
@@ -3384,7 +3457,8 @@ function serverAlertFieldsHTML(s) {
   const alerts = { enabled: false, cpuPercent: 90, memoryPercent: 90, durationSeconds: 300, ...s.serverAlerts };
   const choices = (values, current) => [...new Set([...values, current])].filter(Number.isFinite).sort((a, b) => a - b);
   const percents = (current) => choices(Array.from({ length: 11 }, (_, i) => 50 + i * 5), current).map((v) => [String(v), `${v}%`]);
-  return `<h3>${AieyesI18n.t("服务器告警")}</h3><div class="setting-row"><label><input type="checkbox" role="switch" name="serverAlertsEnabled" ${alerts.enabled ? 'checked' : ''}>${AieyesI18n.t("CPU 或内存持续偏高时发送系统通知")}</label></div><div class="alert-thresholds">${select('serverAlertCpu', AieyesI18n.t("CPU 阈值"), percents(alerts.cpuPercent), String(alerts.cpuPercent))}${select('serverAlertMemory', AieyesI18n.t("内存阈值"), percents(alerts.memoryPercent), String(alerts.memoryPercent))}${select('serverAlertDuration', AieyesI18n.t("持续时间"), choices(SERVER_ALERT_DURATIONS, alerts.durationSeconds).map((v) => [String(v), v % 60 ? AieyesI18n.t("{0} 秒", v) : AieyesI18n.t("{0} 分钟", v / 60)]), String(alerts.durationSeconds))}<output>${alertRule(alerts.cpuPercent,alerts.memoryPercent,alerts.durationSeconds)}</output></div><p class="muted tiny">${AieyesI18n.t("使用率达到阈值并持续所选时间后通知一次；回落后再次升高会重新通知。Webhook 的服务器告警使用同样的阈值，检查按服务器刷新间隔进行。")}</p>`;
+  const webhook = s.webhooks?.enabled && s.webhooks.serverAlert !== false && s.webhooks.targets?.some(target => target.enabled);
+  return `<h3>${AieyesI18n.t("服务器告警")}</h3><div class="setting-row"><label><input type="checkbox" role="switch" name="serverAlertsEnabled" ${alerts.enabled ? 'checked' : ''}>${AieyesI18n.t("CPU 或内存持续偏高时发送系统通知")}</label></div><div class="alert-thresholds" data-webhook="${Boolean(webhook)}">${webhook ? `<p class="tiny webhook-threshold-note">${AieyesI18n.t("Webhook 服务器告警正在使用下方阈值")}</p>` : ''}${select('serverAlertCpu', AieyesI18n.t("CPU 阈值"), percents(alerts.cpuPercent), String(alerts.cpuPercent))}${select('serverAlertMemory', AieyesI18n.t("内存阈值"), percents(alerts.memoryPercent), String(alerts.memoryPercent))}${select('serverAlertDuration', AieyesI18n.t("持续时间"), choices(SERVER_ALERT_DURATIONS, alerts.durationSeconds).map((v) => [String(v), v % 60 ? AieyesI18n.t("{0} 秒", v) : AieyesI18n.t("{0} 分钟", v / 60)]), String(alerts.durationSeconds))}<output aria-live="polite">${alertRule(alerts.cpuPercent, alerts.memoryPercent, alerts.durationSeconds)}</output><p class="muted tiny">${AieyesI18n.t("使用率达到阈值并持续所选时间后通知一次；回落后再次升高会重新通知。Webhook 的服务器告警使用同样的阈值，检查按服务器刷新间隔进行。")}</p></div>`;
 }
 window.AieyesSettingsPages?.register('notifications', { fields: serverAlertFieldsHTML });
 window.AieyesSettingsPages?.register('advanced', { body: samplingSettingsHTML, bind: bindSamplingSettings });
@@ -3501,6 +3575,7 @@ function openAccountContext(card, target, x, y) {
     const label = AieyesI18n.t("不再显示 · {0}", AieyesI18n.message(type.label));
     addAction(types.length === 1 ? AieyesI18n.t("不再显示") : label, () => window.AieyesAgentSettings.setQuotaTypeVisible({ ...type, provider: AieyesUI.agentProvider(account.provider) }, false), label);
   }
+  addAction(AieyesI18n.t("账户设置"), () => openSettings({provider:account.provider, accountKey:key, section:'accounts'}));
   for (const [label, remove] of [[AieyesI18n.t("归档账户"),false],[AieyesI18n.t("删除账户"),true]]) {
     addAction(label, async () => {
         if (!(await window.AieyesAgentSettings.flush())) return;
@@ -3515,6 +3590,10 @@ function openAccountContext(card, target, x, y) {
   Object.assign(menu.style, {left:Math.max(0, Math.min(x, innerWidth-menu.offsetWidth))+'px',top:Math.max(0, Math.min(y, innerHeight-menu.offsetHeight))+'px'});
   menu.firstElementChild.focus();
 }
+document.addEventListener('click', event => {
+  const button = event.target.closest?.('[data-quota-menu]');if (!button) return;
+  const rect = button.getBoundingClientRect();openAccountContext(button.closest('[data-quota]'), button, rect.left, rect.bottom);
+});
 document.addEventListener('contextmenu', (event) => {const card = event.target.closest?.('[data-quota],[data-quota-placeholder],[data-quota-account]');if (card) {event.preventDefault();event.stopImmediatePropagation();openAccountContext(card,event.target,event.clientX,event.clientY);}},true);
 document.addEventListener('keydown', (event) => {if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;const card = event.target.closest?.('[data-quota],[data-quota-placeholder],[data-quota-account]');if (card) {event.preventDefault();const r=event.target.getBoundingClientRect();openAccountContext(card,event.target,r.left,r.top);}});
 document.addEventListener('pointerdown', (event) => {const menu=document.getElementById('account-context');if(menu && !menu.contains(event.target))menu.remove();},true);
@@ -3529,33 +3608,72 @@ async function refreshStorage(method = 'storage.preview', params = {}) {
     stop.onclick = async () => {stop.disabled = true;try {await api('storage.cancel');} catch (error) {stop.textContent = String(error);}};
     panel.append(stop);
   }
-  const size = (bytes) => (bytes / 1048576).toLocaleString(undefined, { maximumFractionDigits: 2 }) + ' MiB';
+  const size = bytes => {
+    const units = ['B','KiB','MiB','GiB','TiB'];
+    let unit = 0;
+    while (bytes >= 1024 && unit < units.length - 1) {bytes /= 1024;unit++;}
+    return bytes.toLocaleString(AieyesI18n.locale, {maximumFractionDigits:2}) + ' ' + units[unit];
+  };
   try {
     const result = await api(method, params);
     const report = method === 'storage.preview' ? result : await api('storage.preview');
     const labels = {hooks:AieyesI18n.t("独立 Hook 程序"), plugins:AieyesI18n.t("隔离环境插件缓存"), logs:AieyesI18n.t("隔离环境诊断日志"), runtime:AieyesI18n.t("辅助程序"), database:AieyesI18n.t("数据库与历史"), accounts:AieyesI18n.t("账号运行环境"), backups:AieyesI18n.t("历史备份"), wakeups:AieyesI18n.t("定时唤醒"), pets:AieyesI18n.t("桌宠"), other:AieyesI18n.t("其他")};
+    if (!panel.isConnected) return;
     panel.replaceChildren();
-    const row = (name, text) => {
+    const section = title => {
+      const card = document.createElement('section');card.className = 'card';
+      const heading = document.createElement('h3');heading.textContent = title;card.append(heading);panel.append(card);return card;
+    };
+    const row = (parent, name, text) => {
       const div = document.createElement('div');div.className = 'setting-row between';
       const value = document.createElement('strong');value.textContent = text;
-      div.append(name, value);panel.append(div);
+      div.append(name, value);parent.append(div);return div;
     };
-    row(AieyesI18n.t("本机"), size(Object.values(report.groups).reduce((sum, n) => sum+n, 0)));
-    for (const [key, bytes] of Object.entries(report.groups)) row(labels[key] ?? key, size(bytes));
-    if (Number.isFinite(report.allocated)) row(AieyesI18n.t("磁盘占用估计"),size(report.allocated));
-    if (report.sites?.length) {
+    const note = (parent,text) => {
+      const p = document.createElement('p');p.className = 'muted tiny';p.textContent = text;parent.append(p);
+    };
+    const disclosure = (parent,title) => {
       const details = document.createElement('details'), summary = document.createElement('summary');
-      summary.textContent = AieyesI18n.t("按客户端目录");details.append(summary);
-      for (const site of report.sites) {
-        const item = document.createElement('p');item.textContent = site.name + ' · ' + size(site.bytes);details.append(item);
-      }
-      panel.append(details);
+      summary.textContent = title;details.append(summary);parent.append(details);return details;
+    };
+    const overview = section(AieyesI18n.t("空间概览"));
+    const groups = Object.entries(report.groups).sort((a,b) => b[1] - a[1]);
+    const total = groups.reduce((sum, [,bytes]) => sum + bytes, 0);
+    const kpi = row(overview, AieyesI18n.t("本机"), size(total));kpi.classList.add('storage-kpi');
+    if (report.bytes > 0) {
+      const pill = document.createElement('span');pill.textContent = AieyesI18n.t("预计可清理 {0}",size(report.bytes));kpi.append(pill);
     }
-    if (report.lastMaintenance > 0) row(AieyesI18n.t("上次自动维护"), new Date(report.lastMaintenance * 1000).toLocaleString());
-    const maintenanceHint = document.createElement('p');
-    maintenanceHint.textContent = AieyesI18n.t("自动维护会迁移可识别的旧 Hook、清理隔离插件缓存和过期诊断日志，并在验证较新快照后回收超过 14 天的迁移备份。");
-    panel.append(maintenanceHint);
-    row(AieyesI18n.t("候选文件（清理时复核）"), report.candidates + ' · ' + size(report.bytes));
+    const bar = document.createElement('div'),legend = document.createElement('div');
+    bar.className = 'storage-bar';bar.setAttribute('aria-hidden','true');legend.className = 'storage-legend';
+    const colors = chartColors(document.documentElement.dataset.chartPalette || 'classic');
+    groups.forEach(([key,bytes],i) => {
+      const segment = document.createElement('span'), item = document.createElement('span');
+      const tint = colors[i % colors.length];segment.style.background = tint;segment.style.flexGrow = String(bytes);
+      item.style.setProperty('--storage-tint', tint);item.textContent = `${labels[key] ?? key} · ${size(bytes)}`;
+      if (bytes > 0) bar.append(segment);legend.append(item);
+    });
+    if (total) overview.append(bar);overview.append(legend);
+    if (Number.isFinite(report.allocated)) row(overview,AieyesI18n.t("磁盘占用估计"),size(report.allocated));
+    if (report.sites?.length) {
+      const dirs = disclosure(overview,AieyesI18n.t("按客户端目录"));
+      for (const site of report.sites) row(dirs,site.name,size(site.bytes));
+    }
+    if (typeof report.archived === 'boolean') row(overview,AieyesI18n.t("历史压缩"),report.archived ? AieyesI18n.t("已开启") : AieyesI18n.t("未开启"));
+    if (report.archived) {
+      const restore = document.createElement('button');restore.type = 'button';restore.textContent = AieyesI18n.t("恢复旧版数据库格式");
+      restore.onclick = () => confirmDestructive(restore.textContent, `<p>${AieyesI18n.t("恢复后将停用历史压缩，数据库占用会增加。")}</p>`, () => refreshStorage('storage.restore'), AieyesI18n.t("确认恢复"));overview.append(restore);
+    }
+    const cleanup = section(AieyesI18n.t("安全清理"));
+    const summary = AieyesI18n.t("{0} 个候选文件 · 预计释放 {1}", report.candidates, size(report.bytes));
+    note(cleanup, summary);
+    const clean = document.createElement('button');clean.type = 'button';clean.textContent = AieyesI18n.t("清理并释放 {0}…", size(report.bytes));
+    clean.disabled = !report.candidates || !report.token;
+    clean.onclick = () => confirmDestructive(AieyesI18n.t("清理已验证文件"), `<p>${escapeHTML(summary)}</p><p>${AieyesI18n.t("清理前会再次检查文件，跳过仍在使用或无法确认安全的项目。")}</p>`, () => {
+      if (clean.isConnected) return refreshStorage('storage.cleanup', {token:report.token});
+    }, AieyesI18n.t("确认清理"));
+    cleanup.append(clean);
+    const breakdown = disclosure(cleanup,AieyesI18n.t("清理与保护明细"));
+    row(breakdown,AieyesI18n.t("将清理"),summary);
     const reasons = {
       current: AieyesI18n.t("当前共享程序"),
       rollback: AieyesI18n.t("保留用于回滚"),
@@ -3567,31 +3685,36 @@ async function refreshStorage(method = 'storage.preview', params = {}) {
       recent: AieyesI18n.t("候选中未满七天（仅手动清理）"),
       adapted: AieyesI18n.t("候选中需生成恢复副本"),
     };
-    for (const [key, label] of Object.entries(reasons)) {
+    const showReason = key => {
       const values = report.reasons?.[key];
-      if (values) row(label, values[0] + ' · ' + size(values[1]));
+      if (values?.[0]) row(breakdown,reasons[key],values[0] + ' · ' + size(values[1]));
+    };
+    // Both are subsets of the candidate set, not extra files to be reclaimed.
+    ['recent','adapted'].forEach(showReason);
+    if (report.reasons?.adapted?.[0]) note(breakdown,AieyesI18n.t("保留原始 Hook 配置。恢复时请在 .aieyes/restore-ready 选择指向当前程序的副本。不同安装的副本可能带有路径标识前缀。"));
+    const protectedKeys = ['current','rollback','configured','backup','config','running','unknown'];
+    if (protectedKeys.some(key => report.reasons?.[key]?.[0])) {
+      note(breakdown,AieyesI18n.t("已受保护并跳过"));protectedKeys.forEach(showReason);
     }
-    const hint = document.createElement('p');
-    hint.textContent = AieyesI18n.t("保留原始 Hook 配置。恢复时请在 .aieyes/restore-ready 选择指向当前程序的副本。不同安装的副本可能带有路径标识前缀。");
-    panel.append(hint);
-    if (result.reasons?.failed) panel.append(AieyesI18n.t("部分文件未通过清理复核，请检查文件身份、配置、恢复副本和写入权限。"));
+    if (result.reasons?.failed) note(cleanup,AieyesI18n.t("部分文件未通过清理复核，请检查文件身份、配置、恢复副本和写入权限。"));
     if (result.removed != null && method === 'storage.cleanup') {
-      row(AieyesI18n.t("已清理"),size(result.removed));row(AieyesI18n.t("跳过项目"),String(result.skipped));
+      row(cleanup,AieyesI18n.t("已清理"),size(result.removed));row(cleanup,AieyesI18n.t("跳过项目"),String(result.skipped));
     }
+    const policy = section(AieyesI18n.t("自动维护策略"));
     const toggle = (checked, host) => {
       const label = document.createElement('label');label.className = 'setting-row';
-      const input = document.createElement('input');input.type = 'checkbox';input.checked = checked;
+      const input = document.createElement('input');input.type = 'checkbox';input.setAttribute('role','switch');input.checked = checked;
       input.onchange = () => refreshStorage(host ? 'storage.remotePolicy' : 'storage.policy', {enabled:input.checked, hostId:host?.id});
-      label.append(input,AieyesI18n.t("自动维护存储空间") + (host ? ' · ' + host.name : ''));panel.append(label);
+      label.append(host ? host.name : AieyesI18n.t("本机自动维护"),input);policy.append(label);
     };
     toggle(report.automatic);
-    for (const host of state.settings.hosts ?? []) toggle(report.authorized.includes(host.id),host);
-    if (report.archived) {
-      const restore = document.createElement('button');restore.type = 'button';restore.textContent = AieyesI18n.t("恢复旧版数据库格式");
-      restore.onclick = () => {if (window.confirm(AieyesI18n.t("恢复后将停用历史压缩，数据库占用会增加。"))) refreshStorage('storage.restore');};panel.append(restore);
+    note(policy,AieyesI18n.t("自动维护会迁移可识别的旧 Hook、清理隔离插件缓存和过期诊断日志，并在验证较新快照后回收超过 14 天的迁移备份。"));
+    if (report.lastMaintenance > 0) row(policy,AieyesI18n.t("上次自动维护"),Date.now() - report.lastMaintenance * 1000 < 21600000 ? relativeTime(report.lastMaintenance * 1000) : date(report.lastMaintenance));
+    if (state.settings.hosts?.length) {
+      const ssh = document.createElement('h4');ssh.textContent = AieyesI18n.t("SSH 远端维护");policy.append(ssh);
+      note(policy,AieyesI18n.t("仅维护以下主机已绑定 Codex 目录的隔离缓存与旧 Hook。"));
+      for (const host of state.settings.hosts) toggle(report.authorized?.includes(host.id),host);
     }
-    const clean = document.createElement('button');clean.type = 'button';clean.textContent = AieyesI18n.t("清理已验证文件");
-    clean.disabled = !report.candidates;clean.onclick = () => refreshStorage('storage.cleanup', {token:report.token});panel.append(clean);
   } catch (error) { panel.textContent = String(error); }
   finally {
     panel.setAttribute('aria-busy', 'false');

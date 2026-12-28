@@ -35,8 +35,8 @@ import Darwin
         })
     }
     @MainActor static func main() throws {
-        precondition(NativeContextMenu.entries(pet: true, visible: true).map { $0.1 } == ["open-panel", "settings", "pet-settings", "separator", "check-updates", "hide", "separator", "quit"])
-        precondition(NativeContextMenu.entries(pet: false, visible: false, sampling: true).map { $0.0 } == ["打开详情", "设置…", "管理采样…", "", "检查更新", "显示桌宠", "", "退出 Aieyes"])
+        precondition(NativeContextMenu.entries(pet: true, visible: true).map { $0.1 } == ["open-panel", "open", "settings", "pet-settings", "separator", "check-updates", "hide", "separator", "quit"])
+        precondition(NativeContextMenu.entries(pet: false, visible: false, sampling: true).map { $0.0 } == ["打开悬浮面板", "打开主窗口", "设置…", "管理采样…", "", "检查更新", "显示桌宠", "", "退出 Aieyes"])
 
         if CommandLine.arguments.contains("--window-tests") {
             _ = NSApplication.shared
@@ -441,17 +441,21 @@ import Darwin
             let event = NSEvent.mouseEvent(with: .rightMouseDown, location: NSPoint(x: 30, y: 30), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!
             let menu = panel.contentView!.menu(for: event)!
             menu.update()
-            precondition(!menu.autoenablesItems && menu.items.map(\.title) == ["打开面板", "设置…", "桌宠设置", "", "检查更新", "隐藏桌宠", "", "退出 Aieyes"] && menu.items.filter { !$0.isSeparatorItem }.allSatisfy(\.isEnabled))
+            precondition(!menu.autoenablesItems && menu.items.map(\.title) == ["打开悬浮面板", "打开主窗口", "设置…", "桌宠设置", "", "检查更新", "隐藏桌宠", "", "退出 Aieyes"] && menu.items.filter { !$0.isSeparatorItem }.allSatisfy(\.isEnabled))
             precondition(menu.items.last?.target === NSApp && menu.items.last?.action == #selector(NSApplication.terminate(_:)))
             menu.performActionForItem(at: 0); menu.performActionForItem(at: 0)
             precondition(opens == 3, "The context menu always requests opening, never toggling")
+            var mainPage: String?
+            model.showDetailPage = { mainPage = $0 }
             menu.performActionForItem(at: 1)
-            precondition(model.settingsTab == "general", "The generic Settings action opens preferences")
+            precondition(mainPage == "agent")
             menu.performActionForItem(at: 2)
+            precondition(model.settingsTab == "general", "The generic Settings action opens preferences")
+            menu.performActionForItem(at: 3)
             precondition(model.settingsTab == "pets")
-            menu.performActionForItem(at: 4)
-            precondition(updateChecks == 1, "The native context menu invokes the update callback")
             menu.performActionForItem(at: 5)
+            precondition(updateChecks == 1, "The native context menu invokes the update callback")
+            menu.performActionForItem(at: 6)
             precondition(!defaults.bool(forKey: "aieyes.pet.enabled"))
             NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: defaults)
             precondition(!panel.isVisible)

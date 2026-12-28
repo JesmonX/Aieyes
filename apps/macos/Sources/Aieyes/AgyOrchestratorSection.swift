@@ -1,6 +1,11 @@
 import SwiftUI
 
 private struct OrchestratorConfig: Decodable {
+    struct Runtime: Decodable {
+        let nodeOk, agyOk: Bool
+        let nodeVersion: String?
+    }
+    var runtime: Runtime?
     struct Subscription: Identifiable, Decodable {
         let id, name, provider: String
         let models: [String]?
@@ -55,6 +60,9 @@ struct AgyOrchestratorSection: View {
     @State private var selected = ""
     @State private var fetchedModels: [String] = []
     @State private var modelQuery = ""
+    @State private var modelOverrides: [String: Bool] = [:]
+    @State private var modelListReady = false
+    @State private var confirmDiscard = false
     @State private var manualModel = ""
     @State private var operation: String?
     private var busy: Bool { operation != nil }
@@ -69,10 +77,13 @@ struct AgyOrchestratorSection: View {
     @State private var siwcOperationId = ""
     @State private var siwcAuthUrl = ""
     @State private var siwcPhase = ""
+    @State private var showFullURL = false
     @State private var siwcError = ""
     @State private var siwcTask: Task<Void, Never>?
 
+    @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
+        let _ = interfaceLanguage
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Button(L("添加第三方"), systemImage: "plus") {
@@ -119,16 +130,7 @@ struct AgyOrchestratorSection: View {
                         Button(L("移除"), role: .destructive) { removing = item }.disabled(busy)
                     }
                 }
-                if !config.connections.isEmpty || !config.linkedAccounts.isEmpty || !config.apiProviders.isEmpty {
-                    Text(L("在 Antigravity 的模型菜单或 CLI 的 /model 中选择已添加的模型和推理强度。"))
-                        .font(AppFont.secondary).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    HStack {
-                        Button(L("打开 Antigravity")) { openDesktop(config) }.disabled(desktop?.isRunning == true)
-                        copyButton(L("复制 CLI 命令"), config.command + " --aieyes-picker")
-                    }
-                    Text(L("桌面版首次启动会下载并校验 Electron 运行时。需要已安装的 Antigravity 和 Node.js 22+。"))
-                        .font(AppFont.secondary).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
+                launchBox(config)
             }
             if !error.isEmpty && !sheetPresented { Text(error).foregroundStyle(.red) }
         }
@@ -358,7 +360,7 @@ struct AgyOrchestratorSection: View {
                     ForEach(items) { item in
                         HStack {
                             Text(item.model).font(AppFont.secondary)
-                            Text(String(item.contextTokens)).font(AppFont.secondary).foregroundStyle(.secondary)
+                            Text(contextLabel(item.contextTokens)).font(AppFont.secondary).foregroundStyle(.secondary).help(String(item.contextTokens))
                             Spacer()
                             Button(L("移除"), role: .destructive) {
                                 Task { await request("remove", ["id": item.id]) }
@@ -370,154 +372,165 @@ struct AgyOrchestratorSection: View {
         }
     }
 
+    private func contextLabel(_ tokens: Int) -> String {
+        let size: String
+        if tokens.isMultiple(of: 1000) { size = "\(tokens / 1000)K" }
+        else if tokens.isMultiple(of: 1024) { size = "\(tokens / 1024)K" }
+        else { size = String(tokens) }
+        return L("{0} 上下文", size)
+    }
+
+    // Stage only explicit choices. A refreshed model list must not erase saved, unlisted models
+    // or turn an untouched legacy subscription into a fixed allowlist.
+    private struct ModelSelection {
+        let available: [String]
+        let selected: [String]
+        let changes: Int
+        let hasAdditions: Bool
+        init(saved: [String], discovered: [String], overrides: [String: Bool]) {
+            var seen = Set<String>()
+            let names = (saved + discovered + overrides.keys.sorted()).filter { seen.insert($0).inserted }
+            let original = Set(saved)
+            let next = names.filter { overrides[$0] ?? original.contains($0) }
+            available = names
+            selected = next
+            changes = original.symmetricDifference(next).count
+            hasAdditions = next.contains { !original.contains($0) }
+        }
+    }
+
     @ViewBuilder private func manageModelsSheet(subscriptionId: String?, providerId: String?) -> some View {
         let account = subscriptionId.flatMap { id in config?.linkedAccounts.first(where: { $0.id == id }) }
         let provider = providerId.flatMap { id in config?.apiProviders.first(where: { $0.id == id }) }
-        let isLegacyAll = subscriptionId != nil && account?.models == nil
-        let currentDisplayed: [String] = {
-            if let account {
-                return account.models ?? fetchedModels
-            }
-            if let providerId {
-                return (config?.connections.filter { $0.providerId == providerId } ?? []).map(\.model)
-            }
-            return []
-        }()
-        let displayedSet = Set(currentDisplayed)
-        let combined: [String] = {
-            var seen = Set<String>()
-            var result: [String] = []
-            for name in fetchedModels + (account?.models ?? (providerId == nil ? [] : currentDisplayed)) {
-                if seen.insert(name).inserted { result.append(name) }
-            }
-            return result
-        }()
-        let query = modelQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let filtered = query.isEmpty ? combined : combined.filter { $0.localizedCaseInsensitiveContains(query) }
-
+        let connections = providerId.map { id in config?.connections.filter { $0.providerId == id } ?? [] } ?? []
+        let isLegacyAll = account != nil && account?.models == nil
+        let saved = isLegacyAll ? fetchedModels : account?.models ?? connections.map(\.model)
+        let selection = ModelSelection(saved: saved, discovered: fetchedModels, overrides: modelOverrides)
+        let canEdit = (account != nil || provider != nil) && (!isLegacyAll || (modelListReady && !fetchedModels.isEmpty))
+        let pendingID = !manualModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let dirty = selection.changes > 0 || pendingID
+        let validContext = provider == nil || !selection.hasAdditions || Int(context).map { (8000...10_000_000).contains($0) } == true
+        let canSave = canEdit && selection.changes > 0 && !pendingID && validContext
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(L("管理模型")).font(.headline)
+                    Text(L("管理模型")).font(AppFont.section)
                     if let account {
                         Text(account.name.isEmpty ? L("订阅不可用") : account.name)
                             .font(AppFont.secondary).foregroundStyle(.secondary)
                     } else if let provider {
                         Text([provider.displayName, provider.baseUrl].filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(AppFont.secondary).foregroundStyle(.secondary)
+                            .font(AppFont.secondary).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     }
                 }
                 Spacer()
-                if operation == "inspect" { ProgressView().controlSize(.small) }
+                if busy { ProgressView().controlSize(.small) }
                 Button(L("读取模型列表")) {
-                    if let subscriptionId {
-                        Task { await request("inspect", ["subscriptionId": subscriptionId]) }
-                    } else if let providerId {
-                        Task { await request("inspect", ["providerId": providerId]) }
-                    }
+                    if let subscriptionId { Task { await request("inspect", ["subscriptionId": subscriptionId]) } }
+                    else if let providerId { Task { await request("inspect", ["providerId": providerId]) } }
                 }.disabled(busy)
             }
-
-            if let providerId {
-                HStack(spacing: 8) {
-                    TextField(L("手动输入模型 ID"), text: $manualModel)
-                    TextField(L("上下文上限"), text: $context, prompt: Text("128000"))
-                        .frame(width: 96)
-                    Button(L("添加")) {
-                        let trimmed = manualModel.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmed.isEmpty else { return }
-                        Task {
-                            let ok = await request("add", [
-                                "providerId": providerId,
-                                "model": trimmed,
-                                "contextTokens": Int(context) ?? 128000,
-                            ])
-                            if ok { manualModel = "" }
-                        }
-                    }.disabled(busy || manualModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-
-            HStack {
-                TextField(L("搜索模型"), text: $modelQuery)
-                if isLegacyAll && fetchedModels.isEmpty {
+            if providerId != nil { providerModelFields.disabled(busy || !canEdit) }
+            if isLegacyAll {
+                if selection.changes > 0 {
+                    Label(L("保存后只显示勾选的模型，今后新增的模型不会自动加入。"), systemImage: "exclamationmark.triangle.fill")
+                        .font(AppFont.secondary).foregroundStyle(Palette.warn).fixedSize(horizontal: false, vertical: true)
+                        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.yellow.opacity(DesignTokens.controlTintOpacity), in: RoundedRectangle(cornerRadius: DesignTokens.radiusControl))
+                } else {
                     Text(L("当前显示全部可用模型")).font(AppFont.secondary).foregroundStyle(.secondary)
-                } else {
-                    Text(L("已添加 {0} 个模型", displayedSet.count)).font(AppFont.secondary).foregroundStyle(.secondary)
-                }
-                if !displayedSet.isEmpty || isLegacyAll {
-                    Button(L("清空"), role: .destructive) {
-                        if let subscriptionId {
-                            Task { await request("add", ["subscriptionId": subscriptionId, "models": []]) }
-                        } else if let providerId {
-                            Task { await request("add", ["providerId": providerId, "models": []]) }
-                        }
-                    }.disabled(busy)
                 }
             }
-
-            Group {
-                if filtered.isEmpty {
-                    VStack(alignment: .leading) {
-                        Text(operation == "inspect" ? L("正在读取…") : L("暂无可选模型，可点击“读取模型列表”或手动输入。"))
-                            .font(AppFont.secondary).foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 120, alignment: .center)
-                } else {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 6) {
-                            ForEach(filtered, id: \.self) { model in
-                                HStack {
-                                    Text(model).textSelection(.enabled)
-                                    Spacer()
-                                    if displayedSet.contains(model) {
-                                        Button(L("移除"), role: .destructive) {
-                                            if let subscriptionId {
-                                                if isLegacyAll {
-                                                    let next = fetchedModels.filter { $0 != model }
-                                                    Task { await request("add", ["subscriptionId": subscriptionId, "models": next]) }
-                                                } else {
-                                                    Task { await request("remove", ["subscriptionId": subscriptionId, "model": model]) }
-                                                }
-                                            } else if let providerId {
-                                                Task { await request("remove", ["providerId": providerId, "model": model]) }
-                                            }
-                                        }.controlSize(.small).disabled(busy)
-                                    } else {
-                                        Button(L("添加")) {
-                                            if let subscriptionId {
-                                                let next = currentDisplayed.contains(model) ? currentDisplayed : currentDisplayed + [model]
-                                                Task { await request("add", ["subscriptionId": subscriptionId, "models": next]) }
-                                            } else if let providerId {
-                                                Task {
-                                                    await request("add", [
-                                                        "providerId": providerId,
-                                                        "model": model,
-                                                        "contextTokens": Int(context) ?? 128000,
-                                                    ])
-                                                }
-                                            }
-                                        }.controlSize(.small).disabled(busy)
-                                    }
-                                }
-                                .padding(.vertical, 2)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    }
-                    .frame(minHeight: 160, maxHeight: 280)
-                }
-            }
-
-            if !error.isEmpty { Text(error).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
-
+            modelChecklist(selection, connections: connections, isProvider: providerId != nil).disabled(busy || !canEdit)
+            if !validContext { Text(L("上下文上限应为 8000–10000000 Token。")).font(AppFont.secondary).foregroundStyle(Palette.warn) }
+            if !error.isEmpty { Text(error).foregroundStyle(Palette.danger).fixedSize(horizontal: false, vertical: true) }
             HStack {
                 Spacer()
-                Button(L("完成")) { sheetPresented = false }.keyboardShortcut(.defaultAction)
+                Button(L("取消")) { if dirty { confirmDiscard = true } else { sheetPresented = false } }
+                    .keyboardShortcut(.cancelAction).disabled(operation == "add")
+                Button(L("保存更改（{0}）", selection.changes)) {
+                    Task { _ = await saveModels(selection, subscriptionId: subscriptionId, providerId: providerId) }
+                }.buttonStyle(.aieyesPrimary).keyboardShortcut(.defaultAction).disabled(busy || !canSave)
             }
         }
-        .padding(24)
-        .frame(width: 540)
+        .padding(DesignTokens.dialogPadding).frame(width: DesignTokens.dialogAgyWidth)
+        .interactiveDismissDisabled(dirty || operation == "add")
+        .discardDraftConfirmation($confirmDiscard) { sheetPresented = false }
+        .updateDraftGuard(L("管理模型"), snapshot: draftSnapshot(selection.selected) + context + manualModel, dirty: dirty, saving: busy, save: {
+            guard canSave else { return false }
+            return await saveModels(selection, subscriptionId: subscriptionId, providerId: providerId)
+        }, discard: { sheetPresented = false })
+    }
+
+    private var providerModelFields: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                TextField(L("手动输入模型 ID"), text: $manualModel).onSubmit { stageManualModel() }
+                Button(L("添加")) { stageManualModel() }.disabled(manualModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            HStack {
+                Text(L("上下文上限 (Token)"))
+                TextField(L("上下文上限 (Token)"), text: $context, prompt: Text("128000")).labelsHidden().frame(width: 96)
+                Text(L("仅用于新增模型")).font(AppFont.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func stageManualModel() {
+        let id = manualModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty else { return }
+        modelOverrides[id] = true
+        manualModel = ""
+        modelQuery = id
+    }
+
+    private func modelChecklist(_ selection: ModelSelection, connections: [OrchestratorConfig.Connection], isProvider: Bool) -> some View {
+        let query = modelQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtered = selection.available.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }
+        let checked = Set(selection.selected)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                TextField(L("搜索模型"), text: $modelQuery)
+                Text(L("已选 {0} 个模型", checked.count)).font(AppFont.secondary).foregroundStyle(.secondary)
+                Button(L("清空")) { for name in checked { modelOverrides[name] = false } }.disabled(checked.isEmpty)
+            }
+            if filtered.isEmpty {
+                Text(busy ? L("正在读取…") : !query.isEmpty ? L("没有匹配项") : isProvider ? L("暂无可选模型，可点击“读取模型列表”或手动输入。") : L("暂无可选模型，请重新读取模型列表。"))
+                    .font(AppFont.secondary).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 120)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(filtered, id: \.self) { name in
+                            HStack {
+                                Toggle(name, isOn: Binding(get: { checked.contains(name) }, set: { modelOverrides[name] = $0 }))
+                                    .toggleStyle(.checkbox)
+                                Spacer()
+                                if let saved = connections.first(where: { $0.model == name }) {
+                                    Text(contextLabel(saved.contextTokens)).font(AppFont.caption).foregroundStyle(.secondary).help(String(saved.contextTokens))
+                                }
+                            }
+                        }
+                    }.padding(.vertical, 4)
+                }.frame(minHeight: 160, maxHeight: 260)
+            }
+        }
+    }
+
+    private func saveModels(_ selection: ModelSelection, subscriptionId: String?, providerId: String?) async -> Bool {
+        guard !busy, selection.changes > 0 else { return false }
+        var params: [String: Any] = ["models": selection.selected]
+        if let subscriptionId { params["subscriptionId"] = subscriptionId }
+        else if let providerId {
+            params["providerId"] = providerId
+            // The batch endpoint retains the context of every existing connection.
+            if selection.hasAdditions {
+                guard let tokens = Int(context), (8000...10_000_000).contains(tokens) else { return false }
+                params["contextTokens"] = tokens
+            }
+        } else { return false }
+        guard await request("add", params) else { return false }
+        sheetPresented = false
+        return true
     }
 
     @ViewBuilder private var subscriptionFields: some View {
@@ -677,6 +690,9 @@ struct AgyOrchestratorSection: View {
 
     private func openModelManager(_ kind: SheetKind, fetchParams: [String: Any]) {
         fetchedModels = []
+        modelOverrides = [:]
+        modelListReady = false
+        confirmDiscard = false
         modelQuery = ""
         manualModel = ""
         context = "128000"
@@ -684,6 +700,31 @@ struct AgyOrchestratorSection: View {
         sheetKind = kind
         sheetPresented = true
         Task { await request("inspect", fetchParams) }
+    }
+
+    @ViewBuilder private func launchBox(_ config: OrchestratorConfig) -> some View {
+        if !config.connections.isEmpty || !config.linkedAccounts.isEmpty || !config.apiProviders.isEmpty {
+            let command = config.command + " --aieyes-picker"
+            GroupBox(L("启动方式")) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(L("需通过下方入口启动才会加载扩展模型（直接打开原版 Antigravity 不会生效；增删模型后请重启会话）"))
+                    if let runtime = config.runtime {
+                        HStack {
+                            Text(runtime.agyOk ? "✓ agy CLI" : L("✗ 未找到 agy"))
+                            Text(runtime.nodeOk ? "✓ Node.js 22+" : L("✗ 需 Node.js 22+"))
+                        }
+                    }
+                    Text(command).monospaced().textSelection(.enabled)
+                    HStack {
+                        Button(L("打开 Antigravity")) { openDesktop(config) }.disabled(desktop?.isRunning == true)
+                        copyButton(L("复制 CLI 命令"), command)
+                    }
+                    Text(L("在 Antigravity 的模型菜单或 CLI 的 /model 中选择已添加的模型和推理强度。"))
+                    Text(L("桌面版首次启动会下载并校验 Electron 运行时。需要已安装的 Antigravity 和 Node.js 22+。"))
+                }.font(AppFont.secondary).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
     }
 
     private func copyButton(_ title: String, _ command: String) -> some View {
@@ -724,18 +765,22 @@ struct AgyOrchestratorSection: View {
         copied = nil
         error = ""
         do {
-            let result = try await Self.engine.call("agyOrchestrator." + action, params: params, as: OrchestratorConfig.self)
+            var result = try await Self.engine.call("agyOrchestrator." + action, params: params, as: OrchestratorConfig.self)
             if action == "inspect" {
                 if let id = params["subscriptionId"] as? String, sheetKind == .manageSubscription(id) {
                     fetchedModels = result.subscriptionModels
+                    modelListReady = true
                 } else if let id = params["providerId"] as? String, sheetKind == .manageProvider(id) {
                     fetchedModels = result.providerModels
                 }
             }
+            // Only inspect includes preflight data. Mutations must not clear the last check.
+            if result.runtime == nil { result.runtime = config?.runtime }
             config = result
             return true
         }
         catch {
+            if action == "inspect", params["subscriptionId"] != nil { modelListReady = false }
             self.error = error.localizedDescription
             return false
         }

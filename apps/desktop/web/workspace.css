@@ -215,7 +215,12 @@ aside nav button [data-ui-icon] { display:flex; width:20px; flex:0 0 20px; }
 .quota-groups { display:grid; grid-template-columns:repeat(var(--workspace-quota-columns,1),minmax(0,1fr)); gap:16px var(--space-card); align-items:start; }
 .quota-group-shell { --quota-group-columns:min(var(--quota-account-count,1),var(--workspace-quota-columns,1)); display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:start; min-width:0; grid-column:auto / span var(--quota-group-columns); }
 .quota-group-shell[data-single-account=true] { grid-column:auto; }
-.quota-group-shell > .quota-group { grid-area:1 / 1 / 2 / 3; min-width:0; }
+.quota-group-shell > .quota-group { grid-area:1 / 1 / 2 / 3; min-width:0; container:quota-group / inline-size; }
+.group-attention:not([hidden]) + .quota-group > summary { flex-wrap:nowrap; padding-inline-end:12.8em; min-height:var(--hit-target); }
+.group-attention:not([hidden]) + .quota-group > summary strong { min-width:0; overflow-wrap:anywhere; }
+@container quota-group (max-width:390px) {
+  .group-attention:not([hidden]) + .quota-group > summary .muted { display:none; }
+}
 .quota-group-shell > .group-attention { grid-area:1 / 2; z-index:1; min-height:var(--hit-target); margin:0; font-size:var(--font-caption); }
 body:not(:has(#panel)) .quota-group[data-single-account=true] > .quotas { grid-template-columns:minmax(0,1fr); }
 .panel-body .quota-groups { grid-template-columns:minmax(0,1fr); }
@@ -263,7 +268,6 @@ body:not(:has(#panel)) .quota-group[data-single-account=true] > .quotas { grid-t
 .token-composition-legend > span[data-token-part]::before { content:""; display:inline-block; width:8px; height:8px; margin-right:5px; border-radius:var(--radius-hairline); background:var(--part,var(--muted)); vertical-align:0; }
 .token-composition-legend b { color:var(--ink); font-weight:var(--weight-medium); }
 .panel-body .token-composition-bar { flex-basis:100%; }
-@media (max-height:520px) { .token-composition-legend { display:none; } }
 .panel-body .agent-selector button { font-size:var(--font-caption); padding:5px 9px; }
 .panel-body .quota-card { padding:12px; }
 .panel-body .quota-group { margin:0; }
@@ -337,7 +341,13 @@ body:not(:has(#panel)) .quota-group[data-single-account=true] > .quotas { grid-t
 .workspace-help-menu kbd,.nav-shortcut,.shortcut-list kbd { padding:0 5px; border:1px solid var(--border); border-radius:var(--radius-hairline); color:var(--muted); font:inherit; font-size:var(--font-caption); line-height:1.5; white-space:nowrap; }
 .help-menu-divider { height:1px; margin:3px 6px; background:var(--border); }
 #sidebar-settings-search .nav-shortcut { margin-left:auto; }
-.sidebar-collapsed #sidebar-settings-search .nav-shortcut, html:lang(en) #sidebar-settings-search .nav-shortcut { display:none; }
+html:lang(en) #sidebar-settings-search { gap:6px; padding-inline-end:6px; }
+html:lang(en) #sidebar-settings-search > span:not([data-ui-icon]) { font-size:var(--font-entry); white-space:normal; }
+html:lang(en) #sidebar-settings-search .nav-shortcut { padding-inline:3px; }
+.sidebar-collapsed #sidebar-settings-search .nav-shortcut { display:none; }
+@media (max-width:700px) {
+  body:not([data-platform=windows]):not([data-platform=linux]) #sidebar-settings-search .nav-shortcut { display:none; }
+}
 #shortcuts-dialog { width:min(420px,calc(100vw - 40px)); padding:var(--dialog-padding); border:1px solid var(--border); border-radius:var(--radius-dialog); background:var(--solid); color:var(--ink); }
 #shortcuts-dialog .dialog-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; }
 #shortcuts-dialog .dialog-head h2 { margin:0; }
@@ -377,7 +387,8 @@ body:not(:has(#panel)) .quota-group[data-single-account=true] > .quotas { grid-t
 .settings-subpage .form-row { margin:0; padding:8px 0; }
 .setting-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 16px; padding:8px 0; }
 .setting-row:has(> label:first-child + .help-note:last-child) { justify-content:flex-start; gap:6px; }
-.setting-row > label { display:flex; align-items:center; gap:8px; margin:0; }
+.setting-row-copy { display:grid; gap:4px; }
+.setting-row > label,.setting-row-copy > label { display:flex; align-items:center; gap:8px; margin:0; }
 .settings-subpage .setting-row + p.muted.tiny { margin:-2px 0 6px; }
 .setting-item { display:grid; gap:4px; padding:8px 0; }
 .setting-item > .setting-row { padding:0; }
@@ -812,14 +823,18 @@ html:not(:has(#panel,body[data-platform=windows])) { scrollbar-gutter:stable; }
 @media (max-height:560px) {
   /* Keep a first quota card in view on short panels; the composition details
      remain in the Token tooltip. This density rule is shared by both desktops. */
-  .panel-body .token-composition-legend { display:none; }
-  body:not(:has(#panel)) main:has(.quota-heading) { padding-block:12px; }
-  main:has(.quota-heading) > header { margin-bottom:10px; }
-  body:not(:has(#panel)) .overview-usage { margin-block:8px 12px; padding:8px 10px; gap:4px 12px; }
+  .token-composition { flex-wrap:nowrap; gap:var(--space-control); }
+  .token-composition .token-composition-bar { flex:1 1 0; min-width:0; }
+  .token-composition-legend { flex:none; }
+  .token-composition-legend > [data-token-part] { display:none; }
+  body:not(:has(#panel)) main:has(.quota-heading) { padding-block:8px; }
+  main:has(.quota-heading) > header { margin-bottom:6px; }
+  body:not(:has(#panel)) .overview-usage { margin-block:6px 8px; padding:6px 10px; gap:4px 12px; }
   body:not(:has(#panel)) .agent-selector button:not([data-scroll-tabs]) { padding-block:4px; }
-  body:not(:has(#panel)) .quota-heading { margin-bottom:8px; }
+  body:not(:has(#panel)) .quota-heading { gap:6px; margin-bottom:6px; }
   body:not(:has(#panel)) .quota-heading h2 { font-size:var(--font-panel-title); }
-  .quota-view-menu > summary { display:flex; align-items:center; gap:4px; min-height:var(--control-sm); padding:3px 8px; border:1px solid var(--control-stroke); border-radius:var(--radius-control); background:var(--control-fill); list-style:none; font-size:var(--font-entry); }
+  body:not(:has(#panel)) .quota-heading :is(h2,.section-actions) { gap:6px; }
+  .quota-view-menu > summary { display:flex; flex-wrap:nowrap; white-space:nowrap; align-items:center; gap:4px; min-height:var(--control-sm); padding:3px 6px; border:1px solid var(--control-stroke); border-radius:var(--radius-control); background:var(--control-fill); list-style:none; font-size:var(--font-caption); }
   .quota-view-menu > summary::-webkit-details-marker { display:none; }
   .quota-view-menu > summary > svg { width:14px; height:14px; }
   .quota-view-menu > summary:hover { background:var(--control-hover); }
@@ -833,6 +848,9 @@ html:not(:has(#panel,body[data-platform=windows])) { scrollbar-gutter:stable; }
     body:not(:has(#panel)) .overview-usage .usage-inline { grid-column:2; grid-row:1; gap:4px 12px; }
     body:not(:has(#panel)) .overview-usage .analysis-link,body:not(:has(#panel)) .overview-usage .usage-heading > span:last-child { grid-column:3; }
   }
+}
+@media (max-height:560px) and (max-width:720px) {
+  body:not(:has(#panel)) .quota-heading .quota-ring-legend { display:none; }
 }
 .model-legend > details > summary { margin-block:5px; }
 }

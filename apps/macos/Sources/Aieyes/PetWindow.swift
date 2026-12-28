@@ -828,6 +828,7 @@ private final class PetHost: NSHostingView<PetView> {
             if action == "separator" { menu.addItem(.separator()); continue }
             let selector: Selector? = switch action {
             case "open-panel": #selector(openPanel)
+            case "open": #selector(openMainWindow)
             case "settings": #selector(openSettings)
             case "pet-settings": #selector(openPetSettings)
             case "check-updates": #selector(checkUpdates)
@@ -862,6 +863,8 @@ private final class PetHost: NSHostingView<PetView> {
         if let menu = menu(for: event) { NSMenu.popUpContextMenu(menu, with: event, for: self) }
     }
     override func accessibilityPerformPress() -> Bool { open?(self, false); return true }
+    var openMain: (() -> Void)?
+    @objc private func openMainWindow() { openMain?() }
     @objc private func openPanel() { open?(self, false) }
     @objc private func openSettings() { settings?() }
     @objc private func openPetSettings() { petSettings?() }
@@ -949,6 +952,7 @@ private final class PetHost: NSHostingView<PetView> {
             self.syncDigimonHover()
         }
         host.update = checkUpdates
+        host.openMain = { [weak model] in model?.showDetailPage?("agent") }
         orbit.openAgent = { [weak host] agent in
             guard let host, let hit = host.orbitAnchor(for: agent.provider) else { return }
             host.openOrbit?(host, hit.agent, hit.rect, hit.edge)

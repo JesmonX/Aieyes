@@ -11,6 +11,7 @@ struct SessionsPage: View {
     @State private var focusMessage: String?
     @State private var focusGeneration = 0
     @State private var focusingID: String?
+    @State private var hoveredSessionID: String?
     @Namespace private var chips
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     @MainActor init(model: AppModel) {
@@ -84,7 +85,7 @@ struct SessionsPage: View {
                                 Image(systemName: "desktopcomputer").foregroundStyle(.secondary).frame(width: 22)
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(Format.provider(source.provider) + " · " + machineName(source.machineId))
-                                    Text(L("对话存储已加密，会话数量未知")).font(AppFont.secondary).foregroundStyle(.secondary)
+                                    Text(L("对话已加密，仅显示 IDE 运行状态，无法统计会话数量")).font(AppFont.secondary).foregroundStyle(.secondary)
                                 }
                                 Spacer()
                                 Text(source.processRunning == true ? L("IDE 正在运行") : L("IDE 未运行")).foregroundStyle(.secondary)
@@ -158,23 +159,44 @@ struct SessionsPage: View {
                         .help(session.displayMachine)
                 }
                 Text([Format.provider(session.provider), session.shortIdentity.map { "#" + $0 }].compactMap { $0 }.joined(separator: " · ")).font(AppFont.secondary).foregroundStyle(.secondary).lineLimit(1).help(session.nativeSession ?? "")
-                SessionUsageLine(session: session)
+                SessionUsageLine(session: session, showsDetailsButton: true)
             }
             Spacer(minLength: 12)
             VStack(alignment: .trailing, spacing: 3) {
                 Text(session.phase.label).foregroundStyle(.primary)
                 SurfaceTimeline(interval: session.phase == .needsInput || session.turnEndedAt == nil && session.phase.active ? 1 : 60) { context in
-                    Text(timing(session, now: context.date)).font(AppFont.secondary).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                    Text(timing(session, now: context.date)).font(AppFont.secondary)
+                        .foregroundStyle(session.phase == .needsInput ? Palette.warn : Color.secondary)
+                        .monospacedDigit().lineLimit(1)
                 }
             }
             // SSH sessions are information only: no local window owns them.
             if session.focusable {
-                Button { focus(session) } label: { Image(systemName: "arrow.up.forward.app") }
-                    .buttonStyle(.borderless).help(session.focusHelp).accessibilityLabel(session.focusHelp)
-                    .disabled(focusingID == session.id)
+                Button { focus(session) } label: {
+                    Label(session.threadURL == nil ? L("切换到终端") : L("打开此会话"), systemImage: "arrow.up.forward.app")
+                        .labelStyle(.titleAndIcon).font(AppFont.caption).fixedSize()
+                }
+                .buttonStyle(.borderless).help(session.focusHelp).accessibilityLabel(session.focusHelp)
+                .disabled(focusingID == session.id)
+            } else if session.machineId != "local" {
+                Text(L("SSH · 仅监控")).font(AppFont.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal, DesignTokens.spaceControl).padding(.vertical, 3)
+                    .background(Color.secondary.opacity(DesignTokens.controlTintOpacity), in: Capsule())
+                    .fixedSize()
             }
         }
         .padding(.vertical, 10).contentShape(Rectangle())
+        .background {
+            if session.focusable && hoveredSessionID == session.id {
+                RoundedRectangle(cornerRadius: DesignTokens.radiusControl)
+                    .fill(Color.primary.opacity(DesignTokens.controlHoverOpacity))
+                    .padding(.horizontal, -DesignTokens.spaceControl)
+            }
+        }
+        .onHover { inside in
+            if inside && session.focusable { hoveredSessionID = session.id }
+            else if hoveredSessionID == session.id { hoveredSessionID = nil }
+        }
     }
 
     /// "Turn 3m12s", or the last update time when no turn timing is known.

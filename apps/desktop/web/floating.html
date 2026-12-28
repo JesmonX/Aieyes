@@ -3,12 +3,12 @@
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Aieyes 会话状态</title><link rel="stylesheet" href="tokens.css"><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="floating.css"><link rel="stylesheet" href="panel.css"><link rel="stylesheet" href="controls.css"><link rel="stylesheet" href="windows.css"><script src="contracts.js"></script><script src="chart-palettes.js"></script><script src="i18n-catalog.js"></script><script src="i18n.js"></script><script src="theme.js"></script><script src="styles.js"></script><link rel="stylesheet" href="workspace.css"><link rel="stylesheet" href="quota-rings.css"><link rel="stylesheet" href="style-glass.css"><link rel="stylesheet" href="style-hud.css"><link rel="stylesheet" href="style-console.css"><link rel="stylesheet" href="style-vitals.css"></head>
 <body data-view="ball">
   <button id="ball" type="button" aria-label="打开 Aieyes 面板；拖动可移动，右键打开菜单" title="单击打开面板 · 拖动移动 · 右键菜单">
-    <div id="pet-orbit-layer" aria-hidden="true"></div>
     <canvas id="pet-sprite" width="132" height="143" aria-hidden="true"></canvas>
     <div id="digimon-ambient" hidden aria-hidden="true"><span id="digimon-ambient-fill"></span></div>
     <div id="digimon-hover-card" hidden aria-hidden="true"></div>
     <span id="phase" aria-live="polite">连接中</span><span id="count" hidden></span>
   </button>
+  <div id="pet-orbit-layer" hidden></div>
   <div id="digimon-evolve-bubble" hidden role="region" aria-label="可进化"></div>
   <canvas id="digimon-vfx" hidden aria-hidden="true"></canvas>
   <div id="orbit-popover" hidden>
@@ -36,16 +36,24 @@
     <header class="panel-head">
       <span class="panel-mark" aria-hidden="true"><img class="brand-art" src="brand.png" alt="Aieyes"></span>
       <nav class="panel-tabs" aria-label="面板导航">
-        <button type="button" data-page="agent" class="active">Agent</button>
+        <button type="button" data-page="agent" class="active">总览</button>
         <button type="button" data-page="servers">服务器</button>
       </nav>
-      <div class="panel-refresh-wrap">
-        <button type="button" id="panel-refresh" aria-label="刷新" aria-haspopup="true" aria-expanded="false" title="刷新" data-ui-icon="refresh"></button>
-        <div id="panel-menu" class="panel-menu" role="menu" hidden>
-          <button type="button" role="menuitem" data-refresh="scan">同步记录</button>
-          <button type="button" role="menuitem" data-refresh="quotas">刷新额度</button>
-          <button type="button" role="menuitem" data-refresh="prices">同步价格</button>
-          <button type="button" role="menuitem" data-refresh="hosts">刷新服务器</button>
+      <div class="panel-head-actions">
+        <button type="button" id="panel-pin-top" data-pinned="false" aria-pressed="false" aria-label="固定面板" title="固定面板">
+          <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3l6 6-2 2-1-1-5 5v3l-1 1-7-7 1-1h3l5-5-1-1zM8.5 15.5 3 21"/></svg>
+        </button>
+        <div class="panel-refresh-wrap panel-refresh-split">
+          <button type="button" id="panel-refresh-page" aria-label="刷新本页" title="刷新本页（F5）" aria-keyshortcuts="F5" data-ui-icon="refresh"></button>
+          <button type="button" id="panel-refresh" aria-label="更多刷新选项" aria-haspopup="menu" aria-controls="panel-menu" aria-expanded="false" title="更多刷新选项" data-ui-icon="chevron"></button>
+          <div id="panel-menu" class="panel-menu" role="menu" hidden>
+            <button type="button" role="menuitem" data-refresh-page><span>刷新本页</span><small>F5</small></button>
+            <span class="refresh-menu-divider" role="separator"></span>
+            <button type="button" role="menuitem" data-refresh="scan">同步记录</button>
+            <button type="button" role="menuitem" data-refresh="quotas">刷新额度</button>
+            <button type="button" role="menuitem" data-refresh="prices">同步价格</button>
+            <button type="button" role="menuitem" data-refresh="hosts">刷新服务器</button>
+          </div>
         </div>
       </div>
     </header>

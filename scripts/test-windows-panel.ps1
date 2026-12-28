@@ -177,19 +177,20 @@ function Choose-MenuItem([uint32]$Index,[string]$Expected) {
 }
 $isZh=[Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'zh'
 $panelTitle=if($isZh){'Aieyes 面板'}else{'Aieyes panel'}
-$expectedMenu=if($isZh){@('打开面板','设置…','桌宠设置','','检查更新','隐藏桌宠','','退出 Aieyes')}else{@('Open panel','Settings…','Pet settings','','Check for updates','Hide pet','','Quit Aieyes')}
+$expectedMenu=if($isZh){@('打开悬浮面板','打开主窗口','设置…','桌宠设置','','检查更新','隐藏桌宠','','退出 Aieyes')}else{@('Open floating panel','Open main window','Settings…','Pet settings','','Check for updates','Hide pet','','Quit Aieyes')}
 function Verify-PetMenu {
     Open-PetMenu
     $popup=[PanelProbe]::FindMenu($app.Id)
     $menu=[PanelProbe]::SendMessage($popup,0x1e1,[IntPtr]::Zero,[IntPtr]::Zero)
-    $expected=$expectedMenu
+    $expected=$expectedMenu.Clone()
+    $script:canHidePet=([PanelProbe]::GetMenuState($menu,6,0x400) -band 3) -eq 0
+    if(-not $script:canHidePet){$expected[6]=if($isZh){'隐藏桌宠（无系统托盘）'}else{'Hide pet (no system tray)'}}
     Assert-That ([PanelProbe]::GetMenuItemCount($menu) -eq $expected.Count) 'native menu matches macOS entry count'
     for($index=0;$index -lt $expected.Count;$index++) {
         $label=New-Object Text.StringBuilder 256
         $null=[PanelProbe]::GetMenuString($menu,$index,$label,256,0x400)
         Assert-That ($label.ToString() -eq $expected[$index]) "native menu entry ${index}: $($expected[$index])"
     }
-    $script:canHidePet=([PanelProbe]::GetMenuState($menu,5,0x400) -band 3) -eq 0
     Click-At 25 200
     Wait-For { [PanelProbe]::FindMenu($app.Id) -eq [IntPtr]::Zero } 'outside click cancels menu'
     Pump 200
@@ -332,7 +333,7 @@ try {
     Choose-MenuItem 0 $expectedMenu[0]
     Wait-For {Panel-Visible} 'native menu opens panel'
     Pet-Click;Wait-For {-not (Panel-Visible)} 'menu-opened panel closes'
-    foreach($entry in @(@(1,$expectedMenu[1]),@(2,$expectedMenu[2]))) {
+    foreach($entry in @(@(1,$expectedMenu[1]),@(2,$expectedMenu[2]),@(3,$expectedMenu[3]))) {
         Choose-MenuItem ([uint32]$entry[0]) ([string]$entry[1])
         Wait-For { $script:main=[PanelProbe]::Find($app.Id,'Aieyes',$false);$script:main -ne [IntPtr]::Zero -and [PanelProbe]::IsWindowVisible($script:main) } 'menu settings opens main window'
         $null=[PanelProbe]::SendMessage($script:main,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
@@ -349,7 +350,7 @@ try {
         Verify-Backdrop $script:main 'main' 2
     }
     if($script:canHidePet) {
-        Choose-MenuItem 5 $expectedMenu[5]
+        Choose-MenuItem 6 $expectedMenu[6]
         try {
             Wait-For { -not [PanelProbe]::IsWindowVisible($script:pet) } 'native menu hides pet when tray is available'
         } finally {

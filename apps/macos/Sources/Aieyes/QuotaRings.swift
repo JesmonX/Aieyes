@@ -89,17 +89,18 @@ private struct QuotaRingDetail: View {
                     if let plan = quota.plan, Format.subscription(plan).count > 10 { SubscriptionBadge(plan: plan) }
                 }
             }
+            QuotaFailureNotice(quota: quota, model: model, retry: { Task { await model.refreshQuotas(accountID: quota.accountId) } })
             RingDetailColumns {
                 if !windows.isEmpty || !quota.visibleMeters.isEmpty { primaryDetails }
                 secondaryDetails
-            }
+            }.opacity(quota.queryFailure == nil ? 1 : 0.55)
             if let bank = quota.bankReset {
                 Divider().opacity(0.5)
                 DisclosureGroup {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), alignment: .leading)], alignment: .leading, spacing: 6) {
                         ForEach(bank.credits ?? []) { credit in
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(credit.title ?? "Reset Credit")
+                                Text(credit.title ?? L("重置卡"))
                                 Text(L(["available":"可用", "redeeming":"处理中", "redeemed":"已使用"][credit.status] ?? "未知状态") + " · " + (credit.expiresAt.map { Format.date($0) } ?? L("无到期时间"))).foregroundStyle(.secondary)
                             }.font(AppFont.secondary.weight(.medium)).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 3)
                         }
@@ -107,17 +108,18 @@ private struct QuotaRingDetail: View {
                     if (bank.credits ?? []).isEmpty { Text(L("未提供")).font(AppFont.secondary.weight(.medium)).foregroundStyle(.secondary) }
                 } label: {
                     HStack {
-                        Label("Bank Reset", systemImage: "rectangle.stack").foregroundStyle(.secondary)
+                        Label(L("重置卡（Bank Reset）"), systemImage: "rectangle.stack").help(L("可在服务商处使用重置卡，提前恢复符合条件的额度。")).foregroundStyle(.secondary)
                         Spacer(minLength: 4)
                         Text(L("{0} 次可用", bank.availableCount)).monospacedDigit()
                     }.font(AppFont.secondary.weight(.medium))
-                }.tint(.primary).padding(.vertical, 4)
+                }.tint(.primary).padding(.vertical, 4).opacity(quota.queryFailure == nil ? 1 : 0.55)
             }
             if let note = quota.metadataError { Text(L(note)).font(AppFont.secondary.weight(.medium)).foregroundStyle(.secondary) }
-            if let error = quota.error {
-                ErrorNotice(message: error)
-                Button(L("重试")) { Task { await model.refreshQuotas(accountID: quota.accountId) } }
-            }
+            HStack {
+                if let stamp = quota.snapshotAge { Text(L("更新") + " " + Format.date(stamp)).foregroundStyle(.secondary) }
+                Spacer()
+                if compact { Button(L("在主窗口中查看")) { model.showAccount(quota.id) } }
+            }.font(AppFont.caption)
         }.padding(10).modifier(NeutralCard())
     }
     private var primaryDetails: some View {
@@ -145,7 +147,8 @@ private struct QuotaRingDetail: View {
                     }
                 }.frame(maxHeight: .infinity)
             } else if !quota.visibleMeters.isEmpty {
-                RingDetailColumns {
+                QuotaFailureNotice(quota: quota, model: model, retry: { Task { await model.refreshQuotas(accountID: quota.accountId) } })
+            RingDetailColumns {
                     ForEach(quota.visibleMeters) { meter in
                         HStack(spacing: 8) {
                                 let share = meter.total.flatMap { $0 > 0 ? max(0, min(1, (meter.remaining ?? 0) / $0)) : nil } ?? 0
@@ -182,7 +185,7 @@ private struct QuotaRingDetail: View {
                 Divider().opacity(0.5)
                 Button { model.showEstimate?(quota, true, nil) } label: {
                     HStack(spacing: 8) {
-                        Label(L("余额"), systemImage: "cylinder.split.1x2").foregroundStyle(.secondary)
+                        Label { Text(L("Credits 余额")) } icon: { CoinMark(size: 12) }.foregroundStyle(.secondary)
                         Spacer(minLength: 4)
                         Text(creditSummary).foregroundStyle(.primary).monospacedDigit().multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
                         Image(systemName: "chevron.right").foregroundStyle(.secondary)
@@ -238,6 +241,7 @@ private struct RingExtra: Identifiable {
 private func ringExtras(_ item: QuotaRingItem, now: Date = Date()) -> [RingExtra] {
     var out: [RingExtra] = []
     let quota = item.quota
+    if quota.queryFailure != nil { out.append(RingExtra(id: "error", text: L("更新失败"), symbol: "exclamationmark.triangle", color: .red)) }
     if quota.provider == "codex" {
         if let credits = quota.credits, credits.hasCredits || credits.unlimited || credits.balance != nil { out.append(RingExtra(id: "credits", text: compactCredits(credits), symbol: RingExtra.coin)) }
         if let bank = quota.bankReset, bank.availableCount > 0 { out.append(RingExtra(id: "bank", text: String(bank.availableCount), symbol: "arrow.counterclockwise")) }

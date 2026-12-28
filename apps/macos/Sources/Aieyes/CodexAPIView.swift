@@ -5,6 +5,16 @@ private struct CodexAPIStatus: Decodable {
     var defaultProvider: String?
     var selected: CodexSelectedConnection?
 }
+private struct CodexAPIProbe: Decodable {
+    let message: String
+    let httpStatus: Int?
+    let reachable: Bool
+    var summary: String { L(message) + (httpStatus.map { " · HTTP \($0)" } ?? "") }
+
+    @MainActor static func run(_ connection: CodexAPIConnection, model: AppModel) async throws -> Self {
+        try await model.engine.call("codexApi.probe", params: ["sourceId": connection.sourceId, "id": connection.id])
+    }
+}
 private struct APISwitchRequest: Identifiable {
     var sourceID: String
     var connection: CodexAPIConnection?
@@ -66,7 +76,9 @@ struct CodexAPISettingsSection: View {
             }.disabled(busy)
                 .task { for id in Set(connections.map(\.sourceId)) where sourceExists(id) { try? await refresh(id) } }
                 .sheet(item: $editing) { connection in
-                    CodexAPIEditor(model: model, connection: connection) { editing = nil; Task { try? await refresh(connection.sourceId) } }
+                    CodexAPIEditor(model: model, connection: connection, onDeployed: { sourceID in
+                        Task { try? await refresh(sourceID) }
+                    }) { editing = nil }
                 }
                 .sheet(item: $switching) { request in
                     CodexConnectionSwitchSheet(model: model, request: request) {
@@ -102,9 +114,8 @@ struct CodexAPISettingsSection: View {
         statuses[id] = try await model.engine.call("codexApi.status", params: ["sourceId":id])
     }
     private func probe(_ c: CodexAPIConnection) async throws {
-        struct Probe: Decodable { var message: String; var httpStatus: Int? }
-        let result: Probe = try await model.engine.call("codexApi.probe", params: ["sourceId":c.sourceId,"id":c.id])
-        message = result.message + (result.httpStatus.map { " · HTTP \($0)" } ?? "")
+        let result = try await CodexAPIProbe.run(c, model: model)
+        message = result.summary
     }
     private func perform(_ action: @escaping () async throws -> Void) {
         guard !busy else { return }; busy = true; message = nil
@@ -114,20 +125,26 @@ struct CodexAPISettingsSection: View {
 
 struct CodexAPIEditor: View {
     @ObservedObject var model: AppModel
-    let connection: CodexAPIConnection
+    let onDeployed: (String) -> Void
     var onSaved: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var baseline: CodexAPIConnection
     @State private var draft: CodexAPIConnection
+    @State private var testing = false
+    @State private var probe: CodexAPIProbe?
     @State private var apiKey = ""
     @State private var busy = false
     @State private var error: String?
     @State private var confirmDiscard = false
-    init(model: AppModel, connection: CodexAPIConnection, onSaved: @escaping () -> Void) {
-        self.model = model; self.connection = connection; self.onSaved = onSaved
+    init(model: AppModel, connection: CodexAPIConnection, onDeployed: @escaping (String) -> Void = { _ in }, onSaved: @escaping () -> Void) {
+        self.model = model; self.onDeployed = onDeployed; self.onSaved = onSaved
+        _baseline = State(initialValue: connection)
         _draft = State(initialValue: connection)
     }
     private var sources: [AgentSource] { model.settings.sources.filter { $0.provider == "codex" } }
-    private var dirty: Bool { draft != connection || !apiKey.isEmpty }
+    private var dirty: Bool { draft != baseline || !apiKey.isEmpty }
+    private var needsSave: Bool { draft.id.isEmpty || dirty }
+    private var unavailable: Bool { busy || !sources.contains { $0.id == draft.sourceId } }
     private func cancel() {
         guard !busy else { return }
         if dirty { confirmDiscard = true } else { dismiss() }
@@ -136,33 +153,64 @@ struct CodexAPIEditor: View {
     var body: some View {
         let _ = interfaceLanguage;
         VStack(spacing: 0) {
-            HStack { Text(connection.id.isEmpty ? L("添加 Codex API") : L("设置 Codex API")).font(AppFont.title); Spacer() }.padding()
+            HStack { Text(draft.id.isEmpty ? L("添加 Codex API") : L("设置 Codex API")).font(AppFont.title); Spacer() }.padding()
             Form {
                 Picker(L("保存到设备"), selection: $draft.sourceId) {
                     ForEach(sources) { source in Text(model.machineName(source.hostId ?? "local") + " · " + source.displayLocation).tag(source.id) }
-                }.disabled(!connection.id.isEmpty)
+                }.disabled(!draft.id.isEmpty)
                 TextField(L("连接名称"), text: $draft.name)
                 TextField("Base URL", text: $draft.baseUrl)
-                SecureField(connection.id.isEmpty ? "API Key" : L("API Key（留空保留）"), text: $apiKey)
+                SecureField(draft.id.isEmpty ? "API Key" : L("API Key（留空保留）"), text: $apiKey)
                 Text(L("支持 OpenAI 和兼容 Responses API 的服务。保存后可切换使用。")).font(AppFont.secondary).foregroundStyle(.secondary)
+                if needsSave {
+                    Text(L("保存并测试会先将连接部署到所选设备，再查询模型列表。测试失败也会保留已保存的连接，不会切换登录方式。"))
+                        .font(AppFont.secondary).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    Button(needsSave ? L("保存并测试") : L("测试连接")) { Task { _ = await save(test: true) } }
+                        .disabled(unavailable)
+                    if testing { ProgressView().controlSize(.small) }
+                    if let probe {
+                        Text(probe.summary).font(AppFont.secondary).foregroundStyle(probe.reachable ? Palette.ok : Palette.warn)
+                            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 if let error { ErrorNotice(message: error) }
             }.formStyle(.grouped).disabled(busy)
+                .onChange(of: draft) { _, _ in if dirty { probe = nil } }
+                .onChange(of: apiKey) { _, _ in if dirty { probe = nil } }
             HStack {
                 Spacer(); Button(L("取消")) { cancel() }.keyboardShortcut(.cancelAction).disabled(busy)
-                Button(busy ? L("保存中…") : L("保存")) { Task { _ = await save() } }.buttonStyle(.aieyesPrimary).keyboardShortcut(.defaultAction).disabled(busy || !sources.contains(where: { $0.id == draft.sourceId }))
+                Button(busy && !testing ? L("保存中…") : needsSave ? L("保存") : L("完成")) { Task { _ = await save() } }
+                    .buttonStyle(.aieyesPrimary).keyboardShortcut(.defaultAction).disabled(busy || (needsSave && unavailable))
             }.padding()
-        }.frame(width: DesignTokens.dialogApiWidth, height: 385).aieyesAccent().interactiveDismissDisabled(busy || dirty)
+        }.frame(width: DesignTokens.dialogApiWidth, height: 490).aieyesAccent().interactiveDismissDisabled(busy || dirty)
             .discardDraftConfirmation($confirmDiscard) { apiKey = ""; dismiss() }
             .onDisappear { apiKey = "" }
             .updateOperation(L("Codex API 配置"), active: busy)
             .updateDraftGuard(L("Codex API 连接"), snapshot: draftSnapshot(draft) + String(apiKey.hashValue), dirty: dirty, saving: busy, save: { await save() }, discard: { apiKey = ""; dismiss() })
     }
-    private func save() async -> Bool {
-        guard !busy else { return false }; busy = true; error = nil; defer { busy = false }
+    private func save(test: Bool = false) async -> Bool {
+        guard !busy else { return false }
+        busy = true; testing = test; error = nil; probe = nil
+        defer { busy = false; testing = false }
         do {
-            struct Saved: Decodable { var settings: Settings }
-            let result: Saved = try await model.engine.call("codexApi.save", params: ["connection":try JSONSerialization.jsonObject(with: JSONEncoder().encode(draft)),"apiKey":apiKey])
-            apiKey = ""; model.acceptConfiguration(result.settings); onSaved(); Task { await model.reload() }; return true
+            var target = draft
+            if needsSave {
+                struct Saved: Decodable { let settings: Settings; let connection: CodexAPIConnection }
+                let result: Saved = try await model.engine.call("codexApi.save", params: [
+                    "connection": try JSONSerialization.jsonObject(with: JSONEncoder().encode(draft)), "apiKey": apiKey
+                ])
+                // Deployment is committed even if the subsequent probe fails. Retry against its new ID/revision.
+                target = result.connection
+                draft = target; baseline = target; apiKey = ""
+                model.acceptConfiguration(result.settings)
+                onDeployed(target.sourceId)
+                Task { await model.reload() }
+            }
+            if test { probe = try await CodexAPIProbe.run(target, model: model) }
+            else { onSaved() }
+            return true
         } catch { self.error = error.localizedDescription; return false }
     }
 }
@@ -209,7 +257,7 @@ private struct CodexConnectionSwitchSheet: View {
                 Button(L("取消")) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(L("重新检查")) { Task { await prepare() } }.disabled(!available)
                 Spacer()
-                Button(L("关闭并切换")) { Task { await commit() } }
+                Button(processes.isEmpty ? L("立即切换") : L("关闭并切换")) { Task { await commit() } }
                     .buttonStyle(.aieyesPrimary).disabled(!available || prepared == nil || processes.contains { !$0.canClose })
             }.disabled(busy)
         }.padding(DesignTokens.dialogPadding).frame(width: DesignTokens.dialogApiWidth).aieyesAccent().interactiveDismissDisabled(busy)

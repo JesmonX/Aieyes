@@ -49,10 +49,15 @@
     if (!rows.length || rows.some((r) => r.current == null || r.credential == null || r.error)) return ['pending', AieyesI18n.t("状态待确认")];
     return ['out', AieyesI18n.t("未登录")];
   }
-  function deviceChipsHTML(a) {
+  function devicePillsHTML(key) {
+    const account = state.settings.accounts.find(a => accountKey(a) === key);
+    return account ? deviceChipsHTML(account, PANEL ? 1 : 2) : '';
+  }
+  function deviceChipsHTML(a, limit = Infinity) {
     const ids = machines(a.provider);
     if (!ids.length) return `<span class="device-chip" data-state="none">${AieyesI18n.t("暂无可用机器")}</span>`;
-    return ids.map((id) => {const [code, label] = deviceState(a, id);return `<span class="device-chip" data-state="${code}" title="${e(deviceName(id) + ' · ' + label)}"><span class="device-chip-name">${e(deviceName(id))}</span> · ${e(label)}</span>`;}).join('');
+    const more = ids.slice(limit).map(id => deviceName(id) + ' · ' + deviceState(a,id)[1]);
+    return ids.slice(0,limit).map((id) => {const [code, label] = deviceState(a, id);return `<span class="device-chip" data-state="${code}" title="${e(deviceName(id) + ' · ' + label)}"><span class="device-chip-name">${e(deviceName(id))}</span> · ${e(label)}</span>`;}).join('') + (more.length ? `<span class="device-chip" tabindex="0" title="${e(more.join('\n'))}">+${more.length}</span>` : '');
   }
   // "本机 · 训练服务器 · 3 个目录"; the count stays when there are more than two machines.
   function machinesSummary(agent) {
@@ -81,7 +86,7 @@
     if (repaintPending) return;repaintPending = true;
     requestAnimationFrame(() => {
       repaintPending = false;
-      document.querySelectorAll('[data-device-counts]').forEach((el) => updateHTML(el, countsHTML(el.dataset.deviceCounts)));
+      document.querySelectorAll('[data-device-counts]').forEach((el) => updateHTML(el, devicePillsHTML(el.dataset.deviceCounts)));
       document.querySelectorAll('[data-account-summary]').forEach((el) => {const a = state.settings.accounts.find((a) => accountKey(a) === el.dataset.accountSummary);if (a) updateHTML(el, deviceChipsHTML(a));});
       document.querySelectorAll('[data-account-identity]').forEach((el) => {const row = statusRows.find((r) => r.accountKey === el.dataset.accountIdentity && r.current === true && r.identity);updateText(el, row ? identityText(row) : '');el.hidden = !row;});
       document.querySelectorAll('[data-machine-current]').forEach((el) => {updateText(el, machineState(el.dataset.provider, el.dataset.machineCurrent).text);el.title = el.textContent;});
@@ -396,18 +401,29 @@
     more.addEventListener('focusout', () => setTimeout(() => {if (!more.contains(document.activeElement)) more.open = false;},0));
   }
   // Collapsed by default; the disclosure remembers the user's later choice.
+  let joinedOnly = false;
   function capabilityMatrixHTML() {
     const t = AieyesI18n.t,columns = AieyesUI.capabilityColumns;
     const names = { history: t("历史用量"), quota: t("账户额度"), api: t("API 配置"), sessions: t("会话状态"), wakeup: t("定时唤醒") };
     const labels = { ready: t("已启用"), setup: t("支持"), unsupported: t("不支持"), unneeded: t("无需") };
     const cell = (provider, capability) => {
       const value = AieyesUI.capabilityState(state.settings, provider, capability, state.dashboard?.quotas),name = (providers[provider] ?? provider) + ' · ' + names[capability] + ' · ' + labels[value];
-      return `<td>${['unsupported','unneeded'].includes(value) ? `<span class="capability-cell" data-capability-state="${value}" title="${e(name)}">${labels[value]}</span>` : `<button type="button" class="capability-cell" data-capability-state="${value}" data-capability="${capability}" data-capability-provider="${e(provider)}" aria-label="${e(name)}">${labels[value]}</button>`}</td>`;
+      return `<td>${['unsupported','unneeded'].includes(value) ? `<span class="capability-cell" data-capability-state="${value}" title="${e(name)}">${value === 'unsupported' ? '—' : labels[value]}</span>` : `<button type="button" class="capability-cell" data-capability-state="${value}" data-capability="${capability}" data-capability-provider="${e(provider)}" aria-label="${e(name)}">${labels[value]}</button>`}</td>`;
     };
-    const rows = window.AieyesContract.agentProviders.map((provider) => `<tr data-capability-row="${e(provider)}"><th scope="row"><span class="capability-agent">${providerMark(provider)}<span>${e(providers[provider] ?? provider)}</span></span></th>${columns.map((c) => cell(provider, c)).join('')}</tr>`).join('');
-    return `<details class="settings-disclosure capability-matrix" id="capability-matrix" data-persist-disclosure="settings:capability-matrix" ${disclosureOpen('settings:capability-matrix', false) ? 'open' : ''}><summary><strong>${t("接入能力一览")}</strong></summary><div class="settings-section-body"><div class="table-scroll" role="region" aria-label="${t("接入能力一览")}" tabindex="0"><table><thead><tr><th scope="col">Agent</th>${columns.map((c) => `<th scope="col">${names[c]}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div></div></details>`;
+    const joined = entryIds(), total = window.AieyesContract.agentProviders.length;
+    const enabled = configurations().filter(a => a.enabled).length;
+    const rows = window.AieyesContract.agentProviders.map((provider) => `<tr ${joinedOnly && !joined.includes(provider) ? 'hidden' : ''} data-capability-row="${e(provider)}"><th scope="row"><span class="capability-agent">${providerMark(provider)}<span>${e(providers[provider] ?? provider)}</span></span></th>${columns.map((c) => cell(provider, c)).join('')}</tr>`).join('');
+    return `<details class="settings-disclosure capability-matrix" id="capability-matrix" data-persist-disclosure="settings:capability-matrix" ${disclosureOpen('settings:capability-matrix', false) ? 'open' : ''}><summary><strong>${t("接入能力一览")}</strong><span class="count">${t("已启用 {0} / {1} 个 Agent",enabled,total)}</span></summary><div class="settings-section-body">
+      <div class="between capability-filters"><div class="segmented"><button type="button" data-matrix-filter="joined" aria-pressed="${joinedOnly}">${t("已加入")} (${joined.length})</button><button type="button" data-matrix-filter="all" aria-pressed="${!joinedOnly}">${t("全部")} (${total})</button></div><small class="muted">${t("已启用 · 支持：点击配置 · — 不支持 · 无需配置")}</small></div><div class="table-scroll" role="region" aria-label="${t("接入能力一览")}" tabindex="0"><table><thead><tr><th scope="col">Agent</th>${columns.map((c) => `<th scope="col">${names[c]}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div></div></details>`;
   }
   function bindCapabilityMatrix() {
+    const filters = document.querySelectorAll('[data-matrix-filter]');
+    filters.forEach(button => button.onclick = () => {
+      joinedOnly = button.dataset.matrixFilter === 'joined';
+      filters.forEach(b => b.setAttribute('aria-pressed',String(b === button)));
+      const joined = entryIds();
+      document.querySelectorAll('[data-capability-row]').forEach(row => row.hidden = joinedOnly && !joined.includes(row.dataset.capabilityRow));
+    });
     document.querySelectorAll('[data-capability]').forEach((button) => button.onclick = () => {
       const capability = button.dataset.capability,provider = button.dataset.capabilityProvider;
       if (capability === 'wakeup') {void openSettings({ category: 'wakeups' });return;}
@@ -444,7 +460,7 @@
         body += section('api', AieyesI18n.t("API 连接"), apiProvider === 'codex' ? ((state.settings.codexApis ?? []).length ? AieyesI18n.t("{0} 个连接", (state.settings.codexApis ?? []).length) : AieyesI18n.t("未添加")) : AieyesI18n.t("自定义模型"), apiProvider === 'codex' ? window.AieyesCodexAPI?.html() ?? '' : `<div class="actions native-api-actions">${nativeApiSources.map((s) => `<button type="button" data-native-api="${e(s.id)}">${AieyesI18n.t("{0} · 配置 API", e(AieyesUI.sourceDisplayName(s)))}</button>`).join('')}${!nativeApiSources.length ? `<p class="muted">${AieyesI18n.t("先在机器与目录中添加本机数据目录。")}</p>` : ''}${helpHTML(AieyesI18n.t("API 连接"), AieyesI18n.t("验证 {0} 端点后，保存到本机 {1} 配置并设为默认模型。已有配置会备份，Key 保存在原生配置文件中。", protocol, providers[apiProvider]))}</div>`);
       }
       const nativeApis = window.AieyesAccountScan?.list(agent.provider, 'api') ?? '';
-      if (nativeApis) body += section('native-api', AieyesI18n.t("原生 API 连接"), '', nativeApis);
+      if (nativeApis) body += nativeApis;
       if (AieyesUI.agentSupports(agent.provider, 'machines', state.settings)) body += section('machines', AieyesI18n.t("机器与目录"), machinesSummary(agent), agentsHTML(true));
       if (AieyesUI.agentSupports(agent.provider, 'valuation', state.settings)) body += section('valuation', AieyesI18n.t("估值与采样"), valuationSummary(agent.provider), `<button type="button" data-agent-estimates="${e(agent.provider)}">${AieyesI18n.t("管理估值与采样")}</button>`);
       body += '</section>';
@@ -591,7 +607,7 @@
       ${hasQuota ? `<div class="account-setting-rows"><div class="setting-row"><label><input type="checkbox" role="switch" data-account-quota="${e(accountKey(a))}" ${draftValue(a, 'quotaEnabled', a.quotaEnabled) ? 'checked' : ''}>${AieyesI18n.t("显示并查询额度")}</label>${connectAction}</div><div class="setting-row"><div class="account-panel-toggle"><label><input type="checkbox" role="switch" data-account-panel="${e(accountKey(a))}" ${isSelected ? 'checked' : ''} ${!a.quotaEnabled ? 'disabled' : ''}>${AieyesI18n.t("在面板显示")}</label><span class="tiny muted account-panel-count" role="status">${AieyesI18n.t("已选 {0} 个账户", selected[a.provider]?.length ?? 0)}</span>${helpHTML(AieyesI18n.t("面板账户"), AieyesI18n.t("自动模式显示每类前 5 个账户。手动模式可留空；新增账户默认加入面板，可随时取消。"))}</div><button data-account-panel-manage>${AieyesI18n.t("调整面板选择")}</button></div></div>` : connectAction ? `<div class="actions">${connectAction}</div>` : ''}
       ${hasQuota && AieyesUI.hidesFreeQuota(state.settings, state.dashboard?.quotas, a) ? `<p class="muted tiny" data-free-quota-hint>${AieyesI18n.t("免费账户的额度卡片已按“高级”设置隐藏，仍会查询额度")}</p>` : ''}
       ${hasQuota ? `<details class="settings-details account-query-details" data-agent-detail="query:${e(accountKey(a))}" data-persist-disclosure="query:${e(accountKey(a))}" ${disclosureOpen('query:' + accountKey(a), false) ? 'open' : ''}><summary>${AieyesI18n.t("查询与提醒")}</summary><div class="account-query-fields">${priority}${interval}${resetPreferencesHTML(a)}</div></details>` : ''}
-      <div class="account-archive-row"><label><input type="checkbox" role="switch" data-account-archive="${e(accountKey(a))}" ${draftValue(a, 'archived', a.archived) ? 'checked' : ''}>${AieyesI18n.t("归档账户")}</label><p class="muted tiny">${pendingSaves ? AieyesI18n.t("正在保存…") : ''}</p></div>
+      <div class="account-archive-row"><label><input type="checkbox" role="switch" data-account-archive="${e(accountKey(a))}" ${draftValue(a, 'archived', a.archived) ? 'checked' : ''}>${AieyesI18n.t("归档账户")}</label><small class="muted">${AieyesI18n.t("归档后从总览隐藏并暂停额度查询，保留历史记录与机器登录，可随时恢复。")}</small><p class="muted tiny">${pendingSaves ? AieyesI18n.t("正在保存…") : ''}</p></div>
       <div data-account-save-errors="${e(accountKey(a))}">${[...accountErrors].filter(([key]) => key.startsWith(accountKey(a) + ':')).map(([key, message]) => `<div class="error">${AieyesUI.errorHTML(message, AieyesI18n.t("保存失败，输入已保留"))} <button data-account-retry="${e(key)}">${AieyesI18n.t("重试保存")}</button></div>`).join('')}</div>${syncHTML()}</section>` +
     machines(a.provider, true).map((id) => {
       const sources = state.settings.sources.filter((s) => s.provider === a.provider && machineId(s) === id),active = machines(a.provider).includes(id),rows = statuses(a, id);
@@ -603,7 +619,7 @@
   async function deleteAccount(a) {
     let preview;try {preview = await api('accounts.deletion.preview', { accountKey: accountKey(a) });} catch (error) {notify(String(error), 'error');return;}
     const tasks = preview.tasks ?? [];
-    confirmDestructive(AieyesI18n.t("删除归档账户「") + a.name + '」', `<p>${AieyesI18n.t("删除账户配置和关联任务；历史记录及机器凭证保留，不退出 Agent。")}</p><ul>` + tasks.map((t) => `<li>${e(t.name)} · ${e(AieyesUI.machineLabel(t))}</li>`).join('') + '</ul>' + (tasks.length ? `<label><input type="checkbox" name="force">${AieyesI18n.t("强制删除（设备已弃用或无法连接）")}</label><div class="error">${AieyesI18n.t("强制删除无法保证远端任务停止。将解除本地管理，不再自动重试；未清理位置保留供查看。")}</div>` : '') + '<div id="account-delete-failures"></div>', async (f) => {
+    confirmDestructive(AieyesI18n.t("删除归档账户「") + a.name + '」', `<p>${AieyesI18n.t("会移除：Aieyes 账户配置与关联唤醒任务。")}</p><p>${AieyesI18n.t("会保留：历史用量与本机或服务器凭据，不退出 Agent。")}</p><ul>` + tasks.map((t) => `<li>${e(t.name)} · ${e(AieyesUI.machineLabel(t))}</li>`).join('') + '</ul>' + (tasks.length ? `<label><input type="checkbox" name="force">${AieyesI18n.t("强制删除（设备已弃用或无法连接）")}</label><div class="error">${AieyesI18n.t("强制删除无法保证远端任务停止。将解除本地管理，不再自动重试；未清理位置保留供查看。")}</div>` : '') + '<div id="account-delete-failures"></div>', async (f) => {
       const result = await api('accounts.delete', { accountKey: accountKey(a), archiveFirst: true, force: f.has('force') });
       if (!result.deleted) {if (result.settings) accept(result.settings);$('#account-delete-failures').innerHTML = (result.failedTasks ?? []).map((t) => `<div class="error">${e(t.name)} · ${e(AieyesI18n.message(t.error))}</div>`).join('');throw new Error(AieyesI18n.t("部分任务清理失败，账户仍保留；可重试或勾选强制删除。"));}
       accept(result.settings);cleanupRows = await api('accounts.cleanup.list');if (!Array.isArray(cleanupRows)) cleanupRows = [];repaint();backgroundRefresh();
@@ -705,16 +721,22 @@
       try {loaded = await api('agentApi.inspect', { sourceId });}
       catch (error) {initialError = error.message ?? String(error);loaded = await api('agentApi.inspect', { sourceId, locationOnly: true });}
       const capacity = ['kimi', 'deepseek-harness', 'zcode', 'grok', 'qoder', 'qoder-cn', 'pi', 'omp'].includes(provider),output = ['deepseek-harness', 'zcode', 'grok', 'qoder', 'qoder-cn', 'pi', 'omp'].includes(provider),reasoning = ['claude', 'zcode', 'codebuddy', 'pi', 'omp'].includes(provider);
-      showEditor(AieyesI18n.t("{0} · API 连接", name), (['qoder', 'qoder-cn'].includes(provider) ? `<p class="muted">${AieyesI18n.t("此配置目录需先完成 {0} login；保存通过原生 CLI 的自定义模型管理接口。", provider === "qoder-cn" ? "qoderclicn" : "qodercli")}</p>` : '') + field('configPath', AieyesI18n.t("{0} 配置文件", name), loaded.configPath) + `<button type="button" id="native-api-read">${AieyesI18n.t("读取此配置")}</button><p id="native-api-read-status" role="status"></p>` + field('baseUrl', provider === 'claude' ? AieyesI18n.t("API 根地址（不含 /v1）") : AieyesI18n.t("Base URL（含 /v1）"), loaded.baseUrl) + field('model', AieyesI18n.t("模型 ID"), loaded.model) + (provider === 'claude' ? select('authMode', AieyesI18n.t("认证方式"), [['api-key', 'API Key · X-Api-Key'], ['auth-token', 'Bearer Token']], loaded.authMode || 'api-key') : '') + `<details class="settings-details"><summary>${AieyesI18n.t("模型选项")}</summary>` + (capacity ? field('contextWindow', AieyesI18n.t("模型上下文窗口（Token）"), loaded.contextWindow ?? '', AieyesI18n.t("例如 261000"), 'number') : '') + (output ? field('maxOutputTokens', AieyesI18n.t("最大输出 Token"), loaded.maxOutputTokens ?? '', AieyesI18n.t("例如 2048"), 'number') : '') + (reasoning ? select('effort', AieyesI18n.t("推理强度"), [['codebuddy', 'pi', 'omp'].includes(provider) ? ['disabled', AieyesI18n.t("不发送推理强度")] : ['', provider === 'zcode' ? AieyesI18n.t("服务端默认") : AieyesI18n.t("客户端默认")], ...(provider === 'codebuddy' ? [['minimal', 'minimal']] : []), ['low', 'low'], ['medium', 'medium'], ['high', 'high'], ['xhigh', 'xhigh'], ['max', 'max']], loaded.effort || (['codebuddy', 'pi', 'omp'].includes(provider) ? 'low' : '')) : '') + (provider === 'codebuddy' ? `<p class="muted">${AieyesI18n.t("新连接默认使用 low；模型不支持推理参数时，选择“不发送推理强度”。")}</p>` : '') + '</details>' + field('apiKey', provider === 'claude' ? AieyesI18n.t("API Key / Token（留空保留）") : AieyesI18n.t("API Key（留空保留已保存 Key）"), '', '', 'password') + `<div class="inline-help-row"><label><input type="checkbox" name="noKey" ${loaded.noKey ? 'checked' : ''}>${AieyesI18n.t("服务无需 Key")}</label>${helpHTML(AieyesI18n.t("API 连接"), AieyesI18n.t("验证成功后保存并设为 {0} 默认模型。配置路径应与客户端实际使用的文件一致；客户端启动参数或环境变量可能覆盖文件设置。", name))}</div>`, async (f) => {
+      showEditor(AieyesI18n.t("{0} · API 连接", name), (['qoder', 'qoder-cn'].includes(provider) ? `<p class="muted">${AieyesI18n.t("此配置目录需先完成 {0} login；保存通过原生 CLI 的自定义模型管理接口。", provider === "qoder-cn" ? "qoderclicn" : "qodercli")}</p>` : '') + field('configPath', AieyesI18n.t("{0} 配置文件", name), loaded.configPath) + `<button type="button" id="native-api-read">${AieyesI18n.t("读取此配置")}</button><p id="native-path-warning" class="agent-config-warning" hidden>${AieyesI18n.t("路径已变更，请先读取此配置后再保存")}</p><p id="native-api-read-status" role="status"></p>` + field('baseUrl', provider === 'claude' ? AieyesI18n.t("API 根地址（不含 /v1）") : AieyesI18n.t("Base URL（含 /v1）"), loaded.baseUrl) + field('model', AieyesI18n.t("模型 ID"), loaded.model) + (capacity ? field('contextWindow', AieyesI18n.t("模型上下文窗口（Token）"), loaded.contextWindow ?? '', AieyesI18n.t("例如 128000"), 'number', true) : '') + (output ? field('maxOutputTokens', AieyesI18n.t("最大输出 Token"), loaded.maxOutputTokens ?? '', AieyesI18n.t("例如 8192"), 'number', true) : '') + (provider === 'claude' ? select('authMode', AieyesI18n.t("认证方式"), [['api-key', 'API Key · X-Api-Key'], ['auth-token', 'Bearer Token']], loaded.authMode || 'api-key') : '') + `<details class="settings-details" ${reasoning ? '' : 'hidden'}><summary>${AieyesI18n.t("模型选项")}</summary>` + (reasoning ? select('effort', AieyesI18n.t("推理强度"), [['codebuddy', 'pi', 'omp'].includes(provider) ? ['disabled', AieyesI18n.t("不发送推理强度")] : ['', provider === 'zcode' ? AieyesI18n.t("服务端默认") : AieyesI18n.t("客户端默认")], ...(provider === 'codebuddy' ? [['minimal', 'minimal']] : []), ['low', 'low'], ['medium', 'medium'], ['high', 'high'], ['xhigh', 'xhigh'], ['max', 'max']], loaded.effort || (['codebuddy', 'pi', 'omp'].includes(provider) ? 'low' : '')) : '') + (provider === 'codebuddy' ? `<p class="muted">${AieyesI18n.t("新连接默认使用 low；模型不支持推理参数时，选择“不发送推理强度”。")}</p>` : '') + '</details>' + field('apiKey', provider === 'claude' ? AieyesI18n.t("API Key / Token（留空保留）") : AieyesI18n.t("API Key（留空保留已保存 Key）"), '', '', 'password') + `<div class="inline-help-row"><label><input type="checkbox" name="noKey" ${loaded.noKey ? 'checked' : ''}>${AieyesI18n.t("服务无需 Key")}</label>${helpHTML(AieyesI18n.t("API 连接"), AieyesI18n.t("验证成功后保存并设为 {0} 默认模型。配置路径应与客户端实际使用的文件一致；客户端启动参数或环境变量可能覆盖文件设置。", name))}</div>`, async (f) => {
         if (f.get('configPath') !== loaded.configPath) throw new Error(AieyesI18n.t("配置路径已改变，请先读取此配置"));
         if (!loaded.revision) throw new Error(AieyesI18n.t("请先读取有效配置后保存"));
         await api('agentApi.save', { sourceId, configPath: loaded.configPath, revision: loaded.revision, nativeRevision: loaded.nativeRevision, baseUrl: f.get('baseUrl'), model: f.get('model'), apiKey: f.get('apiKey'), noKey: f.get('noKey') === 'on', ...(capacity ? { contextWindow: Number(f.get('contextWindow')) } : {}), ...(output ? { maxOutputTokens: Number(f.get('maxOutputTokens')) } : {}), ...(reasoning ? { effort: f.get('effort') } : {}), ...(provider === 'claude' ? { authMode: f.get('authMode') } : {}) });
         notify(AieyesI18n.t("API 已验证并保存，可重新打开 {0} 使用。", name));
-      });
+      }, 'api', f => Boolean(loaded.revision) && f.get('configPath') === loaded.configPath && !$('#native-api-read').disabled);
+      const path = $('#field-configPath');
+      path.oninput = () => {
+        const changed = path.value !== loaded.configPath;
+        $('#native-path-warning').hidden = !changed;
+        $('#native-api-read').classList.toggle('tinted',changed || !loaded.revision);
+      };
       $('#native-api-read-status').textContent = initialError;
       $('#editor-form button[type=submit]').textContent = AieyesI18n.t("验证并设为默认");
       $('#native-api-read').onclick = async () => {
-        const button = $('#native-api-read');button.disabled = true;
+        const button = $('#native-api-read');button.disabled = true;path.readOnly = true;$('#editor-form').oninput();
         try {
           loaded = await api('agentApi.inspect', { sourceId, configPath: $('#field-configPath').value });
           for (const key of ['configPath', 'baseUrl', 'model']) $('#field-' + key).value = loaded[key] ?? '';
@@ -725,7 +747,7 @@
           $('#field-apiKey').value = '';$('#editor-form [name=noKey]').checked = loaded.noKey;
           $('#native-api-read-status').textContent = loaded.hasApiKey ? AieyesI18n.t("已读取，Key 已保存") : AieyesI18n.t("已读取");
         } catch (error) {$('#native-api-read-status').textContent = AieyesI18n.message(error.message ?? String(error));} finally
-        {button.disabled = false;}
+        {button.disabled = false;path.readOnly = false;if (button.isConnected) path.dispatchEvent(new Event('input',{bubbles:true}));}
       };
     } catch (error) {run(() => Promise.reject(error));}
   }
@@ -839,7 +861,7 @@
     if (event.key === 'Escape' && document.querySelector('.machine-menu[open]')) {event.preventDefault();event.stopImmediatePropagation();closeMachineMenus(null, true);} else
     if (event.key === 'Tab') closeMachineMenus();
   }, true);
-  window.AieyesAgentSettings = { completeAuth() {if (showCodex || showAgy) {showCodex = false;showAgy = false;renderSettings(false);}}, deleteAccount, flush, navigate, refreshQuotaTypes, syncQuotaTypes, setQuotaTypeVisible, integrationsHTML, agentsHTML, accountsHTML, bind, commit, accept, advanced, editAccount, addAccount, profiles, linked, deviceCounts, countsHTML, ensureStatuses, refreshStatuses, refreshCodexSource, refreshAgySource, refreshAntigravitySource, syncIdentitySettings, syncDeployments, updateSession, get statusLoaded() {return statusLoaded;}, get statusBusy() {return statusLoading;}, get antigravityRefreshing() {return antigravityRefreshTasks.size > 0;}, openDetails(a) {return openSettings({ provider: a.provider, accountKey: accountKey(a) });} };
+  window.AieyesAgentSettings = { completeAuth() {if (showCodex || showAgy) {showCodex = false;showAgy = false;renderSettings(false);}}, deleteAccount, flush, navigate, refreshQuotaTypes, syncQuotaTypes, setQuotaTypeVisible, integrationsHTML, agentsHTML, accountsHTML, bind, commit, accept, advanced, editAccount, addAccount, profiles, linked, deviceCounts, countsHTML, devicePillsHTML, ensureStatuses, refreshStatuses, refreshCodexSource, refreshAgySource, refreshAntigravitySource, syncIdentitySettings, syncDeployments, updateSession, get statusLoaded() {return statusLoaded;}, get statusBusy() {return statusLoading;}, get antigravityRefreshing() {return antigravityRefreshTasks.size > 0;}, openDetails(a) {return openSettings({ provider: a.provider, accountKey: accountKey(a) });} };
   void window.AieyesApp.ready.then(() => ensureStatuses('codex'));
 })();
 

@@ -27,12 +27,12 @@
     // SSH sessions are information only: no local window owns them.
     const focusable = AieyesSessions.canFocus(s),focus = AieyesSessions.focusHelp(s),identity = AieyesSessions.identity(s);
     const ticking = (AieyesSessions.elapsed(s, now) != null && !(s.turnEndedAt > 0) && active(s.phase)) || s.phase === 'needsInput';
-    return `<div class="live-row session-row" data-phase="${escape(s.phase)}"${focusable ? ' data-focusable' : ''}><span class="phase-mark" data-phase="${escape(s.phase)}" aria-hidden="true">${uiIcon(AieyesSessions.phaseKey(s.phase))}</span><div class="session-info"><strong title="${escape(s.workspace ?? '')}" data-user-text>${escape(project(s) ?? providerName(s.provider))}</strong><small>${escape(providerName(s.provider))} · <span data-user-text>${escape(AieyesUI.machineLabel(s, machineName(s.machineId)))}</span>${identity ? ` · <span title="${escape(s.nativeSession)}" data-user-text>#${escape(identity)}</span>` : ''}</small>${AieyesSessions.usageHTML(s)}</div><div class="session-state"><span class="session-phase-label" data-phase="${escape(s.phase)}">${escape(AieyesSessions.phaseLabel(s.phase))}</span><small class="session-timing${s.phase === 'needsInput' ? ' session-waiting' : ''}" data-session-timing="${escape(s.id)}"${ticking ? ' data-ticking' : ''}></small></div>${focusable ? `<button type="button" class="session-focus" data-focus-session="${escape(s.id)}" title="${escape(focus)}" aria-label="${escape(focus)}"><span class="session-focus-label">${escape(AieyesSessions.focusLabel(s))}</span>${uiIcon('expand')}</button>` : ''}</div>`;
+    return `<div class="live-row session-row" data-phase="${escape(s.phase)}"${focusable ? ' data-focusable' : ''}><span class="phase-mark" data-phase="${escape(s.phase)}" aria-hidden="true">${uiIcon(AieyesSessions.phaseKey(s.phase))}</span><div class="session-info"><strong title="${escape(s.workspace ?? '')}" data-user-text>${escape(project(s) ?? providerName(s.provider))}</strong><small>${escape(providerName(s.provider))} · <span data-user-text>${escape(AieyesUI.machineLabel(s, machineName(s.machineId)))}</span>${identity ? ` · <span title="${escape(s.nativeSession)}" data-user-text>#${escape(identity)}</span>` : ''}</small>${AieyesSessions.usageHTML(s)}</div><div class="session-state"><span class="session-phase-label" data-phase="${escape(s.phase)}">${escape(AieyesSessions.phaseLabel(s.phase))}</span><small class="session-timing${s.phase === 'needsInput' ? ' session-waiting' : ''}" data-session-timing="${escape(s.id)}"${ticking ? ' data-ticking' : ''}></small></div>${focusable ? `<button type="button" class="session-focus" data-focus-session="${escape(s.id)}" title="${escape(focus)}" aria-label="${escape(focus)}"><span class="session-focus-label">${escape(AieyesSessions.focusLabel(s))}</span>${uiIcon('expand')}</button>` : AieyesSessions.sshHTML(s)}</div>`;
   }
   // The shell only changes when headings, counts or source messages change.
   // Keep row nodes and their keyboard focus across unrelated status updates.
   let rowCache = new Map();
-  const listHTML = (key, title, rows, empty) => `<section class="card session-list" data-session-list="${key}"><h2 tabindex="-1">${escape(title)}${rows.length ? `<span class="count">${rows.length}</span>` : ''}</h2>${rows.length ? '' : `<p class="muted">${escape(empty)}</p>`}</section>`;
+  const listHTML = (key, title, rows, empty) => `<section class="card session-list" data-session-list="${key}"><h2 tabindex="-1">${escape(title)}${rows.length ? `<span class="count">${AieyesSessions.exact(rows.length)}</span>` : ''}</h2>${rows.length ? '' : `<p class="muted">${escape(empty)}</p>`}</section>`;
   function updateRows(body, running, ended, now) {
     const next = new Map(),locale = AieyesI18n.locale,clock = AieyesI18n.clock.hourCycle;
     for (const [key, rows] of [['running', running], ['ended', ended]]) {
@@ -108,7 +108,7 @@
     const waiting = running.filter((s) => s.phase === 'needsInput'),working = running.filter((s) => s.phase !== 'needsInput');
     const shown = { all: [running, ended], waiting: [waiting, []], running: [working, []], ended: [[], ended] }[phase];
     const filters = root.querySelector('[data-session-filters]');
-    const segment = (key, label, count) => `<button type="button" data-session-phase="${key}" aria-pressed="${phase === key}" tabindex="${phase === key ? 0 : -1}">${escape(label)}<b${key === 'waiting' && count ? ' data-attention' : ''}>${count}</b></button>`;
+    const segment = (key, label, count) => `<button type="button" data-session-phase="${key}" aria-pressed="${phase === key}" tabindex="${phase === key ? 0 : -1}">${escape(label)}<b${key === 'waiting' && count ? ' data-attention' : ''}>${AieyesSessions.exact(count)}</b></button>`;
     const agentLabel = chosen === 'all' ? AieyesI18n.t("全部 Agent") : providerName(chosen);
     const agentItem = (key, label) => `<button type="button" role="menuitemradio" data-session-provider="${escape(key)}" aria-checked="${chosen === key}">${escape(label)}</button>`;
     filters.hidden = !sessions.length;
@@ -120,16 +120,17 @@
     } else if (!readFailed && !failures.length && !processes.length) {
       body = `<div class="card">${AieyesUI.emptyStateHTML({ icon: 'terminal', title: AieyesI18n.t("暂无会话动态"), message: AieyesI18n.t("在终端或 IDE 中启动 Agent 后，会话会显示在这里"), action: state.settings?.sources?.length ? '' : `<button type="button" class="primary" data-session-connect>${AieyesI18n.t("接入账户")}</button>` })}</div>`;
     }
-    if (processes.length) body += `<section class="card session-list" data-session-list="processes"><h2>${AieyesI18n.t("IDE 运行状态")}</h2>${processes.map((s) => `<div class="live-row" data-process-provider="${escape(s.provider)}" data-process-running="${s.processRunning}"><span class="phase-mark" aria-hidden="true">${uiIcon('computer')}</span><div><strong>${escape(providerName(s.provider))} · <span data-user-text>${escape(machineName(s.machineId))}</span></strong><small>${AieyesI18n.t("对话存储已加密，会话数量未知")}</small></div><span class="muted">${AieyesI18n.t(s.processRunning ? "IDE 正在运行" : "IDE 未运行")}</span></div>`).join('')}</section>`;
-    if (failures.length) body += `<section class="card session-list session-failures" data-session-list="failures"><h2>${AieyesI18n.t("{0} 个来源异常", failures.length)}</h2>${failures.map((s) => `<p class="session-failure">${uiIcon('warning')}<span>${escape(providerName(s.provider))} · <span data-user-text>${escape(machineName(s.machineId))}</span>: ${escape(AieyesI18n.message(s.error) || AieyesI18n.t("正在连接"))}</span></p>`).join('')}</section>`;
+    if (processes.length) body += `<section class="card session-list" data-session-list="processes"><h2>${AieyesI18n.t("IDE 运行状态")}</h2>${processes.map((s) => `<div class="live-row" data-process-provider="${escape(s.provider)}" data-process-running="${s.processRunning}"><span class="phase-mark" aria-hidden="true">${uiIcon('computer')}</span><div><strong>${escape(providerName(s.provider))} · <span data-user-text>${escape(machineName(s.machineId))}</span></strong><small>${AieyesI18n.t("此 IDE 对话存储已加密，仅监测运行状态（不代表连接异常）")}</small></div><span class="muted">${AieyesI18n.t(s.processRunning ? "IDE 正在运行" : "IDE 未运行")}</span></div>`).join('')}</section>`;
+    if (failures.length) body += `<section class="card session-list session-failures" data-session-list="failures"><h2>${AieyesI18n.t("{0} 个来源异常", AieyesSessions.exact(failures.length))}</h2>${failures.map((s) => `<p class="session-failure">${uiIcon('warning')}<span>${escape(providerName(s.provider))} · <span data-user-text>${escape(machineName(s.machineId))}</span>: ${escape(AieyesI18n.message(s.error) || AieyesI18n.t("正在连接"))}</span></p>`).join('')}</section>`;
     const container = root.querySelector('[data-session-body]'),focused = document.activeElement;
-    const id = container.contains(focused) ? focused.dataset.focusSession : null;
-    const index = id ? [...container.querySelectorAll('[data-focus-session]')].indexOf(focused) : -1;
+    const attr = focused?.hasAttribute('data-usage-session') ? 'data-usage-session' : 'data-focus-session';
+    const id = container.contains(focused) ? focused.getAttribute(attr) : null;
+    const index = id ? [...container.querySelectorAll(`[${attr}]`)].indexOf(focused) : -1;
     patch(container, body);
     updateRows(container, shown?.[0] ?? running, shown?.[1] ?? ended, now);
     if (id && document.activeElement !== focused) {
-      const buttons = container.querySelectorAll('[data-focus-session]');
-      const target = rowCache.get(id)?.node.querySelector('button') ?? buttons[Math.min(index, buttons.length - 1)] ?? container.querySelector('h2') ?? container;
+      const buttons = container.querySelectorAll(`[${attr}]`);
+      const target = rowCache.get(id)?.node.querySelector(`[${attr}]`) ?? buttons[Math.min(index, buttons.length - 1)] ?? container.querySelector('h2') ?? container;
       if (target === container || target.matches('h2')) target.tabIndex = -1;
       target.focus({ preventScroll: true });
     }
