@@ -93,15 +93,14 @@ impl Session {
             .rsplit(['/', '\\'])
             .next()
             .unwrap_or("");
-        format!(
-            "{} · {agent} · {machine}{}",
-            self.key,
-            if project.is_empty() {
-                String::new()
-            } else {
-                format!(" · {project}")
-            }
-        )
+        let title = s.title.as_deref().map(str::trim).unwrap_or("");
+        let detail = match (title.is_empty(), project.is_empty()) {
+            (false, false) if title != project => format!(" · {title} · {project}"),
+            (false, _) => format!(" · {title}"),
+            (true, false) => format!(" · {project}"),
+            (true, true) => String::new(),
+        };
+        format!("{} · {agent} · {machine}{detail}", self.key)
     }
 }
 
@@ -156,9 +155,9 @@ fn channel_session_needs_write(
         .as_ref()
         .filter(|_| !fresh_epoch)
         .and_then(|e| serde_json::from_str::<Session>(&e.3).ok());
-    let process_changed = prior
-        .as_ref()
-        .is_some_and(|old| old.process != process || old.session.pid != s.pid);
+    let process_changed = prior.as_ref().is_some_and(|old| {
+        old.process != process || old.session.pid != s.pid || old.session.title != s.title
+    });
     if s.expired {
         if fresh_epoch && process.is_none() {
             return Ok(false);

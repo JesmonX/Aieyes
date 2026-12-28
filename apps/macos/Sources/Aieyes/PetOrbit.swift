@@ -680,6 +680,8 @@ struct PetAgentSessionPopoverView: View {
                                         Text(name)
                                             .font(AppFont.caption)
                                             .lineLimit(1)
+                                            .truncationMode(.tail)
+                                            .frame(maxWidth: 160, alignment: .leading)
                                     }
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
@@ -781,10 +783,10 @@ struct PetAgentSessionPopoverView: View {
         }
     }
 
-    /// Chip title for a waiting session; sessions that share a project name get their short identity.
+    /// Chip title for a waiting session; sessions that share a display name get their short identity.
     static func chipTitle(for session: LiveSession, among sessions: [LiveSession]) -> String {
-        let name = session.project ?? Format.provider(session.provider)
-        let shared = sessions.filter { ($0.project ?? Format.provider($0.provider)) == name }.count > 1
+        let name = session.displayName
+        let shared = sessions.filter { $0.displayName == name }.count > 1
         guard shared, let identity = session.shortIdentity else { return name }
         return name + " #" + identity
     }
@@ -898,11 +900,11 @@ struct PetAgentSessionPopoverView: View {
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(session.project ?? Format.provider(session.provider))
+                    Text(session.displayName)
                         .font(.system(size: DesignTokens.fontEntry, weight: .medium))
                         .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(session.workspace ?? "")
+                        .truncationMode(session.title == nil ? .middle : .tail)
+                        .help(session.displayHelp)
                     Spacer(minLength: 4)
                     Text(session.phase.label)
                         .font(AppFont.caption)
@@ -911,6 +913,7 @@ struct PetAgentSessionPopoverView: View {
                 HStack(spacing: 6) {
                     Text([
                         currentAgent.isOverflow ? Format.provider(session.provider) : nil,
+                        session.title != nil ? session.project : nil,
                         session.displayMachine,
                         session.shortIdentity.map { "#" + $0 },
                     ].compactMap { $0 }.joined(separator: " · "))

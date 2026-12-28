@@ -51,7 +51,7 @@ def _session_action(provider, path, key):
         if path == ():
             if key in ('data', 'message'): return 'filter'
             if key in ('type', 'timestamp', 'id', 'parentId', 'parentSessionId', 'parent_session_id',
-                       'parentSession', 'customType'):
+                       'parentSession', 'customType', 'name', 'title'):
                 return 'keep'
             return 'skip'
         if path == ('data',):
@@ -74,17 +74,19 @@ def _session_action(provider, path, key):
     if provider == 'grok':
         if path == () and key in ('type', 'ts', 'session_id', 'turn_number', 'phase', 'outcome',
                                   'permission_id', 'request_id', 'tool_call_id', 'call_id', 'id',
-                                  'tool_name', 'name', 'parentSessionId', 'parent_session_id'):
+                                  'tool_name', 'name', 'title', 'parentSessionId', 'parent_session_id'):
             return 'keep'
         return 'skip'
     if provider == 'codebuddy':
         if path == ():
-            if key == 'providerData': return 'filter'
+            if key in ('providerData', 'meta'): return 'filter'
             if key in ('type', 'role', 'status', 'timestamp', 'sessionId', 'id', 'parentId',
                        'isSidechain', 'agentId', 'callId', 'call_id', 'toolCallId', 'tool_call_id',
-                       'name', 'tool_name', 'toolName', 'parentSessionId', 'parent_session_id'):
+                       'name', 'tool_name', 'toolName', 'parentSessionId', 'parent_session_id',
+                       'customTitle', 'aiTitle', 'title'):
                 return 'keep'
             return 'skip'
+        if path == ('meta',): return 'keep' if key in ('title', 'name') else 'skip'
         if path == ('providerData',):
             if key == 'error': return 'filter'
             if key in ('conversationRequestId', 'skipRun', 'messageId', 'rawUsage', 'usage'): return 'keep'
@@ -97,14 +99,15 @@ def _session_action(provider, path, key):
         if path == ('data',):
             if key == 'toolRequests': return 'filter'
             if key in ('interactionId', 'sessionId', 'requestId', 'toolCallId', 'tool_call_id',
-                       'callId', 'call_id', 'id', 'toolName', 'tool_name', 'name', 'content'):
+                       'callId', 'call_id', 'id', 'toolName', 'tool_name', 'name', 'content',
+                       'title', 'summary'):
                 return 'keep'
             return 'skip'
         return 'skip'
     if provider == 'deepseek-harness':
         if path == ():
             if key == 'data': return 'filter'
-            if key in ('type', 'version', 'id', 'seedLength', 'isSeeded', 'seq', 'time',
+            if key in ('type', 'version', 'id', 'seedLength', 'isSeeded', 'seq', 'time', 'title',
                        'parentSessionId', 'parent_session_id', '_aieyesInherited'):
                 return 'keep'
             return 'skip'
@@ -122,7 +125,8 @@ def _session_action(provider, path, key):
         if key == 'message': return 'filter'
         if provider in ('qoder', 'qoder-cn') and key in ('isCompactSummary','isCompactionPrefix'): return 'keep'
         if key in ('type', 'timestamp', 'sessionId', 'entrypoint', 'parentSessionId', 'parent_session_id',
-                   'isSidechain', 'agentId', 'isMeta', 'isApiErrorMessage', 'uuid', 'parentUuid', 'subtype'):
+                   'isSidechain', 'agentId', 'isMeta', 'isApiErrorMessage', 'uuid', 'parentUuid', 'subtype',
+                   'customTitle', 'aiTitle', 'agentName', 'summary', 'title'):
             return 'keep'
         return 'skip'
     if path == ('message',): return 'filter' if key == 'content' else 'keep' if key == 'stop_reason' else 'skip'
@@ -475,6 +479,27 @@ EVENT_KEYS = {'kind', 'session', 'sessionSource', 'classification', 'classificat
 
 def text(value):
     return value[:256] if isinstance(value, str) else ''
+
+def _normalize_title(raw):
+    if not isinstance(raw, str):
+        return None
+    cleaned = []
+    prev_space = True
+    for ch in raw:
+        if ch in ('\r', '\n', '\t') or ch.isspace():
+            if not prev_space:
+                cleaned.append(' ')
+                prev_space = True
+        elif ord(ch) >= 32 and ord(ch) != 127:
+            cleaned.append(ch)
+            prev_space = False
+    value = ''.join(cleaned).strip()
+    if not value:
+        return None
+    if len(value) > 160:
+        value = value[:159].rstrip()
+        return (value + '…') if value else None
+    return value
 
 def harness():
     if '_HARNESS' not in globals():
@@ -899,11 +924,32 @@ def metadata(v, provider, hook):
             kind = {'thinking':'thinking','tool_use':'tool'}.get(part.get('type'))
             if kind: rows.append(dict(base,kind=kind,tool=text(part.get('name')),call=text(part.get('id'))))
         if message.get('stop_reason') == 'end_turn': rows.append(dict(base,kind='complete'))
+    elif v.get('type') == 'custom-title':
+        title = _normalize_title(v.get('customTitle') or v.get('title'))
+        if title: rows.append(dict(base, kind='identity', title=title, titlePriority=3))
+    elif v.get('type') == 'ai-title':
+        title = _normalize_title(v.get('aiTitle') or v.get('title'))
+        if title: rows.append(dict(base, kind='identity', title=title, titlePriority=2))
+    elif v.get('type') == 'agent-name':
+        title = _normalize_title(v.get('agentName') or v.get('name'))
+        if title: rows.append(dict(base, kind='identity', title=title, titlePriority=2))
+    elif v.get('type') == 'summary':
+        title = _normalize_title(v.get('summary'))
+        if title: rows.append(dict(base, kind='identity', title=title, titlePriority=1))
     return rows
 
 def pi_metadata(v):
     base=dict(at=milliseconds(v.get('timestamp')),record=text(v.get('id')),parent=text(v.get('parentId')),parentSession=text(v.get('parentSessionId') or v.get('parent_session_id')))
-    if v.get('type')=='session':return [dict(base,kind='identity',session=text(v.get('id')),parentSessionPath=text(v.get('parentSession')))]
+    if v.get('type')=='session':
+        row = dict(base,kind='identity',session=text(v.get('id')),parentSessionPath=text(v.get('parentSession')))
+        title = _normalize_title(v.get('name') or v.get('title'))
+        if title: row.update(title=title, titlePriority=2)
+        return [row]
+    if v.get('type') in ('session_info', 'title'):
+        row = dict(base, kind='identity')
+        title = _normalize_title(v.get('name') or v.get('title'))
+        if title: row.update(title=title, titlePriority=3 if v.get('type') == 'session_info' else 2)
+        return [row]
     data=v.get('data') or {}
     if v.get('type')=='custom' and v.get('customType')=='tool_execution_start':
         return [dict(base,kind='tool',call=text(data.get('toolCallId')),tool=text(data.get('toolName')))]
@@ -938,6 +984,10 @@ def native_metadata(v, provider):
     elif provider=='grok':
         row=dict(at=milliseconds(v.get('ts')),session=text(v.get('session_id')),turn=str(v['turn_number']) if 'turn_number' in v else '')
         kind={'turn_started':'start','tool_started':'tool','tool_completed':'output','tool_finished':'output','tool_failed':'output','permission_requested':'PermissionRequest','permission_resolved':'ElicitationResult','permission_response':'ElicitationResult','permission_responded':'ElicitationResult'}.get(v.get('type'))
+        if v.get('type') in ('session_meta','session','session_title'):
+            kind = 'identity'
+            title = _normalize_title(v.get('title'))
+            if title: row.update(title=title, titlePriority=2)
         if kind in ('tool','output'):row.update(call=text(v.get('tool_call_id') or v.get('call_id') or v.get('id')),tool=text(v.get('tool_name') or v.get('name')))
         if kind=='tool' and not row.get('call'):kind='anonymous_tool'
         if kind in ('PermissionRequest','ElicitationResult'):row['call']=text(v.get('permission_id') or v.get('request_id') or v.get('tool_call_id') or v.get('call_id'))
@@ -949,7 +999,14 @@ def native_metadata(v, provider):
         row=dict(at=milliseconds(v.get('timestamp')),turn=text(data.get('interactionId')))
         t=v.get('type')
         kind={'user.message':'start','assistant.turn_start':'thinking','tool.execution_start':'tool','tool.execution_complete':'output','abort':'interrupted','session.abort':'interrupted','assistant.abort':'interrupted','session.error':'failed'}.get(t)
-        if t in ('session.start','session.resume'):kind='identity';row['session']=text(data.get('sessionId'))
+        if t in ('session.start','session.resume'):
+            kind='identity';row['session']=text(data.get('sessionId'))
+            title = _normalize_title(data.get('title') or data.get('summary'))
+            if title: row.update(title=title, titlePriority=2)
+        if t=='session.title_changed':
+            kind='identity'
+            title = _normalize_title(data.get('title') or data.get('summary'))
+            if title: row.update(title=title, titlePriority=3)
         if t=='system.message' and isinstance(data.get('content'),str) and 'You are running in non-interactive mode' in data['content']:kind='identity';row['classification']='headless'
         if t=='assistant.message' and not data.get('toolRequests'):kind='complete'
         if kind in ('tool','output'):row.update(call=text(data.get('toolCallId')),tool=text(data.get('toolName')))
@@ -957,6 +1014,19 @@ def native_metadata(v, provider):
         p=v.get('providerData') or {}
         row=dict(at=v.get('timestamp',0),session=text(v.get('sessionId')),turn=text(p.get('conversationRequestId')),record=text(v.get('id')),parent=text(v.get('parentId')))
         kind={'reasoning':'thinking','function_call':'tool','function_call_output':'output','function_call_result':'output'}.get(v.get('type'))
+        if v.get('type')=='custom-title':
+            kind='identity'
+            title=_normalize_title(v.get('customTitle') or v.get('title'))
+            if title:row.update(title=title,titlePriority=3)
+        elif v.get('type')=='ai-title':
+            kind='identity'
+            title=_normalize_title(v.get('aiTitle') or v.get('title'))
+            if title:row.update(title=title,titlePriority=2)
+        elif v.get('type')=='session-meta':
+            kind='identity'
+            meta=v.get('meta') if isinstance(v.get('meta'),dict) else {}
+            title=_normalize_title(meta.get('title') or meta.get('name') or v.get('title'))
+            if title:row.update(title=title,titlePriority=2)
         if v.get('type')=='message':
             if v.get('role')=='user':
                 kind='start'
@@ -975,7 +1045,10 @@ def native_metadata(v, provider):
         data=v.get('data') or {}
         row=dict(at=v.get('time',0),turn=str(data['turn']) if 'turn' in data else '')
         kind={'session':'identity','turn/start':'start','step/start':'thinking','tool/call':'tool','tool/result':'output'}.get(v.get('type'))
-        if v.get('type')=='session':row['session']=text(v.get('id'))
+        if v.get('type')=='session':
+            row['session']=text(v.get('id'))
+            title=_normalize_title(v.get('title'))
+            if title:row.update(title=title,titlePriority=2)
         if v.get('type')=='turn/end':
             kind={'completed':'complete','aborted':'interrupted','interrupted':'interrupted','error':'failed','max-tokens':'failed','blocked':'PermissionRequest'}.get((data.get('reason') or {}).get('kind'))
         row.update(call=text(data.get('callId')),tool=text(data.get('name')))
@@ -1041,7 +1114,7 @@ def read_file(path, provider, hook, cursor):
                     if status in ('eof', 'incomplete'): break
                     if status == 'oversized': raise ValueError('Session record exceeds 16 MiB; retry position retained')
                     if status == 'ok' and isinstance(value, dict):
-                        try:rows.extend(e for e in metadata(value,provider,hook) if e.get('kind')=='identity' and (e.get('session') or e.get('sessionSource')))
+                        try:rows.extend(e for e in metadata(value,provider,hook) if e.get('kind')=='identity' and (e.get('session') or e.get('sessionSource') or e.get('title')))
                         except (ValueError,TypeError):pass
             f.seek(offset);start=offset
             mode_provider = 'hook' if hook else provider
@@ -1796,6 +1869,277 @@ def claude_terminal_status(home, files, cursors, processes):
     return reports
 
 
+_REMOTE_TITLE_CACHE = {}
+
+
+def _remote_file_fp(path):
+    try:
+        st = os.stat(path)
+        return '%s:%s:%s:%s' % (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    except OSError:
+        return None
+
+
+def _remote_sqlite_lookup(db_path, session_id, reader):
+    import contextlib, sqlite3
+    fp = database_fingerprint(db_path)
+    key = ('db', str(db_path))
+    cached = _REMOTE_TITLE_CACHE.get(key)
+    if cached is None or cached[0] != fp:
+        cached = (fp, {})
+        _REMOTE_TITLE_CACHE[key] = cached
+    if session_id in cached[1]:
+        return cached[1][session_id]
+    val = (None, None)
+    try:
+        uri = pathlib.Path(db_path).resolve().as_uri() + '?mode=ro'
+        with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=0.2)) as db:
+            db.execute('PRAGMA query_only=ON')
+            val = reader(db, session_id)
+    except (sqlite3.Error, OSError, ValueError):
+        val = (None, None)
+    if len(cached[1]) < 1024:
+        cached[1][session_id] = val
+    return val
+
+
+def _remote_table_cols(db, table):
+    try:
+        return {r[1] for r in db.execute('PRAGMA table_info(%s)' % table)}
+    except sqlite3.Error:
+        return set()
+
+
+def _remote_codex_state_db(root):
+    best = None
+    try:
+        for entry in root.iterdir():
+            name = entry.name
+            if name.startswith('state_') and name.endswith('.sqlite') and entry.is_file():
+                rest = name[6:-7]
+                if rest.isdigit():
+                    ver = int(rest)
+                    if best is None or ver > best[0]:
+                        best = (ver, entry)
+    except OSError:
+        pass
+    if best is not None:
+        return best[1]
+    fallback = root / 'state_5.sqlite'
+    return fallback if fallback.is_file() else None
+
+
+def _remote_codex_index(index_path):
+    fp = _remote_file_fp(index_path)
+    if fp is None:
+        return {}
+    key = ('codex_idx', str(index_path))
+    cached = _REMOTE_TITLE_CACHE.get(key)
+    if cached is not None and cached[0] == fp:
+        return cached[1]
+    mapping = {}
+    try:
+        if index_path.stat().st_size <= 16 * 1024 * 1024:
+            with index_path.open('r', encoding='utf-8', errors='replace') as f:
+                for line in f:
+                    try:
+                        v = json.loads(line)
+                    except ValueError:
+                        continue
+                    sid = v.get('id')
+                    name = _normalize_title(v.get('thread_name'))
+                    if isinstance(sid, str) and sid and name:
+                        mapping[sid] = name
+    except OSError:
+        pass
+    _REMOTE_TITLE_CACHE[key] = (fp, mapping)
+    return mapping
+
+
+def _remote_json_title(path, keys=('title', 'name')):
+    fp = _remote_file_fp(path)
+    if fp is None:
+        return None
+    key = ('json', str(path))
+    cached = _REMOTE_TITLE_CACHE.get(key)
+    if cached is not None and cached[0] == fp:
+        return cached[1]
+    title = None
+    try:
+        if pathlib.Path(path).stat().st_size <= 1024 * 1024:
+            with open(path, 'rb') as f:
+                data = json.loads(f.read(1024 * 1024))
+            if isinstance(data, dict):
+                for k in keys:
+                    title = _normalize_title(data.get(k))
+                    if title:
+                        break
+    except (OSError, ValueError):
+        title = None
+    _REMOTE_TITLE_CACHE[key] = (fp, title)
+    return title
+
+
+def _remote_row_session_id(provider, row, cursors):
+    if isinstance(row.get('session'), str) and row['session']:
+        return row['session']
+    for event in row.get('events') or ():
+        sid = event.get('session')
+        if isinstance(sid, str) and sid:
+            return sid
+    key = row.get('key') or ''
+    if '#' in key:
+        return key.rsplit('#', 1)[1]
+    cur = cursors.get(key, {})
+    if isinstance(cur.get('session'), str) and cur['session']:
+        return cur['session']
+    if provider == 'kimi':
+        for part in pathlib.Path(key).parts:
+            if part.startswith('session_'):
+                return part
+    return pathlib.Path(key).stem
+
+
+def _enrich_remote_titles(source, result, cursors):
+    provider = source.get('provider') or ''
+    raw_path = pathlib.Path(os.path.expanduser(source.get('path') or ''))
+    root = raw_path.parent if raw_path.is_file() else raw_path
+    if len(_REMOTE_TITLE_CACHE) > 512:
+        _REMOTE_TITLE_CACHE.clear()
+    for row in result.get('files', []):
+        if row.get('hook'):
+            continue
+        sid = _remote_row_session_id(provider, row, cursors)
+        if not sid or '/' in sid or '\\' in sid or '..' in sid:
+            continue
+        title = None
+        if provider in ('codex', 'chatgpt-work'):
+            codex_home = root.parent if root.name == 'sessions' else root
+            db_name = db_title = None
+            state_db = _remote_codex_state_db(codex_home)
+            if state_db is not None:
+                def _read_codex(db, tid):
+                    cols = _remote_table_cols(db, 'threads')
+                    if 'id' not in cols:
+                        return (None, None)
+                    ne = 'name' if 'name' in cols else 'NULL'
+                    te = 'title' if 'title' in cols else 'NULL'
+                    if ne == 'NULL' and te == 'NULL':
+                        return (None, None)
+                    r = db.execute('SELECT %s,%s FROM threads WHERE id=?' % (ne, te), (tid,)).fetchone()
+                    return (_normalize_title(r[0]), _normalize_title(r[1])) if r else (None, None)
+                db_name, db_title = _remote_sqlite_lookup(state_db, sid, _read_codex)
+            idx_name = _remote_codex_index(codex_home / 'session_index.jsonl').get(sid)
+            title = db_name or idx_name or db_title
+        elif provider == 'antigravity':
+            agy_home = root.parent if root.name == 'conversations' else root
+            sum_db = agy_home / 'conversation_summaries.db'
+            if sum_db.is_file():
+                def _read_agy(db, cid):
+                    cols = _remote_table_cols(db, 'conversation_summaries')
+                    if not {'conversation_id', 'title'}.issubset(cols):
+                        return (None, None)
+                    r = db.execute('SELECT title FROM conversation_summaries WHERE conversation_id=?', (cid,)).fetchone()
+                    return (_normalize_title(r[0]), None) if r else (None, None)
+                title = _remote_sqlite_lookup(sum_db, sid, _read_agy)[0]
+        elif provider in ('opencode', 'kilo'):
+            db_path = raw_path if raw_path.is_file() else next((p for p in (root / 'opencode.db', root / 'kilo.db') if p.is_file()), None)
+            if db_path is not None:
+                def _read_oc(db, cid):
+                    for tbl in ('session_v2', 'session'):
+                        cols = _remote_table_cols(db, tbl)
+                        if {'id', 'title'}.issubset(cols):
+                            r = db.execute('SELECT title FROM %s WHERE id=?' % tbl, (cid,)).fetchone()
+                            if r and _normalize_title(r[0]):
+                                return (_normalize_title(r[0]), None)
+                    return (None, None)
+                title = _remote_sqlite_lookup(db_path, sid, _read_oc)[0]
+        elif provider == 'zcode':
+            db_path = raw_path if raw_path.is_file() else next((p for p in (root / 'cli/db/db.sqlite', root / 'db/db.sqlite') if p.is_file()), None)
+            if db_path is not None:
+                def _read_zc(db, cid):
+                    cols = _remote_table_cols(db, 'session')
+                    if {'id', 'title'}.issubset(cols):
+                        r = db.execute('SELECT title FROM session WHERE id=?', (cid,)).fetchone()
+                        if r:
+                            return (_normalize_title(r[0]), None)
+                    return (None, None)
+                title = _remote_sqlite_lookup(db_path, sid, _read_zc)[0]
+        elif provider == 'workbuddy':
+            db_path = raw_path if raw_path.is_file() else root / 'workbuddy.db'
+            if db_path.is_file():
+                def _read_wb(db, cid):
+                    cols = _remote_table_cols(db, 'sessions')
+                    if 'id' not in cols:
+                        return (None, None)
+                    ce = 'custom_title' if 'custom_title' in cols else 'NULL'
+                    te = 'title' if 'title' in cols else 'NULL'
+                    if ce == 'NULL' and te == 'NULL':
+                        return (None, None)
+                    r = db.execute('SELECT %s,%s FROM sessions WHERE id=?' % (ce, te), (cid,)).fetchone()
+                    return (_normalize_title(r[0]) or _normalize_title(r[1]), None) if r else (None, None)
+                title = _remote_sqlite_lookup(db_path, sid, _read_wb)[0]
+        elif provider in ('qoder', 'qoder-cn'):
+            db_path = raw_path if raw_path.is_file() and raw_path.name == 'main.sqlite' else root / 'main.sqlite'
+            if db_path.is_file():
+                def _read_qd(db, cid):
+                    cols = _remote_table_cols(db, 'chat_sessions')
+                    if {'session_id', 'title'}.issubset(cols):
+                        filt = ' AND deleted_at IS NULL' if 'deleted_at' in cols else ''
+                        r = db.execute('SELECT title FROM chat_sessions WHERE session_id=?' + filt, (cid,)).fetchone()
+                        if r:
+                            return (_normalize_title(r[0]), None)
+                    return (None, None)
+                title = _remote_sqlite_lookup(db_path, sid, _read_qd)[0]
+        elif provider == 'kiro':
+            kroot = root.parent if root.name == 'cli' and root.parent.name == 'sessions' else root if root.name == 'sessions' else root / 'sessions'
+            v2 = kroot / 'cli' / (sid + '.json')
+            if v2.is_file():
+                title = _remote_json_title(v2, ('title',))
+            elif kroot.is_dir():
+                try:
+                    for ws in list(kroot.iterdir())[:256]:
+                        if ws.name != 'cli' and ws.is_dir():
+                            cand = ws / sid / 'session.json'
+                            if cand.is_file():
+                                title = _remote_json_title(cand, ('title',))
+                                break
+                except OSError:
+                    pass
+        elif provider == 'kimi':
+            for anc in pathlib.Path(row.get('key') or '').parents:
+                if anc.name.startswith('session_'):
+                    for fn in ('state.json', 'metadata.json'):
+                        title = _remote_json_title(anc / fn)
+                        if title:
+                            break
+                    break
+        elif provider == 'claude':
+            idx_path = pathlib.Path(row.get('key') or '').parent / 'sessions-index.json'
+            if idx_path.is_file():
+                fp = _remote_file_fp(idx_path)
+                ck = ('claude_idx', str(idx_path))
+                cached = _REMOTE_TITLE_CACHE.get(ck)
+                if cached is None or cached[0] != fp:
+                    mapping = {}
+                    try:
+                        if idx_path.stat().st_size <= 16 * 1024 * 1024:
+                            data = json.loads(idx_path.read_text(encoding='utf-8', errors='replace'))
+                            for item in (data.get('entries') or ()) if isinstance(data, dict) else ():
+                                if isinstance(item, dict) and isinstance(item.get('sessionId'), str):
+                                    t = next((_normalize_title(item.get(k)) for k in ('customTitle', 'aiTitle', 'title', 'summary') if _normalize_title(item.get(k))), None)
+                                    if t:
+                                        mapping[item['sessionId']] = t
+                    except (OSError, ValueError):
+                        pass
+                    cached = (fp, mapping)
+                    _REMOTE_TITLE_CACHE[ck] = cached
+                title = cached[1].get(sid)
+        if title:
+            row['title'] = title
+    return result
+
+
 def collect(source,cursors,database_cache=False,harness_deadline=None,processes=None):
     result=collect_native(source,cursors,database_cache,harness_deadline)
     if source['provider']=='zcode':
@@ -1811,7 +2155,8 @@ def collect(source,cursors,database_cache=False,harness_deadline=None,processes=
         processes = native_processes([source['provider']])
     if source['provider'] == 'claude':
         result['claudeStatus'] = claude_terminal_status(target(source)[0], result['files'], cursors, processes)
-    return apply_process_evidence(source,result,cursors,processes)
+    result = apply_process_evidence(source,result,cursors,processes)
+    return _enrich_remote_titles(source, result, cursors)
 
 def main(request):
     action=request.get('action','collect'); sources=request.get('sources',[])

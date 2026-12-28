@@ -3525,10 +3525,14 @@ struct SessionDetailLine: View {
     var body: some View {
         let updated = L("最后更新 ") + session.updatedAt.formatted(Date.FormatStyle(date: .omitted, time: .shortened).locale(AieyesLocale.locale))
         let timing = session.waitingText(at: now) ?? session.turnElapsed(at: now).map { L("本轮 {0}", LiveSession.elapsedText($0)) }
-        let parts = [session.project, session.shortIdentity.map { "#" + $0 }, timing ?? updated].compactMap { $0 }
+        let parts: [String] = if session.title != nil {
+            [Format.provider(session.provider), session.displayMachine, session.project, session.shortIdentity.map { "#" + $0 }, timing ?? updated].compactMap { $0 }
+        } else {
+            [session.project, session.shortIdentity.map { "#" + $0 }, timing ?? updated].compactMap { $0 }
+        }
         Text(parts.joined(separator: " · "))
             .font(AppFont.secondary).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).truncationMode(.middle)
-            .help([session.workspace, session.nativeSession, updated].compactMap { $0 }.joined(separator: "\n"))
+            .help([session.title, session.workspace, session.nativeSession, updated].compactMap { $0 }.joined(separator: "\n"))
     }
 }
 private struct SessionStrip: View {
@@ -3547,7 +3551,10 @@ private struct SessionStrip: View {
         HStack(spacing: 10) {
             ActivityIndicator(phase: session.phase)
             VStack(alignment: .leading, spacing: 3) {
-                Text(Format.provider(session.provider) + " · " + session.displayMachine).lineLimit(1)
+                Text(session.title ?? (Format.provider(session.provider) + " · " + session.displayMachine))
+                    .lineLimit(1)
+                    .truncationMode(session.title == nil ? .middle : .tail)
+                    .help(session.displayHelp)
                 SurfaceTimeline(interval: session.phase == .needsInput || session.turnEndedAt == nil && session.phase.active ? 1 : 60) { context in
                     SessionDetailLine(session: session, now: context.date)
                 }

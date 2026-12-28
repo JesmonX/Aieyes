@@ -135,6 +135,9 @@ pub struct LiveSession {
     /// Working directory recorded by the agent or its process. Paths only, never content.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
+    /// Available session title from the agent's explicit title metadata (e.g. renamed or generated title).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Tokens joined from imported history; see `session_usage`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<crate::session_usage::SessionUsage>,
@@ -352,11 +355,16 @@ impl Snapshot {
             .filter(|s| s.provider == "chatgpt-work")
             .map(|s| s.id.clone())
             .collect();
-        // Hook and log projections of one session merge below; keep whichever recorded the workspace.
+        // Hook and log projections of one session merge below; keep whichever recorded the workspace or title.
         let workspaces: HashMap<String, String> = self
             .sessions
             .iter()
             .filter_map(|s| s.workspace.clone().map(|w| (s.id.clone(), w)))
+            .collect();
+        let titles: HashMap<String, String> = self
+            .sessions
+            .iter()
+            .filter_map(|s| s.title.clone().map(|t| (s.id.clone(), t)))
             .collect();
         let mut transcripts: HashMap<String, Vec<String>> = HashMap::new();
         let mut usage_members: HashMap<String, Vec<crate::session_usage::UsageMember>> =
@@ -575,6 +583,9 @@ impl Snapshot {
             if session.workspace.is_none() {
                 session.workspace = workspaces.get(&session.id).cloned();
             }
+            if session.title.is_none() {
+                session.title = titles.get(&session.id).cloned();
+            }
             // Lifecycle evidence can win without carrying the log's desktop identity or
             // process association. Preserve only unambiguous metadata of this same session.
             if session.client.is_empty()
@@ -725,6 +736,8 @@ struct FileBatch {
     continuation: Value,
     /// Remote collectors resolve the working directory on the target machine.
     workspace: Option<String>,
+    /// Remote collectors resolve an explicit session title on the target machine.
+    title: Option<String>,
     #[cfg(test)]
     read_bytes: u64,
 }
@@ -1275,6 +1288,11 @@ impl Reader {
                 turn_ended_at: (phase.terminal() && cursor.activity.at > 0)
                     .then_some(cursor.activity.at),
                 workspace,
+                title: f
+                    .title
+                    .as_deref()
+                    .and_then(crate::session_titles::normalize)
+                    .or_else(|| crate::session_titles::normalize(&cursor.activity.title)),
                 native_session: session.clone(),
                 client: cursor.activity.originator.clone(),
                 codex_model_provider: cursor.activity.model_provider.clone(),
@@ -2365,7 +2383,9 @@ fn read_file(
                         };
                         events.extend(rows.into_iter().filter(|e| {
                             e.kind == "identity"
-                                && (!e.session.is_empty() || !e.session_source.is_empty())
+                                && (!e.session.is_empty()
+                                    || !e.session_source.is_empty()
+                                    || !e.title.is_empty())
                         }));
                     }
                 }
@@ -2941,6 +2961,7 @@ pub fn process_matches(pid: u32, start: u64) -> bool {
 pub struct SessionMonitor {
     local: Reader,
     remote: HashMap<String, RemoteWorker>,
+    titles: crate::session_titles::SessionTitleReader,
     usage: crate::session_usage::SessionUsageReader,
     opencode_probes: HashMap<String, (std::time::Instant, Option<(String, String)>)>,
     codex_approvals: CodexApprovalProbe,
@@ -3279,6 +3300,7 @@ impl SessionMonitor {
             snapshot.sources.extend(worker.snapshot.sources.clone());
         }
         snapshot.finish();
+        self.titles.enrich(&mut snapshot, &local);
         snapshot
     }
 }

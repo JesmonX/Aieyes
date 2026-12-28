@@ -142,7 +142,7 @@ struct PetInteractionCardView: View {
 
     private var cardTitle: String {
         if let title = payload?.title, !title.isEmpty { return title }
-        return session.project ?? Format.provider(session.provider)
+        return session.displayName
     }
 
     private func resetPromptState() {
@@ -271,10 +271,11 @@ struct PetInteractionCardView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 5) {
-                    Text(session.project ?? Format.provider(session.provider))
+                    Text(session.displayName)
                         .font(.system(size: DesignTokens.fontEntry, weight: .semibold))
                         .lineLimit(1)
-                        .truncationMode(.middle)
+                        .truncationMode(session.title == nil ? .middle : .tail)
+                        .help(session.displayHelp)
                     if let payload, let badge = badge(for: payload) {
                         Text(badge)
                             .font(.system(size: 10, weight: .medium))
@@ -285,7 +286,7 @@ struct PetInteractionCardView: View {
                             .help(payload.readonlyReason)
                     }
                 }
-                Text([session.displayMachine, session.shortIdentity.map { "#" + $0 }, waiting ? nil : session.phase.label]
+                Text([session.title != nil ? session.project : nil, session.displayMachine, session.shortIdentity.map { "#" + $0 }, waiting ? nil : session.phase.label]
                     .compactMap { $0 }
                     .joined(separator: " · "))
                     .font(AppFont.caption)
@@ -1450,7 +1451,7 @@ struct PetInteractionSettingsView: View {
         return GridRow {
             VStack(alignment: .leading) {
                 Text(Format.provider(session.provider) + " · " + session.machine).fontWeight(.semibold).lineLimit(2).truncationMode(.middle)
-                let reference = session.project ?? session.pid.map { "PID \($0)" } ?? "#" + String(session.id.suffix(6))
+                let reference = session.title ?? session.project ?? session.pid.map { "PID \($0)" } ?? "#" + String(session.id.suffix(6))
                 Text(session.phase.label + " · " + reference).lineLimit(2).truncationMode(.middle)
             }
             capabilityStatus(reply, setting: questions ? "questions" : nil)

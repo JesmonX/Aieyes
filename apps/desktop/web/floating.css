@@ -29,7 +29,8 @@ body[data-view=orbit] { display:block; user-select:text; width:100vw; min-width:
 .orbit-subhead { font-size:var(--font-caption); color:var(--muted); margin-top:4px; }
 #orbit-interaction { display:flex; flex-direction:column; gap:8px; margin-bottom:8px; min-width:0; }
 .orbit-itabs { display:flex; gap:6px; overflow-x:auto; padding-bottom:2px; scrollbar-width:thin; }
-.orbit-itab { display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:var(--radius-pill); border:1px solid var(--border); background:var(--surface-soft); color:var(--ink); font-size:var(--font-caption); cursor:pointer; flex-shrink:0; }
+.orbit-itab { display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:var(--radius-pill); border:1px solid var(--border); background:var(--surface-soft); color:var(--ink); font-size:var(--font-caption); cursor:pointer; flex-shrink:0; max-width:188px; }
+.orbit-itab span:last-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .orbit-itab[aria-selected=true] { border-color:color-mix(in srgb,var(--warn) 65%,transparent); background:color-mix(in srgb,var(--warn) 16%,transparent); font-weight:var(--weight-medium); }
 .orbit-idot { width:6px; height:6px; border-radius:var(--radius-pill); background:var(--warn); flex-shrink:0; }
 .orbit-icard { display:flex; flex-direction:column; gap:8px; min-width:0; padding:10px; border-radius:var(--radius-card); background:var(--surface-soft); border:1px solid color-mix(in srgb,var(--warn) 38%,var(--border)); }

@@ -18,7 +18,7 @@ struct LiveSession: Identifiable, Decodable, Equatable {
     var provider = "codex", machine = L("本机"), machineId = "local", sourceId = "", turnId = ""
     var id: String, source: String, phase: SessionPhase, updatedAt: Date
     /// Working directory path; turn bounds are Unix milliseconds. All optional for older cores.
-    var workspace: String? = nil, turnStartedAt: Double? = nil, turnEndedAt: Double? = nil
+    var workspace: String? = nil, title: String? = nil, turnStartedAt: Double? = nil, turnEndedAt: Double? = nil
     var usage: SessionUsage? = nil
     /// Local agent process; absent for SSH sessions, which never focus a local window.
     var pid: Int32? = nil, processStart: Double? = nil
@@ -30,7 +30,7 @@ struct LiveSession: Identifiable, Decodable, Equatable {
     init(id: String, source: String, phase: SessionPhase, updatedAt: Date) {
         self.id = id; self.source = source; self.phase = phase; self.updatedAt = updatedAt
     }
-    enum CodingKeys: String, CodingKey { case id, source, phase, updatedAt, provider, machine, machineId, sourceId, turnId, workspace, turnStartedAt, turnEndedAt, usage, pid, processStart, nativeSession, client, subagentCount, inputStateKey, inputKind, quotaAccountKey }
+    enum CodingKeys: String, CodingKey { case id, source, phase, updatedAt, provider, machine, machineId, sourceId, turnId, workspace, title, turnStartedAt, turnEndedAt, usage, pid, processStart, nativeSession, client, subagentCount, inputStateKey, inputKind, quotaAccountKey }
     init(from decoder: Decoder) throws {
         let row = try decoder.container(keyedBy: CodingKeys.self)
         id = try row.decode(String.self, forKey: .id)
@@ -44,6 +44,10 @@ struct LiveSession: Identifiable, Decodable, Equatable {
         phase = ["working": .working, "thinking": .thinking, "tool": .tool, "complete": .complete, "interrupted": .interrupted, "unknown": .unknown, "needsInput": .needsInput, "failed": .failed][key] ?? .unknown
         updatedAt = Date(timeIntervalSince1970: try row.decode(Double.self, forKey: .updatedAt))
         workspace = try row.decodeIfPresent(String.self, forKey: .workspace).flatMap { $0.isEmpty ? nil : $0 }
+        title = (try? row.decodeIfPresent(String.self, forKey: .title)).flatMap {
+            let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
         turnStartedAt = try row.decodeIfPresent(Double.self, forKey: .turnStartedAt).flatMap { $0 > 0 ? $0 : nil }
         turnEndedAt = try row.decodeIfPresent(Double.self, forKey: .turnEndedAt).flatMap { $0 > 0 ? $0 : nil }
         usage = try? row.decodeIfPresent(SessionUsage.self, forKey: .usage)
@@ -93,6 +97,10 @@ struct LiveSession: Identifiable, Decodable, Equatable {
     }
     /// Last path component of the working directory, shown as the project name.
     var project: String? { workspace.map { URL(fileURLWithPath: $0).lastPathComponent }.flatMap { $0.isEmpty || $0 == "/" ? nil : $0 } }
+    /// Available session title, falling back to the project folder name and then the provider name.
+    var displayName: String { title ?? project ?? Format.provider(provider) }
+    /// Tooltip combining the full session title and working directory path when available.
+    var displayHelp: String { [title, workspace].compactMap { $0 }.joined(separator: "\n") }
     /// Waiting starts at the phase transition, independently of the current turn's duration.
     func waitingText(at now: Date) -> String? {
         guard phase == .needsInput, updatedAt.timeIntervalSince1970.isFinite, updatedAt.timeIntervalSince1970 > 0 else { return nil }

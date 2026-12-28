@@ -195,8 +195,18 @@
     return statusCache;
   }
 
+  function sessionProject(session) {
+    if (!session.workspace) return null;
+    const trimmed = String(session.workspace).replace(/[\\/]+$/, '');
+    const base = trimmed.split(/[\\/]/).pop();
+    return base || null;
+  }
+
   function formatSessionMeta(session) {
     const parts = [];
+    const hasTitle = typeof session.title === 'string' && session.title.trim().length > 0;
+    const proj = hasTitle ? sessionProject(session) : null;
+    if (proj) parts.push(proj);
     if (session.machineId === "local") parts.push(tr("本机"));
     else if (session.machine) parts.push(session.machine);
     if (session.nativeSession) parts.push('#' + String(session.nativeSession).slice(-8));
@@ -204,12 +214,15 @@
   }
 
   function sessionTitle(session) {
-    if (session.workspace) {
-      const trimmed = String(session.workspace).replace(/[\\/]+$/, '');
-      const base = trimmed.split(/[\\/]/).pop();
-      if (base) return base;
-    }
+    const title = typeof session.title === 'string' ? session.title.trim() : '';
+    if (title) return title;
+    const base = sessionProject(session);
+    if (base) return base;
     return window.AieyesContract?.providers?.[session.provider] || session.provider;
+  }
+
+  function sessionHelp(session) {
+    return [typeof session.title === 'string' ? session.title.trim() : '', session.workspace].filter(Boolean).join('\n');
   }
 
   /* The answer a question would send: a string, a list for multi-select, or undefined when empty. */
@@ -275,7 +288,10 @@
     if (tabs.length < 2) return '';
     return `<div class="orbit-itabs" role="tablist">${tabs.map((item) => {
       const picked = item.id === session.id;
-      return `<button type="button" class="orbit-itab" role="tab" aria-selected="${picked}" data-itarget="${esc(item.id)}" data-waiting="${waitingPhase(item)}"><span class="orbit-idot" aria-hidden="true"></span><span>${esc(sessionTitle(item))}</span></button>`;
+      const base = sessionTitle(item);
+      const shared = tabs.filter((other) => sessionTitle(other) === base).length > 1;
+      const label = shared && item.nativeSession ? `${base} #${String(item.nativeSession).slice(-8)}` : base;
+      return `<button type="button" class="orbit-itab" role="tab" aria-selected="${picked}" data-itarget="${esc(item.id)}" data-waiting="${waitingPhase(item)}" title="${esc(label)}"><span class="orbit-idot" aria-hidden="true"></span><span>${esc(label)}</span></button>`;
     }).join('')}</div>`;
   }
 
@@ -542,7 +558,7 @@
     const tool = (action, label, mark, disabled = false) => `<button type="button" class="orbit-icon-btn" data-iaction="${action}" title="${esc(label)}" aria-label="${esc(label)}" ${disabled ? 'disabled' : ''}>${mark}</button>`;
     const header = `<div class="orbit-icard-head">
       <div class="orbit-icard-meta">
-        <strong>${esc(sessionTitle(session))}</strong>
+        <strong title="${esc(sessionHelp(session))}">${esc(sessionTitle(session))}</strong>
         <small>${esc(formatSessionMeta(session))}</small>
       </div>
       <div class="orbit-icard-tools">

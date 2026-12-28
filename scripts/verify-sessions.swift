@@ -6,11 +6,19 @@ import Combine
     static func event(_ type: String) -> String { "{\"type\":\"event_msg\",\"payload\":{\"type\":\"\(type)\"}}\n" }
     static func item(_ type: String) -> String { "{\"type\":\"response_item\",\"payload\":{\"type\":\"\(type)\"}}\n" }
     @MainActor static func main() async throws {
-        // Optional workspace and turn bounds decode; older payloads without them still decode.
-        let decoded = try JSONDecoder().decode([LiveSession].self, from: Data(#"[{"id":"a","source":"s","phase":"working","updatedAt":100,"workspace":"/work/aieyes","turnStartedAt":100000},{"id":"b","source":"s","phase":"complete","updatedAt":100,"turnStartedAt":100000,"turnEndedAt":112000},{"id":"c","source":"s","phase":"unknown","updatedAt":100,"turnStartedAt":100000},{"id":"d","source":"s","phase":"working","updatedAt":100}]"#.utf8))
-        precondition(decoded[0].project == "aieyes" && decoded[0].turnElapsed(at: Date(timeIntervalSince1970: 175)) == 75)
+        // Optional workspace, title and turn bounds decode; older payloads without them still decode.
+        let decoded = try JSONDecoder().decode([LiveSession].self, from: Data(#"[{"id":"a","source":"s","phase":"working","updatedAt":100,"workspace":"/work/aieyes","title":"Fix session title","turnStartedAt":100000},{"id":"b","source":"s","phase":"complete","updatedAt":100,"workspace":"/work/aieyes","turnStartedAt":100000,"turnEndedAt":112000},{"id":"c","source":"s","phase":"unknown","updatedAt":100,"turnStartedAt":100000},{"id":"d","source":"s","phase":"working","updatedAt":100,"title":"   "}]"#.utf8))
+        precondition(decoded[0].project == "aieyes" && decoded[0].title == "Fix session title" && decoded[0].displayName == "Fix session title")
+        precondition(decoded[0].displayHelp == "Fix session title\n/work/aieyes")
+        precondition(decoded[1].title == nil && decoded[1].displayName == "aieyes")
+        precondition(decoded[3].title == nil && decoded[3].displayName == "Codex")
+        precondition(decoded[0].turnElapsed(at: Date(timeIntervalSince1970: 175)) == 75)
         precondition(decoded[1].turnElapsed(at: Date(timeIntervalSince1970: 999)) == 12, "Finished turns stop counting")
         precondition(decoded[2].turnElapsed(at: Date(timeIntervalSince1970: 999)) == nil && decoded[3].turnElapsed(at: Date()) == nil && decoded[3].project == nil)
+        var chipA = decoded[0]; chipA.nativeSession = "00000000-0000-7000-8000-000000000001"
+        var chipB = decoded[0]; chipB.id = "a2"; chipB.nativeSession = "00000000-0000-7000-8000-000000000002"
+        precondition(PetAgentSessionPopoverView.chipTitle(for: chipA, among: [chipA, decoded[1]]) == "Fix session title")
+        precondition(PetAgentSessionPopoverView.chipTitle(for: chipA, among: [chipA, chipB]) == "Fix session title #00000001")
         precondition(LiveSession.elapsedText(75) == "1m15s" && LiveSession.elapsedText(3725) == "1h02m")
         let joined = try JSONDecoder().decode([LiveSession].self, from: Data(#"[{"id":"u","source":"s","phase":"working","updatedAt":1,"usage":{"sessionTokens":1234567,"turnTokens":8400,"outputTokensPerSecond":41.6}},{"id":"v","source":"s","phase":"working","updatedAt":1,"usage":{"sessionTokens":900}}]"#.utf8))
         precondition(joined[0].usageText == "会话 1.23M · 本轮 8.4K Token · 42 tok/s", joined[0].usageText ?? "")

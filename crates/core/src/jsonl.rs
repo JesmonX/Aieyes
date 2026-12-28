@@ -461,7 +461,8 @@ fn session_action(provider: &str, path: &[&str], key: &str) -> Action {
                 }
                 "type" | "timestamp" | "sessionId" | "entrypoint" | "parentSessionId"
                 | "parent_session_id" | "isSidechain" | "agentId" | "isMeta"
-                | "isApiErrorMessage" | "uuid" | "parentUuid" | "subtype" => Action::KeepAll,
+                | "isApiErrorMessage" | "uuid" | "parentUuid" | "subtype" | "customTitle"
+                | "aiTitle" | "agentName" | "summary" | "title" => Action::KeepAll,
                 _ => Action::Skip,
             },
             ["message"] => match key {
@@ -479,7 +480,9 @@ fn session_action(provider: &str, path: &[&str], key: &str) -> Action {
             [] => match key {
                 "data" | "message" => Action::Filter,
                 "type" | "timestamp" | "id" | "parentId" | "parentSessionId"
-                | "parent_session_id" | "parentSession" | "customType" => Action::KeepAll,
+                | "parent_session_id" | "parentSession" | "customType" | "name" | "title" => {
+                    Action::KeepAll
+                }
                 _ => Action::Skip,
             },
             ["data"] => match key {
@@ -520,18 +523,24 @@ fn session_action(provider: &str, path: &[&str], key: &str) -> Action {
             [] => match key {
                 "type" | "ts" | "session_id" | "turn_number" | "phase" | "outcome"
                 | "permission_id" | "request_id" | "tool_call_id" | "call_id" | "id"
-                | "tool_name" | "name" | "parentSessionId" | "parent_session_id" => Action::KeepAll,
+                | "tool_name" | "name" | "title" | "parentSessionId" | "parent_session_id" => {
+                    Action::KeepAll
+                }
                 _ => Action::Skip,
             },
             _ => Action::Skip,
         },
         "codebuddy" => match path {
             [] => match key {
-                "providerData" => Action::Filter,
+                "providerData" | "meta" => Action::Filter,
                 "type" | "role" | "status" | "timestamp" | "sessionId" | "id" | "parentId"
                 | "isSidechain" | "agentId" | "callId" | "call_id" | "toolCallId"
                 | "tool_call_id" | "name" | "tool_name" | "toolName" | "parentSessionId"
-                | "parent_session_id" => Action::KeepAll,
+                | "parent_session_id" | "customTitle" | "aiTitle" | "title" => Action::KeepAll,
+                _ => Action::Skip,
+            },
+            ["meta"] => match key {
+                "title" | "name" => Action::KeepAll,
                 _ => Action::Skip,
             },
             ["providerData"] => match key {
@@ -556,9 +565,8 @@ fn session_action(provider: &str, path: &[&str], key: &str) -> Action {
             ["data"] => match key {
                 "toolRequests" => Action::Filter,
                 "interactionId" | "sessionId" | "requestId" | "toolCallId" | "tool_call_id"
-                | "callId" | "call_id" | "id" | "toolName" | "tool_name" | "name" | "content" => {
-                    Action::KeepAll
-                }
+                | "callId" | "call_id" | "id" | "toolName" | "tool_name" | "name" | "content"
+                | "title" | "summary" => Action::KeepAll,
                 _ => Action::Skip,
             },
             _ => Action::Skip,
@@ -567,7 +575,9 @@ fn session_action(provider: &str, path: &[&str], key: &str) -> Action {
             [] => match key {
                 "data" => Action::Filter,
                 "type" | "version" | "id" | "seedLength" | "isSeeded" | "seq" | "time"
-                | "parentSessionId" | "parent_session_id" | "_aieyesInherited" => Action::KeepAll,
+                | "title" | "parentSessionId" | "parent_session_id" | "_aieyesInherited" => {
+                    Action::KeepAll
+                }
                 _ => Action::Skip,
             },
             ["data"] => match key {

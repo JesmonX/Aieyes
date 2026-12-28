@@ -488,12 +488,14 @@ class ObserverTests(unittest.TestCase):
                 first=m.read_file(path,provider,False,{})
                 self.assertTrue(any(e.get('session')=='native-session' for e in first['events']))
                 self.assertEqual(first['events'][-1]['kind'],'start')
-                self.assertNotIn('PRIVATE_',json.dumps(first))
+                if provider=='omp':
+                    self.assertTrue(any(e.get('title')=='PRIVATE_TITLE' for e in first['events']))
+                self.assertNotIn('PRIVATE_PROMPT',json.dumps(first))
                 appended=dict(type='message',id='model',parentId='prompt',timestamp=stamp,message=dict(role='assistant',stopReason='toolUse',content=[dict(type='toolCall',id='call',name='bash',arguments=dict(secret='PRIVATE_ARGS'))]))
                 with path.open('a') as stream:stream.write(json.dumps(appended)+'\n')
                 second=m.read_file(path,provider,False,first)
                 self.assertFalse(second['reset']);self.assertEqual(second['events'][0]['kind'],'tool')
-                self.assertNotIn('PRIVATE_',json.dumps(second))
+                self.assertNotIn('PRIVATE_ARGS',json.dumps(second))
                 terminal=m.metadata(dict(type='message',id='end',timestamp=stamp,message=dict(role='assistant',stopReason='aborted')),provider,False)
                 self.assertEqual(terminal[0]['kind'],'interrupted')
 
@@ -581,12 +583,13 @@ class ObserverTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             with contextlib.closing(sqlite3.connect(pathlib.Path(directory)/'workbuddy.db')) as db, db:
                 db.executescript(fixture.read_text())
-            (pathlib.Path(directory)/'logs').mkdir();(pathlib.Path(directory)/'logs/startup.jsonl').write_text('{"PRIVATE":1}\n')
+            (pathlib.Path(directory)/'logs').mkdir();(pathlib.Path(directory)/'logs/startup.jsonl').write_text('{"PRIVATE_LOG":1}\n')
             poll=m.collect(dict(id='w',provider='workbuddy',path=directory),{})
             self.assertIsNone(poll['error'])
             sessions=sorted(f['key'].rsplit('#',1)[-1] for f in poll['files'] if '#' in f['key'])
             self.assertEqual(sessions,['earlier-user','user-chat','user-live','user-waiting'])
-            self.assertNotIn('PRIVATE',json.dumps(poll))
+            self.assertTrue(all(f.get('title')=='PRIVATE_TITLE' for f in poll['files'] if '#' in f['key']))
+            self.assertNotIn('PRIVATE_LOG',json.dumps(poll))
 
     def test_zcode_sqlite_status_uses_turn_and_request_tables_without_messages(self):
         import time
@@ -947,5 +950,54 @@ class WorkForkTests(unittest.TestCase):
             self.assertEqual(len(rows), 2)
             self.assertTrue(rows[0]['failed'])
             self.assertTrue(rows[1]['interrupted'])
+
+    def test_remote_session_titles_extract_from_streams_and_native_indexes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Codex: state_5.sqlite + session_index.jsonl
+            codex_dir = root / 'codex'
+            sess_dir = codex_dir / 'sessions' / '2026' / '12' / '28'
+            sess_dir.mkdir(parents=True)
+            tid = '00000000-0000-7000-8000-000000000101'
+            (sess_dir / f'rollout-{tid}.jsonl').write_text(
+                json.dumps(dict(type='session_meta', payload=dict(id=tid, source='cli'))) + '\n'
+                + json.dumps(dict(type='event_msg', payload=dict(type='task_started', turn_id='t1'))) + '\n'
+            )
+            with contextlib.closing(sqlite3.connect(codex_dir / 'state_5.sqlite')) as db, db:
+                db.execute('CREATE TABLE threads(id TEXT, name TEXT, title TEXT)')
+                db.execute('INSERT INTO threads VALUES(?,?,?)', (tid, None, 'Fallback Prompt'))
+            (codex_dir / 'session_index.jsonl').write_text(
+                json.dumps(dict(id=tid, thread_name='Codex Remote Title')) + '\n'
+            )
+            poll = m.collect(dict(id='c', provider='codex', path=str(codex_dir)), {})
+            self.assertIsNone(poll['error'])
+            self.assertEqual(poll['files'][0].get('title'), 'Codex Remote Title')
+
+            # Qoder CLI: ai-title in JSONL
+            qoder_dir = root / 'qoder'
+            qproj = qoder_dir / 'projects' / 'demo'
+            qproj.mkdir(parents=True)
+            (qproj / 'q1.jsonl').write_text(
+                json.dumps(dict(type='user', sessionId='q1', uuid='u1', message=dict(role='user', content='hi'))) + '\n'
+                + json.dumps(dict(type='ai-title', sessionId='q1', aiTitle='Qoder AI Title')) + '\n'
+            )
+            poll = m.collect(dict(id='q', provider='qoder', path=str(qoder_dir)), {})
+            self.assertIsNone(poll['error'])
+            self.assertTrue(any(e.get('title') == 'Qoder AI Title' for e in poll['files'][0]['events']))
+
+            # Antigravity: conversation_summaries.db
+            agy_dir = root / 'agy'
+            (agy_dir / 'conversations').mkdir(parents=True)
+            cid = '00000000-0000-7000-8000-000000000102'
+            with contextlib.closing(sqlite3.connect(agy_dir / 'conversations' / f'{cid}.db')) as db, db:
+                db.executescript('CREATE TABLE trajectory_meta(cascade_id TEXT); CREATE TABLE steps(idx INTEGER, step_type INTEGER, status INTEGER);')
+                db.execute('INSERT INTO trajectory_meta VALUES(?)', (cid,))
+                db.execute('INSERT INTO steps VALUES(0, 14, 3)')
+            with contextlib.closing(sqlite3.connect(agy_dir / 'conversation_summaries.db')) as db, db:
+                db.execute('CREATE TABLE conversation_summaries(conversation_id TEXT, title TEXT)')
+                db.execute('INSERT INTO conversation_summaries VALUES(?,?)', (cid, 'AGY Remote Title'))
+            poll = m.collect(dict(id='a', provider='antigravity', path=str(agy_dir)), {})
+            self.assertIsNone(poll['error'])
+            self.assertEqual(poll['files'][0].get('title'), 'AGY Remote Title')
 
 if __name__=='__main__':unittest.main()

@@ -87,6 +87,11 @@ const {fixture} = require('./workspace-ui-fixture.cjs');
       assert.deepEqual(await page.locator('[data-session-list=running] .session-row').evaluateAll(rows => rows.map(row => row.dataset.phase)), ['needsInput', 'working'], 'waiting sessions lead');
       assert.deepEqual(await page.locator('[data-session-list=running] .session-info strong').allInnerTexts(), ['beta', 'alpha']);
       assert.deepEqual(await page.locator('[data-session-list=ended] .session-info strong').allInnerTexts(), ['gamma']);
+      // Available session titles are shown as the primary session name, with the workspace project preserved in metadata.
+      await status(page, sessions.map(s => s.id === 's1' ? {...s, title: 'Fix session title display'} : s));
+      assert.deepEqual(await page.locator('[data-session-list=running] .session-info strong').allInnerTexts(), ['beta', 'Fix session title display']);
+      assert.match(await page.locator('[data-session-list=running] .session-row').nth(1).locator('.session-info small').first().innerText(), /Codex · 本机 · alpha · #6789abcd/);
+      await status(page, sessions);
       assert.equal(await page.locator('.session-page [data-focus-session]').count(), 2, 'local processes and native desktop thread routes can be focused');
       assert.equal(await page.locator('.session-page [data-focus-session=s3]').getAttribute('title'), '打开此会话');
       assert.match(await page.locator('.session-page .session-usage').innerText(), /部分 20 tok\/s/);

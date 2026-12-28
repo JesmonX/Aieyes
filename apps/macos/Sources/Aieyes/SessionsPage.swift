@@ -152,13 +152,13 @@ struct SessionsPage: View {
             ActivityIndicator(phase: session.phase)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(session.project ?? Format.provider(session.provider)).font(AppFont.section).lineLimit(1).truncationMode(.middle)
-                        .help(session.workspace ?? "")
+                    Text(session.displayName).font(AppFont.section).lineLimit(1).truncationMode(session.title == nil ? .middle : .tail)
+                        .help(session.displayHelp)
                     Label(session.displayMachine, systemImage: session.machineId == "local" ? "desktopcomputer" : "server.rack")
                         .lineLimit(1).truncationMode(.middle).stateLabel(Palette.accent).layoutPriority(1)
                         .help(session.displayMachine)
                 }
-                Text([Format.provider(session.provider), session.shortIdentity.map { "#" + $0 }].compactMap { $0 }.joined(separator: " · ")).font(AppFont.secondary).foregroundStyle(.secondary).lineLimit(1).help(session.nativeSession ?? "")
+                Text([Format.provider(session.provider), session.title != nil ? session.project : nil, session.shortIdentity.map { "#" + $0 }].compactMap { $0 }.joined(separator: " · ")).font(AppFont.secondary).foregroundStyle(.secondary).lineLimit(1).help(session.nativeSession ?? "")
                 SessionUsageLine(session: session, showsDetailsButton: true)
             }
             Spacer(minLength: 12)

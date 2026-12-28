@@ -74,6 +74,7 @@ pub mod session_hooks;
 pub mod session_interaction;
 mod session_processes;
 pub mod session_sounds;
+pub(crate) mod session_titles;
 pub mod session_usage;
 pub mod sessions;
 pub mod settings;

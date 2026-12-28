@@ -52,6 +52,15 @@ pub struct Event {
     /// Absolute working directory from a hook payload; the session header reads it back.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub workspace: String,
+    /// Explicit session title from native logs (e.g. `custom-title`, `ai-title`, `session_info`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    /// Higher priority titles (e.g. explicit rename = 3) are not overwritten by lower ones (e.g. summary = 1).
+    #[serde(skip_serializing_if = "is_zero_u8")]
+    pub title_priority: u8,
+}
+fn is_zero_u8(value: &u8) -> bool {
+    *value == 0
 }
 fn field(v: &Value, names: &[&str]) -> String {
     names
@@ -631,252 +640,317 @@ pub fn native(provider: &str, row: &Value) -> Option<Event> {
         parent_session: field(row, &["parentSessionId", "parent_session_id"]),
         ..Default::default()
     };
-    let kind = match provider {
-        "kimi" => {
-            event.at = row["time"].as_u64().unwrap_or(0);
-            event.turn = row["turnId"]
-                .as_u64()
-                .map(|v| v.to_string())
-                .unwrap_or_default();
-            match row["type"].as_str() {
-                Some("interaction.request" | "interaction.resolved") => {
-                    event.call = field(row, &["id", "interactionId"]);
-                    event.tool = field(row, &["toolName"]);
-                    if row["type"] == "interaction.resolved" {
-                        "ElicitationResult"
-                    } else {
-                        // Kimi 2.4 says what it opened: a tool approval or a question menu.
-                        match row["kind"].as_str() {
-                            Some("approval") => "PermissionRequest",
-                            Some("question") => "Question",
-                            _ => "Elicitation",
+    let kind =
+        match provider {
+            "kimi" => {
+                event.at = row["time"].as_u64().unwrap_or(0);
+                event.turn = row["turnId"]
+                    .as_u64()
+                    .map(|v| v.to_string())
+                    .unwrap_or_default();
+                match row["type"].as_str() {
+                    Some("interaction.request" | "interaction.resolved") => {
+                        event.call = field(row, &["id", "interactionId"]);
+                        event.tool = field(row, &["toolName"]);
+                        if row["type"] == "interaction.resolved" {
+                            "ElicitationResult"
+                        } else {
+                            // Kimi 2.4 says what it opened: a tool approval or a question menu.
+                            match row["kind"].as_str() {
+                                Some("approval") => "PermissionRequest",
+                                Some("question") => "Question",
+                                _ => "Elicitation",
+                            }
+                        }
+                    }
+                    Some("turn.prompt") => "start",
+                    Some("llm.request") => "thinking",
+                    Some("turn.ended") => match row["reason"].as_str() {
+                        Some("completed") => "complete",
+                        Some("interrupted" | "cancelled" | "canceled") => "interrupted",
+                        Some("error" | "failed") => "failed",
+                        Some("blocked") => "PermissionRequest",
+                        _ => return None,
+                    },
+                    Some("context.append_loop_event") => match row["event"]["type"].as_str() {
+                        Some("tool.call") => "tool",
+                        Some("tool.result") => "output",
+                        _ => return None,
+                    },
+                    _ => {
+                        event.at = row["timestamp"]
+                            .as_f64()
+                            .map(|v| (v * 1000.) as u64)
+                            .unwrap_or(0);
+                        match row["message"]["type"].as_str()? {
+                            "TurnBegin" => "start",
+                            "StepBegin" => "thinking",
+                            "ToolCall" => "tool",
+                            "ToolResult" => "output",
+                            "TurnEnd" => "complete",
+                            "TurnInterrupted" => "interrupted",
+                            _ => return None,
                         }
                     }
                 }
-                Some("turn.prompt") => "start",
-                Some("llm.request") => "thinking",
-                Some("turn.ended") => match row["reason"].as_str() {
-                    Some("completed") => "complete",
-                    Some("interrupted" | "cancelled" | "canceled") => "interrupted",
-                    Some("error" | "failed") => "failed",
-                    Some("blocked") => "PermissionRequest",
-                    _ => return None,
-                },
-                Some("context.append_loop_event") => match row["event"]["type"].as_str() {
-                    Some("tool.call") => "tool",
-                    Some("tool.result") => "output",
-                    _ => return None,
-                },
-                _ => {
-                    event.at = row["timestamp"]
-                        .as_f64()
-                        .map(|v| (v * 1000.) as u64)
-                        .unwrap_or(0);
-                    match row["message"]["type"].as_str()? {
-                        "TurnBegin" => "start",
-                        "StepBegin" => "thinking",
-                        "ToolCall" => "tool",
-                        "ToolResult" => "output",
-                        "TurnEnd" => "complete",
-                        "TurnInterrupted" => "interrupted",
+            }
+            "grok" => {
+                event.at = row["ts"]
+                    .as_str()
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                    .map(|t| t.timestamp_millis().max(0) as u64)
+                    .unwrap_or(0);
+                event.session = field(row, &["session_id"]);
+                event.turn = row["turn_number"]
+                    .as_u64()
+                    .map(|v| v.to_string())
+                    .unwrap_or_default();
+                match row["type"].as_str()? {
+                    "session_meta" | "session" | "session_title" => {
+                        if let Some(title) = row["title"]
+                            .as_str()
+                            .and_then(crate::session_titles::normalize)
+                        {
+                            event.title = title;
+                            event.title_priority = 2;
+                        }
+                        "identity"
+                    }
+                    "turn_started" => "start",
+                    "phase_changed" if row["phase"] == "waiting_for_model" => "thinking",
+                    "phase_changed" if row["phase"] == "tool_execution" => "tool_phase",
+                    "tool_started" => "tool",
+                    "tool_completed" | "tool_finished" | "tool_failed" => "output",
+                    "permission_requested"
+                    | "permission_resolved"
+                    | "permission_response"
+                    | "permission_responded" => {
+                        event.call = field(
+                            row,
+                            &["permission_id", "request_id", "tool_call_id", "call_id"],
+                        );
+                        // Grok 1.0 names only the tool. A wait of its own keeps an automatically
+                        // allowed `ask_user_question` from closing the question it opens, and a
+                        // wait per tool keeps the automatic permission of one tool from closing
+                        // the dialog that is still open for another.
+                        if event.call.is_empty() {
+                            event.call = match row["tool_name"].as_str() {
+                                Some(tool) if !tool.is_empty() && tool.len() <= 128 => {
+                                    format!("permission:{tool}")
+                                }
+                                _ => "permission".into(),
+                            };
+                        }
+                        if row["type"] == "permission_requested" {
+                            "PermissionRequest"
+                        } else {
+                            "ElicitationResult"
+                        }
+                    }
+                    "turn_ended" => match row["outcome"].as_str()? {
+                        "completed" => "complete",
+                        "cancelled" | "interrupted" => "interrupted",
+                        "failed" | "error" => "failed",
                         _ => return None,
-                    }
-                }
-            }
-        }
-        "grok" => {
-            event.at = row["ts"]
-                .as_str()
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                .map(|t| t.timestamp_millis().max(0) as u64)
-                .unwrap_or(0);
-            event.session = field(row, &["session_id"]);
-            event.turn = row["turn_number"]
-                .as_u64()
-                .map(|v| v.to_string())
-                .unwrap_or_default();
-            match row["type"].as_str()? {
-                "turn_started" => "start",
-                "phase_changed" if row["phase"] == "waiting_for_model" => "thinking",
-                "phase_changed" if row["phase"] == "tool_execution" => "tool_phase",
-                "tool_started" => "tool",
-                "tool_completed" | "tool_finished" | "tool_failed" => "output",
-                "permission_requested"
-                | "permission_resolved"
-                | "permission_response"
-                | "permission_responded" => {
-                    event.call = field(
-                        row,
-                        &["permission_id", "request_id", "tool_call_id", "call_id"],
-                    );
-                    // Grok 1.0 names only the tool. A wait of its own keeps an automatically
-                    // allowed `ask_user_question` from closing the question it opens, and a
-                    // wait per tool keeps the automatic permission of one tool from closing
-                    // the dialog that is still open for another.
-                    if event.call.is_empty() {
-                        event.call = match row["tool_name"].as_str() {
-                            Some(tool) if !tool.is_empty() && tool.len() <= 128 => {
-                                format!("permission:{tool}")
-                            }
-                            _ => "permission".into(),
-                        };
-                    }
-                    if row["type"] == "permission_requested" {
-                        "PermissionRequest"
-                    } else {
-                        "ElicitationResult"
-                    }
-                }
-                "turn_ended" => match row["outcome"].as_str()? {
-                    "completed" => "complete",
-                    "cancelled" | "interrupted" => "interrupted",
-                    "failed" | "error" => "failed",
+                    },
                     _ => return None,
-                },
-                _ => return None,
-            }
-        }
-        "codebuddy" => {
-            event.at = row["timestamp"].as_u64().unwrap_or(0);
-            event.session = field(row, &["sessionId"]);
-            event.turn = field(&row["providerData"], &["conversationRequestId"]);
-            event.record = field(row, &["id"]);
-            event.parent = field(row, &["parentId"]);
-            if row["isSidechain"] == true
-                && let Some(agent) = row["agentId"].as_str().filter(|s| !s.is_empty())
-            {
-                event.parent_session = event.session.clone();
-                event.session = format!("{}:{agent}", event.session);
-            }
-            if row["type"] == "message" && row["role"] == "user" && event.turn.is_empty() {
-                event.turn = event.record.clone();
-            }
-            match (row["type"].as_str()?, row["role"].as_str()) {
-                ("message", Some("user")) => "start",
-                ("reasoning", _) => "thinking",
-                ("function_call", _) => "tool",
-                ("message" | "function_call_output" | "function_call_result", _)
-                    if row["status"] == "incomplete"
-                        && row["providerData"]["skipRun"] == true
-                        && row["providerData"]["error"]["message"] == "Interrupted by user" =>
-                {
-                    "interrupted"
                 }
-                ("function_call_output" | "function_call_result", _) => "output",
-                ("message", Some("assistant"))
-                    if row["status"] == "incomplete"
-                        && row["providerData"]["skipRun"] == true
-                        && row["providerData"]["error"].is_object() =>
+            }
+            "codebuddy" => {
+                event.at = row["timestamp"].as_u64().unwrap_or(0);
+                event.session = field(row, &["sessionId"]);
+                event.turn = field(&row["providerData"], &["conversationRequestId"]);
+                event.record = field(row, &["id"]);
+                event.parent = field(row, &["parentId"]);
+                if row["isSidechain"] == true
+                    && let Some(agent) = row["agentId"].as_str().filter(|s| !s.is_empty())
                 {
-                    // Native cancellation persists this fixed diagnostic,
-                    // then emits a generic Stop without an outcome flag.
-                    if row["providerData"]["error"]["message"] == "Interrupted by user" {
-                        "interrupted"
-                    } else if row["providerData"]["error"]["isRetryable"] == false {
-                        "failed"
-                    } else {
-                        "unknown"
+                    event.parent_session = event.session.clone();
+                    event.session = format!("{}:{agent}", event.session);
+                }
+                if row["type"] == "message" && row["role"] == "user" && event.turn.is_empty() {
+                    event.turn = event.record.clone();
+                }
+                match (row["type"].as_str()?, row["role"].as_str()) {
+                    ("custom-title", _) => {
+                        if let Some(title) = ["customTitle", "title"].iter().find_map(|k| {
+                            row[*k].as_str().and_then(crate::session_titles::normalize)
+                        }) {
+                            event.title = title;
+                            event.title_priority = 3;
+                        }
+                        "identity"
                     }
-                }
-                ("message", Some("assistant")) if row["status"] == "completed" => {
-                    // Current CodeBuddy persists commentary as a completed
-                    // message before its following tool call. Only the final
-                    // message carries this model step's settled usage.
-                    let p = &row["providerData"];
-                    if p["messageId"].is_string() && p["rawUsage"].is_null() && p["usage"].is_null()
+                    ("ai-title", _) => {
+                        if let Some(title) = ["aiTitle", "title"].iter().find_map(|k| {
+                            row[*k].as_str().and_then(crate::session_titles::normalize)
+                        }) {
+                            event.title = title;
+                            event.title_priority = 2;
+                        }
+                        "identity"
+                    }
+                    ("session-meta", _) => {
+                        if let Some(title) = row["meta"]["title"]
+                            .as_str()
+                            .or_else(|| row["meta"]["name"].as_str())
+                            .or_else(|| row["title"].as_str())
+                            .and_then(crate::session_titles::normalize)
+                        {
+                            event.title = title;
+                            event.title_priority = 2;
+                        }
+                        "identity"
+                    }
+                    ("message", Some("user")) => "start",
+                    ("reasoning", _) => "thinking",
+                    ("function_call", _) => "tool",
+                    ("message" | "function_call_output" | "function_call_result", _)
+                        if row["status"] == "incomplete"
+                            && row["providerData"]["skipRun"] == true
+                            && row["providerData"]["error"]["message"] == "Interrupted by user" =>
                     {
-                        "thinking"
-                    } else {
+                        "interrupted"
+                    }
+                    ("function_call_output" | "function_call_result", _) => "output",
+                    ("message", Some("assistant"))
+                        if row["status"] == "incomplete"
+                            && row["providerData"]["skipRun"] == true
+                            && row["providerData"]["error"].is_object() =>
+                    {
+                        // Native cancellation persists this fixed diagnostic,
+                        // then emits a generic Stop without an outcome flag.
+                        if row["providerData"]["error"]["message"] == "Interrupted by user" {
+                            "interrupted"
+                        } else if row["providerData"]["error"]["isRetryable"] == false {
+                            "failed"
+                        } else {
+                            "unknown"
+                        }
+                    }
+                    ("message", Some("assistant")) if row["status"] == "completed" => {
+                        // Current CodeBuddy persists commentary as a completed
+                        // message before its following tool call. Only the final
+                        // message carries this model step's settled usage.
+                        let p = &row["providerData"];
+                        if p["messageId"].is_string()
+                            && p["rawUsage"].is_null()
+                            && p["usage"].is_null()
+                        {
+                            "thinking"
+                        } else {
+                            "complete"
+                        }
+                    }
+                    _ if !event.record.is_empty() => "identity",
+                    _ => return None,
+                }
+            }
+            // Copilot CLI `session-state/<id>/events.jsonl`. `assistant.turn_end` closes one
+            // model call, not the user's turn; a reply without tool requests does.
+            "copilot" => {
+                let data = &row["data"];
+                event.at = row["timestamp"]
+                    .as_str()
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                    .map(|t| t.timestamp_millis().max(0) as u64)
+                    .unwrap_or(0);
+                event.turn = field(data, &["interactionId"]);
+                match row["type"].as_str()? {
+                    "session.start" | "session.resume" => {
+                        event.session = field(data, &["sessionId"]);
+                        if let Some(title) = ["title", "summary"].iter().find_map(|k| {
+                            data[*k].as_str().and_then(crate::session_titles::normalize)
+                        }) {
+                            event.title = title;
+                            event.title_priority = 2;
+                        }
+                        "identity"
+                    }
+                    "session.title_changed" => {
+                        if let Some(title) = ["title", "summary"].iter().find_map(|k| {
+                            data[*k].as_str().and_then(crate::session_titles::normalize)
+                        }) {
+                            event.title = title;
+                            event.title_priority = 3;
+                        }
+                        "identity"
+                    }
+                    // `copilot -p` writes this fixed system prompt (observed in 1.0.105).
+                    "system.message"
+                        if data["content"].as_str().is_some_and(|c| {
+                            c.contains("You are running in non-interactive mode")
+                        }) =>
+                    {
+                        event.classification = HEADLESS.into();
+                        "identity"
+                    }
+                    "user.message" => "start",
+                    "assistant.turn_start" => "thinking",
+                    "assistant.message"
+                        if data["toolRequests"].as_array().is_none_or(|a| a.is_empty()) =>
+                    {
                         "complete"
                     }
+                    "tool.execution_start" => "tool",
+                    "tool.execution_complete" => "output",
+                    // A permission is keyed by its own identifier, as its completion is.
+                    "permission.requested" | "permission.completed" => {
+                        event.call = format!("permission:{}", field(data, &["requestId"]));
+                        if row["type"] == "permission.requested" {
+                            "PermissionRequest"
+                        } else {
+                            "ElicitationResult"
+                        }
+                    }
+                    "abort" | "session.abort" | "assistant.abort" => "interrupted",
+                    "session.error" => "failed",
+                    _ => return None,
                 }
-                _ if !event.record.is_empty() => "identity",
-                _ => return None,
             }
-        }
-        // Copilot CLI `session-state/<id>/events.jsonl`. `assistant.turn_end` closes one
-        // model call, not the user's turn; a reply without tool requests does.
-        "copilot" => {
-            let data = &row["data"];
-            event.at = row["timestamp"]
-                .as_str()
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                .map(|t| t.timestamp_millis().max(0) as u64)
-                .unwrap_or(0);
-            event.turn = field(data, &["interactionId"]);
-            match row["type"].as_str()? {
-                "session.start" | "session.resume" => {
-                    event.session = field(data, &["sessionId"]);
-                    "identity"
-                }
-                // `copilot -p` writes this fixed system prompt (observed in 1.0.105).
-                "system.message"
-                    if data["content"]
-                        .as_str()
-                        .is_some_and(|c| c.contains("You are running in non-interactive mode")) =>
-                {
-                    event.classification = HEADLESS.into();
-                    "identity"
-                }
-                "user.message" => "start",
-                "assistant.turn_start" => "thinking",
-                "assistant.message"
-                    if data["toolRequests"].as_array().is_none_or(|a| a.is_empty()) =>
-                {
-                    "complete"
-                }
-                "tool.execution_start" => "tool",
-                "tool.execution_complete" => "output",
-                // A permission is keyed by its own identifier, as its completion is.
-                "permission.requested" | "permission.completed" => {
-                    event.call = format!("permission:{}", field(data, &["requestId"]));
-                    if row["type"] == "permission.requested" {
+            "deepseek-harness" => {
+                event.at = row["time"].as_u64().unwrap_or(0);
+                event.turn = row["data"]["turn"]
+                    .as_u64()
+                    .map(|v| v.to_string())
+                    .unwrap_or_default();
+                match row["type"].as_str()? {
+                    "session" => {
+                        event.session = field(row, &["id"]);
+                        if let Some(title) = row["title"]
+                            .as_str()
+                            .and_then(crate::session_titles::normalize)
+                        {
+                            event.title = title;
+                            event.title_priority = 2;
+                        }
+                        "identity"
+                    }
+                    "turn/start" => "start",
+                    "step/start" => "thinking",
+                    "tool/call" => "tool",
+                    "tool/result" => "output",
+                    // An approval is keyed by its own identifier; the decision carries no call.
+                    "approval/asked" => {
+                        event.call = format!("approval:{}", field(&row["data"], &["id"]));
                         "PermissionRequest"
-                    } else {
+                    }
+                    "approval/decided" => {
+                        event.call = format!("approval:{}", field(&row["data"], &["id"]));
                         "ElicitationResult"
                     }
-                }
-                "abort" | "session.abort" | "assistant.abort" => "interrupted",
-                "session.error" => "failed",
-                _ => return None,
-            }
-        }
-        "deepseek-harness" => {
-            event.at = row["time"].as_u64().unwrap_or(0);
-            event.turn = row["data"]["turn"]
-                .as_u64()
-                .map(|v| v.to_string())
-                .unwrap_or_default();
-            match row["type"].as_str()? {
-                "session" => {
-                    event.session = field(row, &["id"]);
-                    "identity"
-                }
-                "turn/start" => "start",
-                "step/start" => "thinking",
-                "tool/call" => "tool",
-                "tool/result" => "output",
-                // An approval is keyed by its own identifier; the decision carries no call.
-                "approval/asked" => {
-                    event.call = format!("approval:{}", field(&row["data"], &["id"]));
-                    "PermissionRequest"
-                }
-                "approval/decided" => {
-                    event.call = format!("approval:{}", field(&row["data"], &["id"]));
-                    "ElicitationResult"
-                }
-                "turn/end" => match row["data"]["reason"]["kind"].as_str() {
-                    Some("completed") => "complete",
-                    Some("cancelled" | "interrupted" | "aborted") => "interrupted",
-                    Some("failed" | "error" | "max-tokens") => "failed",
-                    Some("blocked") => "PermissionRequest",
+                    "turn/end" => match row["data"]["reason"]["kind"].as_str() {
+                        Some("completed") => "complete",
+                        Some("cancelled" | "interrupted" | "aborted") => "interrupted",
+                        Some("failed" | "error" | "max-tokens") => "failed",
+                        Some("blocked") => "PermissionRequest",
+                        _ => return None,
+                    },
                     _ => return None,
-                },
-                _ => return None,
+                }
             }
-        }
-        _ => return None,
-    };
+            _ => return None,
+        };
     if kind == "tool" || kind == "output" {
         let p = if provider == "kimi" {
             &row["event"]
@@ -922,9 +996,33 @@ pub fn pi(row: &Value) -> Vec<Event> {
         ..Default::default()
     };
     if row["type"] == "session" {
+        let title = ["name", "title"]
+            .iter()
+            .find_map(|k| row[*k].as_str().and_then(crate::session_titles::normalize))
+            .unwrap_or_default();
+        let title_priority = if title.is_empty() { 0 } else { 2 };
         return vec![Event {
             kind: "identity".into(),
             session: field(row, &["id"]),
+            title,
+            title_priority,
+            ..base
+        }];
+    }
+    if row["type"] == "session_info" || row["type"] == "title" {
+        if let Some(title) = ["name", "title"]
+            .iter()
+            .find_map(|k| row[*k].as_str().and_then(crate::session_titles::normalize))
+        {
+            return vec![Event {
+                kind: "identity".into(),
+                title,
+                title_priority: if row["type"] == "session_info" { 3 } else { 2 },
+                ..base
+            }];
+        }
+        return vec![Event {
+            kind: "identity".into(),
             ..base
         }];
     }
@@ -1131,6 +1229,58 @@ pub fn claude(row: &Value) -> Vec<Event> {
             turn: field(row, &["parentUuid"]),
             ..base
         }),
+        Some("custom-title") => {
+            if let Some(title) = ["customTitle", "title"]
+                .iter()
+                .find_map(|k| row[*k].as_str().and_then(crate::session_titles::normalize))
+            {
+                out.push(Event {
+                    kind: "identity".into(),
+                    title,
+                    title_priority: 3,
+                    ..base
+                });
+            }
+        }
+        Some("ai-title") => {
+            if let Some(title) = ["aiTitle", "title"]
+                .iter()
+                .find_map(|k| row[*k].as_str().and_then(crate::session_titles::normalize))
+            {
+                out.push(Event {
+                    kind: "identity".into(),
+                    title,
+                    title_priority: 2,
+                    ..base
+                });
+            }
+        }
+        Some("agent-name") => {
+            if let Some(title) = ["agentName", "name"]
+                .iter()
+                .find_map(|k| row[*k].as_str().and_then(crate::session_titles::normalize))
+            {
+                out.push(Event {
+                    kind: "identity".into(),
+                    title,
+                    title_priority: 2,
+                    ..base
+                });
+            }
+        }
+        Some("summary") => {
+            if let Some(title) = row["summary"]
+                .as_str()
+                .and_then(crate::session_titles::normalize)
+            {
+                out.push(Event {
+                    kind: "identity".into(),
+                    title,
+                    title_priority: 1,
+                    ..base
+                });
+            }
+        }
         _ => {}
     }
     out
@@ -1201,6 +1351,8 @@ pub struct Activity {
     pub at: u64,
     pub pid: u32,
     pub process_start: u64,
+    pub title: String,
+    title_priority: u8,
     waiting: HashSet<String>,
     /// What each entry of `waiting` is waiting for; entries without a kind are questions.
     waiting_kinds: HashMap<String, &'static str>,
@@ -1384,6 +1536,10 @@ impl Activity {
         }
         if !e.model_provider.is_empty() {
             self.model_provider = e.model_provider.clone();
+        }
+        if !e.title.is_empty() && e.title_priority >= self.title_priority {
+            self.title = e.title.clone();
+            self.title_priority = e.title_priority;
         }
         if e.at == 0 || e.at >= self.at {
             let owner = e

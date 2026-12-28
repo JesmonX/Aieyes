@@ -208,9 +208,17 @@ pub(crate) fn session_message(
         .and_then(|path| path.rsplit(['/', '\\']).next())
         .filter(|name| !name.is_empty())
         .map(str::to_owned);
-    let text = match &project {
-        Some(project) => format!("{machine} · {project}"),
-        None => machine,
+    let session_title = session
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
+    let text = match (&session_title, &project) {
+        (Some(name), Some(project)) if name != project => format!("{machine} · {name} · {project}"),
+        (Some(name), _) => format!("{machine} · {name}"),
+        (None, Some(project)) => format!("{machine} · {project}"),
+        (None, None) => machine,
     };
     let data = json!({
         "sessionId": session.id,
@@ -219,6 +227,7 @@ pub(crate) fn session_message(
         "machineId": session.machine_id,
         "machine": session.machine,
         "phase": session.phase.key(),
+        "title": session_title,
         "project": project,
         "updatedAt": session.updated_at,
     });
