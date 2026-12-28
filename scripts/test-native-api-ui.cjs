@@ -62,7 +62,6 @@ function fixture(){window.setInterval=()=>0;window.__TAURI__={event:{async liste
     await page.locator('#agent-section-api > summary').click();await page.locator('[data-native-api="open"]').click();
     if(harness){await page.locator('#field-configPath').fill(config);await page.locator('#native-api-read').click();await page.waitForFunction(()=>!document.querySelector('#native-api-read').disabled);assert.equal(await page.locator('#native-api-read-status').textContent(),'已读取');}
     await page.locator('#field-baseUrl').fill(`http://127.0.0.1:${server.address().port}`+(provider==='claude'?'':'/v1'));await page.locator('#field-model').fill('fixture-model');await page.locator('#field-apiKey').fill('private-test-key');
-    await page.locator('#editor .settings-details > summary').click();
     if(['kimi','grok','qoder','qoder-cn'].includes(provider)||harness||provider==='zcode'||piFamily) { await revealControl(page, '#field-contextWindow');await page.locator('#field-contextWindow').fill('261000'); }
     if(harness||['zcode','grok','qoder','qoder-cn','pi','omp'].includes(provider)) { await revealControl(page, '#field-maxOutputTokens');await page.locator('#field-maxOutputTokens').fill('2048'); }
     if(['claude','zcode','codebuddy','pi','omp'].includes(provider)) { await revealControl(page, '#field-effort');await page.locator('#field-effort').selectOption('low'); }

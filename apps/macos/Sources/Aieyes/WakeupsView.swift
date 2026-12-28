@@ -557,11 +557,17 @@ private struct WakeDay: View {
     private func result(_ point: WakeSlot) -> some View {
         let done = point.run?.status == "success"
         let future = point.date > now && point.run == nil
-        let label = done ? L("已完成") : point.run?.status == "failed" ? L("运行失败") :
-            point.run?.label ?? (future ? L("计划") : L("暂无记录"))
-        let tint = done ? Palette.ok : future ? Palette.accent : Palette.warn
-        return Text(label).stateLabel(tint)
-            .help(L("目标时刻") + " " + String(point.key.prefix(10)) + " " + String(point.key.suffix(5)))
+        let label: String
+        if done {
+            label = L("已完成")
+        } else if point.run?.status == "failed" {
+            label = L("运行失败")
+        } else {
+            label = point.run?.label ?? (future ? L("计划") : L("暂无记录"))
+        }
+        let tint: Color = done ? Palette.ok : future ? Palette.accent : Palette.warn
+        let help: String = L("目标时刻") + " " + String(point.key.prefix(10)) + " " + String(point.key.suffix(5))
+        return Text(label).stateLabel(tint).help(help)
     }
 
     var body: some View {
@@ -624,28 +630,36 @@ private struct WakeDay: View {
 private struct WakePairs: View {
     let record: WakeRecord, status: WakeStatus
     private func row(_ source: String, _ time: String, _ run: WakeRun?, future: Bool = false) -> some View {
-        GridRow {
+        let started: String = run.map { Format.date($0.startedAt) } ?? "—"
+        let label: String = run?.label ?? (future ? L("尚未到时") : L("暂无记录"))
+        let tint: Color = run == nil ? Color.secondary : run?.status == "success" ? Palette.ok : Palette.warn
+        return GridRow {
             Text(source).fontWeight(.medium).frame(maxWidth:.infinity,alignment:.leading)
             Text(time).frame(minWidth:128,maxWidth:.infinity,alignment:.leading)
-            Text(run.map { Format.date($0.startedAt) } ?? "—").frame(minWidth:104,maxWidth:.infinity,alignment:.leading)
-            Text(run?.label ?? (future ? L("尚未到时") : L("暂无记录")))
-                .stateLabel(run == nil ? Color.secondary : run?.status == "success" ? Palette.ok : Palette.warn).frame(maxWidth:.infinity,alignment:.leading)
+            Text(started).frame(minWidth:104,maxWidth:.infinity,alignment:.leading)
+            Text(label).stateLabel(tint).frame(maxWidth:.infinity,alignment:.leading)
         }
     }
+    private func historyRow(_ run: WakeRun) -> some View {
+        let source: String = run.manual == true ? L("手动") : run.scheduledSlot == nil ? L("未匹配") : L("定时")
+        let time: String = run.scheduledSlot.map { String($0.prefix(10)) + "  " + String($0.suffix(5)) } ?? "—"
+        return row(source, time, run)
+    }
     var body: some View {
-        let plan = WakeSlot.today(record, status, Date())
-        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
+        let now = Date()
+        let plan: [WakeSlot] = WakeSlot.today(record, status, now)
+        let plannedIDs = Set(plan.compactMap { $0.run?.id })
+        let extraRuns: [WakeRun] = status.history.filter { !plannedIDs.contains($0.id) }
+        return Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
             GridRow {
                 Text(L("触发方式")); Text(L("目标时刻")); Text(L("实际启动")); Text(L("结果"))
             }.font(AppFont.secondary.weight(.semibold))
             Divider().gridCellUnsizedAxes(.horizontal)
             ForEach(plan) { p in
-                row(L("定时"), String(p.key.prefix(10)) + "  " + String(p.key.suffix(5)), p.run, future: p.date > Date())
+                row(L("定时"), String(p.key.prefix(10)) + "  " + String(p.key.suffix(5)), p.run, future: p.date > now)
             }
-            ForEach(status.history.filter { run in !plan.contains { $0.run?.id == run.id } }) { run in
-                let source = run.manual == true ? L("手动") : run.scheduledSlot == nil ? L("未匹配") : L("定时")
-                let time = run.scheduledSlot.map { String($0.prefix(10)) + "  " + String($0.suffix(5)) } ?? "—"
-                row(source, time, run)
+            ForEach(extraRuns) { run in
+                historyRow(run)
             }
         }.font(AppFont.body).monospacedDigit().frame(maxWidth:.infinity, alignment:.leading).padding(.vertical,8)
     }
