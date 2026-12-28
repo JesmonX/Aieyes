@@ -170,6 +170,7 @@
         case 'prices.reference': return { settings: s, matched: 0, unmatched: [], skipped: d.prices.length, message: '预览价格（无网络查询）' };
         case 'prices.sync': case 'prices.recalculate': return { updated: d.prices.length };
         case 'wakeups.list': return d.wakeups;
+        case 'wakeups.suggest': return { insufficient: true, reason: 'days', days: 0 };
         case 'wakeups.save': {const task = { ...copy(p.task), id: p.task.id || crypto.randomUUID() },row = d.wakeups.find(r => r.task.id === task.id);if (row) {row.task = task;if (row.deployment) row.deployment.changed = true;}else d.wakeups.push({ task, deployment: null });return { task };}
         case 'wakeups.delete': d.wakeups = d.wakeups.filter(r => r.task.id !== p.id);return null;
         case 'wakeups.status': return { installed: Boolean(d.wakeups.find(r => r.task.id === p.id)?.deployment), timezone: 'Asia/Shanghai', nextRunAt: now + 3600, history: [] };

@@ -568,22 +568,30 @@ struct RootView: View, Equatable {
                 DisclosureGroup(filters.dateRange == nil ? L("近 {0} 天趋势与每日明细" , max(7, filters.days)) : L("所选日期趋势与每日明细"), isExpanded: $trendExpanded) { UsageChart(days: recentDays, rows: recentRows, cost: false, modelNames: usageDashboard.modelDisplayNames ?? [:]).equatable().frame(minHeight: 220); DailyUsage(days: recentDays, rows: recentRows, compact: true, modelNames: usageDashboard.modelDisplayNames ?? [:]).equatable() }.font(AppFont.secondary)
                 Button { model.showDetailPage?("agent") } label: { Text(L("用量详情")).frame(maxWidth: .infinity) }.buttonStyle(.aieyes).accessibilityLabel(L("打开用量详情"))
             } else {
-                HStack { Text(displayed.isToday ? L("近 7 天趋势") : L("使用趋势")).font(AppFont.section); Spacer(); Picker(L("统计指标"), selection: $costMode) { Text("Token").tag(false); Text(L("API 等价成本")).tag(true) }.pickerStyle(.segmented).frame(width: 230) }
-                ChartPairLayout { trendSurface; modelSurface }
+                HStack { Label(L("使用趋势"), systemImage:"chart.xyaxis.line").font(AppFont.section); Spacer(); Picker(L("统计指标"), selection: $costMode) { Text("Token").tag(false); Text(L("API 等价成本")).tag(true) }.pickerStyle(.segmented).frame(width: 230) }
+                ChartPairLayout { trendSurface(today: displayed.isToday); modelSurface(today: displayed.isToday) }
                 Surface(title: displayed.dateRange == nil ? L("过去 365 天") : L("所选日期用量")) {
                     let heatModels = usageDashboard.heatmapDayModels ?? usageDashboard.dayModels
                     let names = usageDashboard.modelDisplayNames ?? [:]
+                    Group {
                     if displayed.dateRange == nil {
                         Heatmap(days: usageDashboard.heatmap, cost: costMode, dayModels: heatModels, modelNames: names).equatable()
                     } else {
                         YearlyHeatmaps(days: usageDashboard.heatmap, cost: costMode, dayModels: heatModels, modelNames: names)
                     }
+                    }.environment(\.selectedHeatDays, $heatSelection)
+                    .environment(\.showHeatRange, $showHeatRange)
+                    HeatRangeTools(days: usageDashboard.heatmap, dayModels: heatModels, names: names, cost: costMode,
+                                   range: $heatSelection, showDetail: $showHeatRange) { range in
+                        filters.dateRange = DashboardDateRange(kind: "custom", start: range.lowerBound, end: range.upperBound)
+                        heatSelection = nil
+                    }
                 }
             }
         }
     }
-    private var trendSurface: some View { Surface(title: L("每日用量")) { UsageChart(days: usageDashboard.trendDays, rows: usageDashboard.dayModels, cost: costMode, modelNames: usageDashboard.modelDisplayNames ?? [:]).equatable().frame(minHeight: DesignTokens.chartSurfaceHeight) } }
-    private var modelSurface: some View { Surface(title: L("模型分布")) { ModelChart(models: usageDashboard.models, cost: costMode, modelNames: usageDashboard.modelDisplayNames ?? [:]).equatable().frame(minHeight: DesignTokens.chartSurfaceHeight) } }
+    private func trendSurface(today: Bool) -> some View { Surface(title: today ? L("近 7 天趋势") : L("每日用量")) { UsageChart(days: usageDashboard.trendDays, rows: usageDashboard.dayModels, cost: costMode, modelNames: usageDashboard.modelDisplayNames ?? [:]).equatable().frame(minHeight: DesignTokens.chartSurfaceHeight) } }
+    private func modelSurface(today: Bool) -> some View { Surface(title: today ? L("今日模型分布") : L("模型分布")) { ModelChart(models: usageDashboard.models, cost: costMode, modelNames: usageDashboard.modelDisplayNames ?? [:]).equatable().frame(minHeight: DesignTokens.chartSurfaceHeight) } }
     /// Stands in for the stat cards until the first read, instead of an empty state that would be wrong.
     private var usageSkeleton: some View {
         HStack(spacing: 10) {
@@ -734,6 +742,8 @@ struct RootView: View, Equatable {
             }
         }
     }
+    @State private var showHeatRange = false
+    @State private var heatSelection: ClosedRange<String>?
     private var quotaHeading: some View {
         HStack(spacing: 8) {
             Text(L("账户额度")).font(compact ? AppFont.section : AppFont.title)
@@ -817,7 +827,7 @@ struct RootView: View, Equatable {
         serverSelector
         HStack { if compact { Text(L("服务器")).font(AppFont.section) }; Text(currentServerView == "all" ? L("共 {0} 台主机", model.settings.monitoredHosts.count) : L("显示 {0} 台，共 {1} 台", filteredHosts.count, model.settings.monitoredHosts.count)).font(AppFont.secondary).foregroundStyle(.secondary); RefreshIndicator(model: model, key: "hosts"); Spacer()
             if !compact {
-                Button(L("刷新")) {
+                Button(L("刷新所选 {0} 台", filteredHosts.filter(\.enabled).count)) {
                     let targets = filteredHosts.filter(\.enabled).map(\.id)
                     Task { await model.sampleHosts(hostIDs: targets) }
                 }.disabled(model.hostRefreshBusy() || !filteredHosts.contains(where: \.enabled))
@@ -1306,6 +1316,13 @@ private struct YearHeatmap: View {
 }
 
 struct ModelChart: View, Equatable {
+    @State private var showRanks = false
+    init(models: [Aggregate], cost: Bool, modelNames: [String: String] = [:], showRanks: Bool = false) {
+        self.models = models
+        self.cost = cost
+        self.modelNames = modelNames
+        _showRanks = State(initialValue: showRanks)
+    }
     @AppStorage("appearance.chartPalette") private var chartPalette = "classic"
     @AppStorage("appearance.chartContrast") private var chartContrast = "high"
     var models: [Aggregate], cost: Bool
@@ -1328,23 +1345,40 @@ struct ModelChart: View, Equatable {
     var body: some View {
         let _ = interfaceLanguage;
         let ringKeys = Set(ranked.prefix(5).map(\.key))
-        HStack(alignment: .top, spacing: 16) {
+        VStack(alignment: .leading, spacing: 10) {
+          Picker(L("模型分布"), selection: $showRanks) {
+              Text(L("构成")).tag(false)
+              Text(L("排名条")).tag(true)
+          }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 240).controlSize(.large)
+          HStack(alignment: .top, spacing: 16) {
+            if !showRanks {
             Chart(slices) { item in SectorMark(angle: .value(cost ? "USD" : "Token", value(item)), innerRadius: .ratio(DesignTokens.modelChartInnerRatio), angularInset: DesignTokens.modelChartAngularInset).foregroundStyle(color(item.key, ring: ringKeys)).cornerRadius(DesignTokens.modelChartCorner).accessibilityLabel(Text(modelNames[item.key] ?? item.key)) }.frame(width: DesignTokens.modelChartSize, height: DesignTokens.modelChartHeight)
                 .motion(.slow, value: cost)
                 .motion(.slow, value: models)
                 .chartBackground { _ in VStack { Text("\(ranked.count)").font(.system(size: DesignTokens.fontPanelOverview, weight: DesignTokens.weightStrong)).monospacedDigit().numericTransition(value: ranked.count); Text(L("模型")).font(AppFont.secondary) } }.accessibilityLabel(L("前五模型与其他；完整数值见列表"))
-            VStack(alignment: .leading, spacing: 10) {
+            }
+            VStack(alignment: .leading, spacing: showRanks ? 6 : 5) {
+                let peak = ranked.first.map(value) ?? 0
                 ForEach(showAll ? ranked : Array(ranked.prefix(5))) { item in
                     // Models past the top five appear in the ring as its "其他" slice.
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Circle().fill(color(item.key, ring: ringKeys)).frame(width: DesignTokens.chartLegendDot, height: DesignTokens.chartLegendDot)
                             .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.center] + DesignTokens.fontSecondary * 0.35 }
-                        VStack(alignment: .leading, spacing: 3) { Text(modelNames[item.key] ?? item.key).font(AppFont.secondary).textSelection(.enabled).help(modelNames[item.key] ?? item.key); Text((cost ? Format.money(item.cost) + " USD" : Format.compact(item.total) + " Token") + " · " + Format.percent(total > 0 ? value(item) / total * 100 : 0)).font(AppFont.secondary).monospacedDigit().foregroundStyle(.secondary) }
+                        let label = Text(modelNames[item.key] ?? item.key).font(AppFont.secondary).textSelection(.enabled).help(modelNames[item.key] ?? item.key)
+                        let amount = Text((cost ? Format.money(item.cost) + " USD" : Format.compact(item.total) + " Token") + " · " + Format.percent(total > 0 ? value(item) / total * 100 : 0)).font(AppFont.secondary.weight(.medium)).monospacedDigit().foregroundStyle(.primary)
+                        ViewThatFits(in: .horizontal) {
+                            HStack { label; Spacer(minLength: 8); amount }
+                            VStack(alignment: .leading, spacing: 1) { label; amount }
+                        }
                     }
                         .contextMenu { Button(L("复制模型与精确数值")) { Pasteboard.copy((modelNames[item.key] ?? item.key) + "\t" + String(item.total) + " Token\t" + String(item.cost) + " USD") } }
+                    if showRanks {
+                        ReadingBar(value: peak > 0 ? max(0, value(item) / peak) : 0, tint: color(item.key, ring: ringKeys)).padding(.bottom,3)
+                    }
                 }
                 if ranked.count > 5 { Button(showAll ? L("收起其他模型") : L("展开其他 {0} 个模型" , ranked.count - 5)) { showAll.toggle() }.font(AppFont.secondary) }
             }.frame(maxWidth: .infinity, alignment: .leading)
+          }
         }
     }
 }
@@ -1413,6 +1447,9 @@ struct Heatmap: View, Equatable {
     var modelNames: [String: String] = [:]
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.days == rhs.days && lhs.cost == rhs.cost && lhs.dayModels == rhs.dayModels && lhs.modelNames == rhs.modelNames }
     @State private var selected = 0
+    @Environment(\.selectedHeatDays) private var selectedDays
+    @Environment(\.showHeatRange) private var showRange
+    @GestureState private var draggingRange = false
     @State private var hoveredIndex: Int? = nil
     @State private var keyboardActive = false
     @State private var detailSheet: HeatmapSheetItem? = nil
@@ -1453,7 +1490,7 @@ struct Heatmap: View, Equatable {
         let cached = layout
         let leading = cached.leading
         let partColors = Palette.tokenPartColors(preset: chartPalette, contrast: chartContrast)
-        let activeIdx = hoveredIndex ?? (keyboardActive && days.indices.contains(selected) ? selected : nil)
+        let activeIdx = draggingRange ? nil : hoveredIndex ?? (keyboardActive && days.indices.contains(selected) ? selected : nil)
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 14) {
                 HStack(spacing: 4) {
@@ -1534,6 +1571,9 @@ struct Heatmap: View, Equatable {
                                     if level == 0 {
                                         context.stroke(path, with: .color(emptyBorder), lineWidth: 0.75)
                                     }
+                                    if selectedDays.wrappedValue?.contains(days[index].key) == true {
+                                        context.stroke(path, with: .color(Palette.accent), lineWidth: 2)
+                                    }
                                     if days[index].key == cached.todayKey {
                                         context.stroke(Path(roundedRect: rect.insetBy(dx: 0.6, dy: 0.6), cornerRadius: radius), with: .color(todayBorder), lineWidth: 1.25)
                                     }
@@ -1603,6 +1643,19 @@ struct Heatmap: View, Equatable {
                         hoveredIndex = nil
                     }
                 }
+                .highPriorityGesture(DragGesture(minimumDistance: 4)
+                    .updating($draggingRange) { _, active, _ in active = true }
+                    .onChanged { value in
+                    guard let a = hitTest(point: value.startLocation, columns: columns, size: size, step: step, leading: leading),
+                          let b = hitTest(point: value.location, columns: columns, size: size, step: step, leading: leading) else { return }
+                    selectedDays.wrappedValue = days[min(a,b)].key...days[max(a,b)].key
+                    hoveredIndex = nil
+                }.onEnded { value in
+                    guard let a = hitTest(point: value.startLocation, columns: columns, size: size, step: step, leading: leading),
+                          let range = selectedDays.wrappedValue, range.contains(days[a].key) else { return }
+                    hoveredIndex = nil
+                    showRange.wrappedValue = true
+                })
                 .gesture(SpatialTapGesture(coordinateSpace: .local).onEnded { value in
                     keyboardActive = false
                     if let hit = hitTest(point: value.location, columns: columns, size: size, step: step, leading: leading) {
@@ -1635,7 +1688,7 @@ struct Heatmap: View, Equatable {
                 if let idx = activeIdx, days.indices.contains(idx) {
                     Text(label(days[idx])).font(.system(size: DesignTokens.fontCaption)).foregroundStyle(.secondary).monospacedDigit().textSelection(.enabled)
                 } else {
-                    Text(L("悬浮预览明细，点击查看模型占比")).font(.system(size: DesignTokens.fontCaption)).foregroundStyle(.secondary)
+                    Text(L("拖选查看区间明细，点击查看单日")).font(.system(size: DesignTokens.fontCaption)).foregroundStyle(.secondary)
                 }
                 Spacer()
                 HStack(spacing: 5) {
@@ -1764,6 +1817,7 @@ private struct HeatmapHoverCard: View {
 private struct HeatmapDayDetailSheet: View {
     let days: [Aggregate]
     let groupedModels: [String: [DayModel]]
+    let applyRange: (() -> Void)?
     let modelNames: [String: String]
     let onDismiss: () -> Void
     @State private var index: Int
@@ -1772,7 +1826,8 @@ private struct HeatmapDayDetailSheet: View {
     @AppStorage("appearance.chartPalette") private var chartPalette = "classic"
     @AppStorage("appearance.chartContrast") private var chartContrast = "high"
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
-    init(days: [Aggregate], initialIndex: Int, groupedModels: [String: [DayModel]], initialCost: Bool, modelNames: [String: String], onDismiss: @escaping () -> Void) {
+    init(days: [Aggregate], initialIndex: Int, groupedModels: [String: [DayModel]], initialCost: Bool, modelNames: [String: String], applyRange: (() -> Void)? = nil, onDismiss: @escaping () -> Void) {
+        self.applyRange = applyRange
         self.days = days
         self.groupedModels = groupedModels
         self.modelNames = modelNames
@@ -1783,7 +1838,7 @@ private struct HeatmapDayDetailSheet: View {
     var body: some View {
         let _ = interfaceLanguage
         let day = days.indices.contains(index) ? days[index] : Aggregate()
-        let wd = AieyesLocale.shortWeekday(for: day.key)
+        let wd = applyRange == nil ? AieyesLocale.shortWeekday(for: day.key) : ""
         let models = (groupedModels[day.key] ?? []).sorted {
             let lhs = costMetric ? $0.usage.cost : $0.usage.total
             let rhs = costMetric ? $1.usage.cost : $1.usage.total
@@ -1806,7 +1861,7 @@ private struct HeatmapDayDetailSheet: View {
                     if !wd.isEmpty { Text(wd).font(AppFont.secondary).foregroundStyle(.secondary) }
                 }
                 Spacer()
-                HStack(spacing: 6) {
+                if applyRange == nil {
                     Button { index = max(0, index - 1); copied = false } label: {
                         Label(L("前一天"), systemImage: "chevron.left").labelStyle(.titleAndIcon)
                     }.disabled(index <= 0).controlSize(.small)
@@ -1814,7 +1869,7 @@ private struct HeatmapDayDetailSheet: View {
                         HStack(spacing: 3) { Text(L("后一天")); Image(systemName: "chevron.right") }
                     }.disabled(index >= days.count - 1).controlSize(.small)
                 }
-                Button(copied ? L("已复制当日明细") : L("复制明细")) {
+                Button(copied ? (applyRange == nil ? L("已复制当日明细") : L("已复制区间明细")) : L("复制明细")) {
                     var lines = ["\(day.key)\t\(Int64(day.total)) Token\t\(day.costAvailable ? String(format: "%.6f USD", day.cost) : "—")\t\(L("读取命中率")) \(Format.percent(day.tokens.cacheRate.map { $0 * 100 }))"]
                     for m in models {
                         lines.append("\(modelNames[m.model] ?? m.model)\t\(Int64(m.usage.total)) Token\t\(m.usage.costAvailable ? String(format: "%.6f USD", m.usage.cost) : "—")\t\(L("读取命中率")) \(Format.percent(m.usage.tokens.cacheRate.map { $0 * 100 }))")
@@ -1852,7 +1907,7 @@ private struct HeatmapDayDetailSheet: View {
                                 Text(part.0).font(.system(size: DesignTokens.fontCaption)).foregroundStyle(.secondary).lineLimit(1)
                             }
                             Text(Format.compact(part.1)).font(.system(size: DesignTokens.fontSecondary, weight: .semibold)).monospacedDigit().textSelection(.enabled).help(String(format: "%.0f Token", part.1))
-                            Text(tokenSum > 0 ? Format.percent(part.1 / tokenSum * 100) : "0%").font(.system(size: DesignTokens.fontHint)).foregroundStyle(.tertiary).monospacedDigit()
+                            Text(tokenSum > 0 ? Format.percent(part.1 / tokenSum * 100) : "0%").font(AppFont.secondary).foregroundStyle(.secondary).monospacedDigit()
                         }
                         .padding(9)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1893,7 +1948,9 @@ private struct HeatmapDayDetailSheet: View {
                 }
 
                 if models.isEmpty {
-                    Text(day.total > 0 ? L("当日暂无按模型拆分的明细") : L("当日暂无用量记录"))
+                    Text(applyRange != nil
+                        ? (day.total > 0 ? L("所选区间暂无按模型拆分的明细") : L("所选区间暂无用量记录"))
+                        : (day.total > 0 ? L("当日暂无按模型拆分的明细") : L("当日暂无用量记录")))
                         .font(AppFont.secondary).foregroundStyle(.secondary).padding(.vertical, 8)
                 } else {
                     ScrollView {
@@ -1947,6 +2004,9 @@ private struct HeatmapDayDetailSheet: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button(L("关闭")) { onDismiss() }.keyboardShortcut(.cancelAction)
+                if let applyRange {
+                    Button(L("应用日期"), action: applyRange).buttonStyle(.aieyesPrimary)
+                }
             }
         }
         .padding(DesignTokens.dialogPadding)
@@ -1956,7 +2016,7 @@ private struct HeatmapDayDetailSheet: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title).font(.system(size: DesignTokens.fontCaption)).foregroundStyle(.secondary)
             Text(value).font(.system(size: DesignTokens.fontSection, weight: .semibold)).monospacedDigit().textSelection(.enabled)
-            Text(subtitle).font(.system(size: DesignTokens.fontHint)).foregroundStyle(.tertiary).monospacedDigit().lineLimit(1).truncationMode(.tail).textSelection(.enabled)
+            Text(subtitle).font(AppFont.secondary).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).truncationMode(.tail).textSelection(.enabled)
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2346,7 +2406,7 @@ struct QuotaCard: View, Equatable {
                 VStack(alignment: .leading, spacing: 2) {
                     // The plan badge follows the name; a long name truncates (at two lines) instead of pushing the badge away.
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(quota.name).font(.system(size: DesignTokens.fontSecondary, weight: DesignTokens.weightStrong)).lineLimit(2).truncationMode(.tail).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).help(quota.name)
+                        Text(quota.name).font(AppFont.body.weight(.semibold)).lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(quota.name)
                         if let plan = quota.plan, !Format.subscription(plan).isEmpty { SubscriptionBadge(plan: plan).frame(maxWidth: DesignTokens.quotaBadgeWidth).fixedSize(); SubscriptionRemaining(expiresAt: quota.subscriptionExpiresAt) }
                     }
                     if let email = quota.cardIdentity, email != quota.name {
@@ -2552,7 +2612,10 @@ struct ServerCard: View, Equatable {
         }
         Button(L("监控设置"), action: onSettings).font(AppFont.secondary).accessibilityLabel(title + L("的监控设置"))
         if host.enabled {
-            Button(action: onRefresh) { Image(systemName: "arrow.clockwise").font(AppFont.secondary) }
+            Button(action: onRefresh) {
+                if compact { Image(systemName: "arrow.clockwise") }
+                else { Label(L("刷新此机"), systemImage:"arrow.clockwise") }
+            }.font(AppFont.secondary)
                 .help(L("立即采样这台主机")).accessibilityLabel(L("立即采样这台主机") + " · " + title)
         }
     }
@@ -3451,6 +3514,77 @@ private struct QueryProgressView: View {
                 Text(progress, format: .percent.precision(.fractionLength(0))).monospacedDigit()
                 Button(L("取消"), action: cancel)
             }.font(AppFont.secondary).padding(8)
+        }
+    }
+}
+
+private extension EnvironmentValues {
+    @Entry var showHeatRange: Binding<Bool> = .constant(false)
+    @Entry var selectedHeatDays: Binding<ClosedRange<String>?> = .constant(nil)
+}
+private struct HeatRangeSummary {
+    let day: Aggregate
+    let models: [String: [DayModel]]
+    init(days: [Aggregate], rows: [DayModel], range: ClosedRange<String>) {
+        let key = range.lowerBound + " – " + range.upperBound
+        day = Self.sum(days.filter { range.contains($0.key) }, key: key)
+        let grouped = Dictionary(grouping: rows.filter { range.contains($0.day) && $0.usage.total > 0 }, by: \.model)
+        models = [key: grouped.map { model, rows in
+            DayModel(day: key, model: model, usage: Self.sum(rows.map(\.usage), key: model))
+        }]
+    }
+    // Recompute the cache hit rate from the combined counters.
+    static func sum(_ rows: [Aggregate], key: String) -> Aggregate {
+        rows.reduce(into: Aggregate(key: key)) { sum, row in
+            sum.total += row.total
+            sum.cost += row.cost
+            sum.pricedTokens += row.pricedTokens
+            sum.events = (sum.events ?? 0) + (row.events ?? 0)
+            sum.tokens.input += row.tokens.input
+            sum.tokens.output += row.tokens.output
+            sum.tokens.cacheRead += row.tokens.cacheRead
+            sum.tokens.cacheWrite += row.tokens.cacheWrite
+            if !sum.hasNativeCredits && row.hasNativeCredits { sum.nativeCredits = row.nativeCredits }
+        }
+    }
+}
+
+private struct HeatRangeTools: View {
+    let days: [Aggregate], dayModels: [DayModel], names: [String: String], cost: Bool
+    @Binding var range: ClosedRange<String>?
+    @Binding var showDetail: Bool
+    let apply: (ClosedRange<String>) -> Void
+    var body: some View {
+        if let start = days.first?.key, let end = days.last?.key, start <= end {
+            if let range, range.lowerBound >= start, range.upperBound <= end {
+                let chosen = days.filter { range.contains($0.key) }
+                let a = DashboardDateRange.date(range.lowerBound), b = DashboardDateRange.date(range.upperBound)
+                VStack(alignment:.leading,spacing:12) {
+                    FlowLayout(spacing:12) {
+                    DatePicker(L("开始日期"), selection: Binding(get: { a }, set: { self.range = min(DashboardDateRange.day($0),range.upperBound)...range.upperBound }), in: DashboardDateRange.date(start)...b, displayedComponents: .date)
+                    DatePicker(L("结束日期"), selection: Binding(get: { b }, set: { self.range = range.lowerBound...max(range.lowerBound,DashboardDateRange.day($0)) }), in: a...DashboardDateRange.date(end), displayedComponents: .date)
+                    HStack(spacing:8) {
+                        Button(L("查看区间明细")) { showDetail = true }
+                        Button(L("取消")) { self.range = nil }
+                        Button(L("应用日期")) { apply(range) }.buttonStyle(.aieyesPrimary)
+                    }
+                    }
+                    FlowLayout(spacing:14) {
+                    Text(Format.compact(chosen.reduce(0) { $0 + $1.total }) + " Token").font(AppFont.section).monospacedDigit()
+                    Text(L("{0} 天 · {1} 天无记录 · {2} 天零用量", chosen.count, chosen.filter { $0.events == 0 }.count, chosen.filter { ($0.events ?? 0) > 0 && $0.total == 0 }.count)).font(AppFont.secondary)
+                    }
+                }.font(AppFont.body).readingBlock()
+                .sheet(isPresented: $showDetail) {
+                    let summary = HeatRangeSummary(days: chosen, rows: dayModels, range: range)
+                    HeatmapDayDetailSheet(days: [summary.day], initialIndex: 0, groupedModels: summary.models,
+                        initialCost: cost, modelNames: names, applyRange: {
+                            showDetail = false
+                            apply(range)
+                        }, onDismiss: { showDetail = false })
+                }
+            } else {
+                Button(L("选择日期范围"), systemImage:"calendar") { range = days[max(0,days.count-7)].key...end }
+            }
         }
     }
 }

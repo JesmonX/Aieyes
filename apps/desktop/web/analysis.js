@@ -34,8 +34,9 @@ function modelDistribution(models) {
   const sum = ranked.reduce((n, m) => n + (state.cost ? m.cost : m.total), 0),top = ranked.slice(0, 5),other = ranked.slice(5);
   const slices = [...top, ...(other.length ? [{ key: AieyesI18n.t("其他"), total: other.reduce((n, m) => n + m.total, 0), cost: other.reduce((n, m) => n + m.cost, 0), fill: otherModelsColor }] : [])];
   // Models past the top five appear in the ring as its "其他" slice.
-  const row = (m, swatch) => `<div><span class="model" title="${escapeHTML(modelName(m.key))}"><i class="color" style="background:${swatch}"></i>${escapeHTML(modelName(m.key))}</span><strong title="${state.cost ? m.cost.toFixed(6) + ' USD' : m.total.toLocaleString(AieyesI18n.locale) + ' Token'}">${state.cost ? money(m.cost) + ' USD' : compact(m.total) + ' Token'} · ${pct(sum ? (state.cost ? m.cost : m.total) / sum * 100 : 0)}</strong></div>`;
-  return `<div class="pie-wrap"><div class="donut" role="img" aria-label="${AieyesI18n.t("前五模型与其他，精确数据见右侧列表")}">${modelRingSVG(slices, sum)}<div class="donut-inner">${models.length}<small>${AieyesI18n.t("模型")}</small></div></div><div class="legend">${top.map((m) => row(m, color(m.key))).join('')}${other.length ? `<details data-persist-disclosure="analysis:other-models" ${disclosureOpen('analysis:other-models', false) ? 'open' : ''}><summary>${AieyesI18n.t("其他 {0} 个模型 · {1} · {2}", other.length, state.cost ? money(other.reduce((n, m) => n + m.cost, 0)) : compact(other.reduce((n, m) => n + m.total, 0)), pct(sum ? other.reduce((n, m) => n + (state.cost ? m.cost : m.total), 0) / sum * 100 : 0))}</summary>${other.map((m) => row(m, otherModelsColor)).join('')}</details>` : ''}</div></div>`;
+  const peak = state.cost ? top[0]?.cost : top[0]?.total;
+  const row = (m, swatch) => `<div><span class="rank-bar" aria-hidden="true" style="width:${peak ? (state.cost ? m.cost : m.total) / peak * 100 : 0}%;background:${swatch}"></span><span class="model" title="${escapeHTML(modelName(m.key))}"><i class="color" style="background:${swatch}"></i>${escapeHTML(modelName(m.key))}</span><strong title="${state.cost ? m.cost.toFixed(6) + ' USD' : m.total.toLocaleString(AieyesI18n.locale) + ' Token'}">${state.cost ? money(m.cost) + ' USD' : compact(m.total) + ' Token'} · ${pct(sum ? (state.cost ? m.cost : m.total) / sum * 100 : 0)}</strong></div>`;
+  return `<div class="pie-wrap${state.modelRank ? ' ranked' : ''}"><div class="donut" role="img" aria-label="${AieyesI18n.t("前五模型与其他，精确数据见右侧列表")}">${modelRingSVG(slices, sum)}<div class="donut-inner">${models.length}<small>${AieyesI18n.t("模型")}</small></div></div><div class="legend">${top.map((m) => row(m, color(m.key))).join('')}${other.length ? `<details data-persist-disclosure="analysis:other-models" ${disclosureOpen('analysis:other-models', false) ? 'open' : ''}><summary>${AieyesI18n.t("其他 {0} 个模型 · {1} · {2}", other.length, state.cost ? money(other.reduce((n, m) => n + m.cost, 0)) : compact(other.reduce((n, m) => n + m.total, 0)), pct(sum ? other.reduce((n, m) => n + (state.cost ? m.cost : m.total), 0) / sum * 100 : 0))}</summary>${other.map((m) => row(m, otherModelsColor)).join('')}</details>` : ''}</div></div>`;
 }
 const HEAT_STOPS = [0, 26, 48, 72, 95];
 function heatLevel(value, max) {
@@ -83,7 +84,7 @@ function heatmapHTML(days, offset = 0) {
   const starts = days.flatMap((d, i) => i === 0 || d.key.slice(8) === '01' ? [{day:d, column:Math.floor((i + lead) / 7)}] : []);
   // A partial starting month can share a week with the next month. Keep room for the label.
   const months = starts.filter((entry, i) => !starts[i + 1] || starts[i + 1].column - entry.column >= 3).map(({day, column}) => `<span style="grid-column:${column + 1}">${new Intl.DateTimeFormat(AieyesI18n.locale,{month:'short'}).format(new Date(day.key+'T12:00:00'))}</span>`).join('');
-  return `${heatSummaryHTML(days, offset, max)}<div class="heat-scroll" style="--weeks:${Math.max(1, columns)}"><div class="heat-months">${months}</div><div class="heat-layout"><div class="heat-weekdays">${[0, 1, 2, 3, 4, 5, 6].map((row) => `<span>${row % 2 ? '' : weekday.format(Date.UTC(2024, 0, 1 + row))}</span>`).join('')}</div><div class="heatmap" role="group" aria-label="${AieyesI18n.t("年度用量，方向键选择日期，回车查看当天详情")}">${'<span></span>'.repeat(lead)}${days.map((d, i) => {const value = state.cost ? d.cost : d.total,level = heatLevel(value, max),label = d.key + ' · ' + (state.cost ? d.cost.toFixed(6) + ' USD' : d.total.toLocaleString(AieyesI18n.locale) + ' Token');return `<button type="button" data-heat-day="${i + offset}" data-heat-level="${level}"${d.key === todayKey ? ' data-heat-today="true"' : ''} tabindex="${i === 0 ? 0 : -1}" aria-label="${escapeHTML(label)}" style="background:${heatSwatch(level)}"></button>`;}).join('')}</div></div></div><div class="heat-foot"><p id="${offset ? 'heat-reading-' + offset : 'heat-reading'}" class="muted tiny heat-reading">${AieyesI18n.t("悬浮预览明细，点击查看模型占比")}</p><div class="heat-legend" aria-label="${AieyesI18n.t("用量由少到多")}">${AieyesI18n.t("零{0}多", [0, 1, 2, 3, 4].map((n) => `<i data-heat-level="${n}" style="background:${heatSwatch(n)}"></i>`).join(''))}</div></div>`;
+  return `${heatSummaryHTML(days, offset, max)}<div class="heat-scroll" style="--weeks:${Math.max(1, columns)}"><div class="heat-months">${months}</div><div class="heat-layout"><div class="heat-weekdays">${[0, 1, 2, 3, 4, 5, 6].map((row) => `<span>${row % 2 ? '' : weekday.format(Date.UTC(2024, 0, 1 + row))}</span>`).join('')}</div><div class="heatmap" role="group" aria-label="${AieyesI18n.t("年度用量，方向键选择日期，回车查看当天详情")}">${'<span></span>'.repeat(lead)}${days.map((d, i) => {const value = state.cost ? d.cost : d.total,level = heatLevel(value, max),label = d.key + ' · ' + (state.cost ? d.cost.toFixed(6) + ' USD' : d.total.toLocaleString(AieyesI18n.locale) + ' Token');return `<button type="button" data-heat-day="${i + offset}" data-heat-level="${level}"${d.key === todayKey ? ' data-heat-today="true"' : ''} tabindex="${i === 0 ? 0 : -1}" aria-label="${escapeHTML(label)}" style="background:${heatSwatch(level)}"></button>`;}).join('')}</div></div></div><div class="heat-foot"><p id="${offset ? 'heat-reading-' + offset : 'heat-reading'}" class="muted tiny heat-reading">${AieyesI18n.t("拖选查看区间明细，点击查看单日")}</p><div class="heat-legend" aria-label="${AieyesI18n.t("用量由少到多")}">${AieyesI18n.t("零{0}多", [0, 1, 2, 3, 4].map((n) => `<i data-heat-level="${n}" style="background:${heatSwatch(n)}"></i>`).join(''))}</div></div>`;
 }
 
 let heatTooltipEl = null, heatTooltipHideTimer = 0, heatPointerActive = false;
@@ -170,7 +171,68 @@ document.addEventListener('keydown', (event) => {if (event.key === 'Escape') hid
 function bindAnalysis() {
   hideHeatTooltip(true);
   document.querySelectorAll('[data-trend-model]').forEach((b) => {b.setAttribute('aria-pressed', String(!hiddenTrendModels.has(b.dataset.trendModel)));b.onclick = () => {const name = b.dataset.trendModel;hiddenTrendModels.has(name) ? hiddenTrendModels.delete(name) : hiddenTrendModels.add(name);b.setAttribute('aria-pressed', String(!hiddenTrendModels.has(name)));trendData = null;drawTrend();};});
-  bindHeatCells(document);bindYearlyHeatmaps();bindDailyToggles();bindMoreDays();
+  bindHeatRange();bindHeatCells(document);bindYearlyHeatmaps();bindDailyToggles();bindMoreDays();
+}
+function bindHeatRange() {
+  const days = state.dashboard?.heatmap || [];
+  const card = document.querySelector('.heatmap, [data-heat-year]')?.closest('.card');
+  if (!card || !days.length || card.querySelector('.heat-range')) return;
+  const tools = document.createElement('div');
+  tools.className = 'heat-range';
+  tools.innerHTML = `<button type="button">${AieyesI18n.t("选择日期范围")}</button><div class="actions" hidden><input type="date" aria-label="${AieyesI18n.t("开始日期")}"> – <input type="date" aria-label="${AieyesI18n.t("结束日期")}"><output></output><button>${AieyesI18n.t("应用日期")}</button><button>${AieyesI18n.t("查看区间明细")}</button><button>${AieyesI18n.t("取消")}</button></div>`;
+  card.append(tools);
+  const [first,last]=tools.querySelectorAll('input'), [start,apply,detail,cancel]=tools.querySelectorAll('button'), panel=tools.querySelector('div');
+  const sync=()=>{
+    const a=first.value,b=last.value;
+    const selected=days.filter(d=>d.key>=a && d.key<=b);
+    const cells=card.querySelectorAll('[data-heat-day]');
+    detail.disabled=apply.disabled=!selected.length || !first.validity.valid || !last.validity.valid;
+    cells.forEach(c=>{const key=days[Number(c.dataset.heatDay)]?.key;c.classList.toggle('in-range',!panel.hidden && key>=a && key<=b);});
+    tools.querySelector('output').textContent=apply.disabled ? '—' : AieyesI18n.t("{0} 天 · {1} 天无记录 · {2} 天零用量",selected.length,selected.filter(d=>d.events===0).length,selected.filter(d=>d.events>0 && d.total===0).length)+' · '+compact(selected.reduce((n,d)=>n+d.total,0))+' Token';
+  };
+  for (const input of [first,last]) {input.min=days[0].key;input.max=days.at(-1).key;input.onchange=sync;}
+  start.onclick=()=>{first.value=days[Math.max(0,days.length-7)].key;last.value=days.at(-1).key;panel.hidden=false;start.hidden=true;sync();};
+  cancel.onclick=()=>{panel.hidden=true;start.hidden=false;sync();};
+  apply.onclick=()=>changeFilters({dateRange:{kind:'custom',start:first.value,end:last.value}});
+  detail.onclick=()=>{
+    if (detail.disabled) return;
+    hideHeatTooltip(true);
+    const a=first.value,b=last.value;
+    const day=sumHeatUsage(days.filter(d=>d.key>=a && d.key<=b),a+' – '+b);
+    const source=state.dashboard.heatmapDayModels?.length ? state.dashboard.heatmapDayModels : (state.dashboard.dayModels || []);
+    const grouped=new Map();
+    for (const row of source) {
+      if (row.day<a || row.day>b || !(row.usage?.total>0)) continue;
+      if (!grouped.has(row.model)) grouped.set(row.model,[]);
+      grouped.get(row.model).push(row.usage);
+    }
+    const models=Array.from(grouped,([model,rows])=>({model,usage:sumHeatUsage(rows,model)}));
+    showUsageDay(day,-1,state.cost,{models,apply:()=>changeFilters({dateRange:{kind:'custom',start:a,end:b}})});
+  };
+  let anchor=null, dragging=false;
+  card.addEventListener('pointerdown',event=>{
+    const cell=event.target.closest('[data-heat-day]');
+    if (!cell || event.button!==0) return;
+    dragging=false;anchor=Number(cell.dataset.heatDay);
+    if (!panel.hidden) {first.value=last.value=days[anchor].key;sync();}
+  });
+  card.addEventListener('pointerover',event=>{
+    const cell=event.target.closest('[data-heat-day]');
+    if (anchor==null || !cell || !(event.buttons&1)) return;
+    const end=Number(cell.dataset.heatDay);
+    if (end===anchor && panel.hidden) return;
+    dragging=true;hideHeatTooltip(true);
+    panel.hidden=false;start.hidden=true;
+    first.value=days[Math.min(anchor,end)].key;last.value=days[Math.max(anchor,end)].key;sync();
+  });
+  card.addEventListener('pointerup',()=>{
+    heatPointerActive=false;
+    anchor=null;
+    if (dragging) {dragging=false;detail.click();}
+  });
+  card.addEventListener('pointercancel',()=>{heatPointerActive=false;anchor=null;dragging=false;});
+  card.addEventListener('click',e=>{if (!panel.hidden && e.target.closest('[data-heat-day]')) e.stopPropagation();},true);
+  card.addEventListener('toggle',()=>{if(!panel.hidden)queueMicrotask(sync);},true);
 }
 function bindHeatCells(root) {
   const cells = [...root.querySelectorAll('[data-heat-day]')];
@@ -199,7 +261,7 @@ function bindHeatCells(root) {
     cell.onpointerenter = () => {
       updateReading();
       const day = dayOf();
-      if (day) showHeatTooltip(cell, day);
+      if (day && !heatPointerActive) showHeatTooltip(cell, day);
     };
     cell.onfocus = () => {
       if (heatPointerActive) {heatPointerActive = false;delete cell.dataset.heatKbd;}
@@ -239,13 +301,24 @@ function dayDetailPlainText(day, models) {
   }
   return lines.join('\n');
 }
-function showUsageDay(day, dayIndex = -1, metricCost = state.cost) {
+function sumHeatUsage(rows,key) {
+  const result={key,events:0,total:0,pricedTokens:0,cost:0,tokens:{input:0,output:0,cacheRead:0,cacheWrite:0}};
+  for (const row of rows) {
+    for (const k of ['events','total','pricedTokens','cost']) result[k]+=row[k] || 0;
+    for (const k of Object.keys(result.tokens)) result.tokens[k]+=row.tokens?.[k] || 0;
+    if (hasNativeCredits(row)) result.nativeCredits=row.nativeCredits;
+  }
+  return result;
+}
+function showUsageDay(day, dayIndex = -1, metricCost = state.cost, range = null) {
   if (!day) return;
   if (state.estimateBusy) {notify(day.key + " · " + exactUsage(day));return;}
   const allDays = state.dashboard?.heatmap ?? [];
   const idx = dayIndex >= 0 ? dayIndex : allDays.findIndex((d) => d.key === day.key);
   const hasPrev = idx > 0, hasNext = idx >= 0 && idx < allDays.length - 1;
-  const models = heatDayModels(day.key, metricCost);
+  const models = range ? [...range.models].sort((a,b) =>
+    (metricCost ? b.usage.cost-a.usage.cost : b.usage.total-a.usage.total) || a.model.localeCompare(b.model)
+  ) : heatDayModels(day.key, metricCost);
   const canToggleMetric = models.length > 1 && models.some((m) => equivalentCostAvailable(m.usage) && m.usage.cost > 0);
   const sumMetric = models.reduce((acc, m) => acc + (metricCost ? m.usage.cost : m.usage.total), 0);
   const tokenParts = tokenPartSpecs(day.tokens, true);
@@ -266,9 +339,9 @@ function showUsageDay(day, dayIndex = -1, metricCost = state.cost) {
       <div class="day-model-metrics"><span title="${m.usage.total.toLocaleString(AieyesI18n.locale)} Token">${compact(m.usage.total)} Token</span><span title="${escapeHTML(costTitle)}">${escapeHTML(costLabel)}</span><span>${AieyesI18n.t("命中率 {0}", pct(cacheRate(m.usage.tokens)))}</span></div>
       <div class="day-model-sub">${AieyesI18n.t("普通输入 {0} · 输出 {1} · 缓存读取 {2} · 缓存写入 {3}", compact(m.usage.tokens?.input || 0), compact(m.usage.tokens?.output || 0), compact(m.usage.tokens?.cacheRead || 0), compact(m.usage.tokens?.cacheWrite || 0))}</div>
     </div>`;
-  }).join('')}</div>` : `<p class="muted day-detail-empty">${day.total > 0 ? AieyesI18n.t("当日暂无按模型拆分的明细") : AieyesI18n.t("当日暂无用量记录")}</p>`;
+  }).join('')}</div>` : `<p class="muted day-detail-empty">${range ? (day.total > 0 ? AieyesI18n.t("所选区间暂无按模型拆分的明细") : AieyesI18n.t("所选区间暂无用量记录")) : (day.total > 0 ? AieyesI18n.t("当日暂无按模型拆分的明细") : AieyesI18n.t("当日暂无用量记录"))}</p>`;
 
-  const nav = `<div class="day-detail-toolbar"><div class="day-detail-nav"><button type="button" id="day-detail-prev"${hasPrev ? '' : ' disabled'} aria-label="${AieyesI18n.t("前一天")}">${uiIcon('left')} ${AieyesI18n.t("前一天")}</button><button type="button" id="day-detail-next"${hasNext ? '' : ' disabled'} aria-label="${AieyesI18n.t("后一天")}">${AieyesI18n.t("后一天")} ${uiIcon('right')}</button></div><button type="button" id="day-detail-copy">${AieyesI18n.t("复制明细")}</button></div>`;
+  const nav = range ? `<div class="day-detail-toolbar"><button type="button" id="day-detail-apply">${AieyesI18n.t("应用日期")}</button><button type="button" id="day-detail-copy">${AieyesI18n.t("复制明细")}</button></div>` : `<div class="day-detail-toolbar"><div class="day-detail-nav"><button type="button" id="day-detail-prev"${hasPrev ? '' : ' disabled'} aria-label="${AieyesI18n.t("前一天")}">${uiIcon('left')} ${AieyesI18n.t("前一天")}</button><button type="button" id="day-detail-next"${hasNext ? '' : ' disabled'} aria-label="${AieyesI18n.t("后一天")}">${AieyesI18n.t("后一天")} ${uiIcon('right')}</button></div><button type="button" id="day-detail-copy">${AieyesI18n.t("复制明细")}</button></div>`;
   const kpi = `<div class="day-detail-kpi">
     <div class="day-kpi-tile"><span>${AieyesI18n.t("总 Token")}</span><strong>${compact(day.total)}</strong><small>${day.total.toLocaleString(AieyesI18n.locale)} Token</small></div>
     <div class="day-kpi-tile"><span>${AieyesI18n.t("API 等价成本")}</span><strong>${equivalentCostAvailable(day) ? money(day.cost) : '—'}</strong><small>${equivalentCostAvailable(day) ? day.cost.toFixed(6) + ' USD' : AieyesI18n.t("暂无可用定价")}</small></div>
@@ -280,15 +353,16 @@ function showUsageDay(day, dayIndex = -1, metricCost = state.cost) {
     <section class="day-detail-section"><div class="day-detail-section-head"><h3>${AieyesI18n.t("模型占比")}${models.length ? ` <small>${AieyesI18n.t("共 {0} 个模型", models.length)}</small>` : ''}</h3>${metricSwitch}</div>${modelStackBar}${modelList}</section>
     <p class="muted tiny day-detail-note">${AieyesI18n.t("按当前已应用来源、账户和模型筛选。缺价时成本仅含已计价部分。")}</p>`;
 
-  const dialog = quotaDialog(`${day.key} · ${heatWeekdayShort(day.key)}`, body, 'day-detail');
+  const dialog = quotaDialog(range ? day.key : `${day.key} · ${heatWeekdayShort(day.key)}`, body, 'day-detail');
+  if (range) dialog.querySelector('#day-detail-apply').onclick=()=>{dialog.close();range.apply();};
   if (hasPrev) dialog.querySelector('#day-detail-prev').onclick = () => showUsageDay(allDays[idx - 1], idx - 1, metricCost);
   if (hasNext) dialog.querySelector('#day-detail-next').onclick = () => showUsageDay(allDays[idx + 1], idx + 1, metricCost);
   dialog.querySelector('#day-detail-copy').onclick = () => {
     const text = dayDetailPlainText(day, models);
-    navigator.clipboard?.writeText(text).then(() => notify(AieyesI18n.t("已复制当日明细"))).catch(() => notify(AieyesI18n.t("复制失败"), 'error'));
+    navigator.clipboard?.writeText(text).then(() => notify(range ? AieyesI18n.t("已复制区间明细") : AieyesI18n.t("已复制当日明细"))).catch(() => notify(AieyesI18n.t("复制失败"), 'error'));
   };
   dialog.querySelectorAll('[data-day-metric]').forEach((btn) => {
-    btn.onclick = () => showUsageDay(day, idx, btn.dataset.dayMetric === 'true');
+    btn.onclick = () => showUsageDay(day, idx, btn.dataset.dayMetric === 'true', range);
   });
 }
 
@@ -342,6 +416,10 @@ function renderModelHealth(report = {}) {
     <div class="card"><h2>${AieyesI18n.t("输出速度")} · tok/s</h2><div id="health-speed"></div></div>
     <div class="card"><h2>${AieyesI18n.t("首个 Token 等待时间")} · TTFT (s)</h2><div id="health-ttft"></div></div>
     ${visible.some(r => r.throughput) ? `<div class="card"><h2>${AieyesI18n.t("含等待速度")} · tok/s</h2><div id="health-throughput"></div></div>` : ''}`;
+  if (!visible.some(r=>r.speed || r.ttft || r.throughput)) {
+    const legend=document.querySelector('.health-legend');
+    legend.textContent=AieyesI18n.t("需要有效的输出时长或首个 Token 时间记录，缺失计时不会按零计算。");
+  }
   bindAnalysisSwitch();
   $('#health-agent').onchange = e => {healthView.agent = e.target.value; healthView.model = null; renderAnalysis();};
   $('#health-model').onchange = e => {healthView.model = e.target.value; renderAnalysis();};
@@ -378,7 +456,7 @@ function healthPlot(root, days, rows, metric) {
     const digits = axis ? tickDigits : metric === 'ttft' && value < 1 ? 2 : 1;
     return value.toLocaleString(AieyesI18n.locale, {minimumFractionDigits: digits, maximumFractionDigits: digits});
   };
-  const x = i => i * 1000 / (days.length - 1), y = v => 192 - 184 * ((Math.max(bottom, Math.min(v,top)) - bottom) / span);
+  const x = i => i * 1000 / Math.max(1,days.length - 1), y = v => 192 - 184 * ((Math.max(bottom, Math.min(v,top)) - bottom) / span);
   const line = (a,b,key) => `<line x1="${x(a.index)}" x2="${x(b.index)}" y1="${y(a.s[key])}" y2="${y(b.s[key])}" data-stat="${key}" stroke="currentColor" stroke-opacity="${key === 'mean' ? 0.64 : 1}" stroke-width="${key === 'p50' ? 2.6 : 1}" ${b.index-a.index>1 ? 'stroke-dasharray="4 4"' : ''}/>`;
   let svg = '';
   for (const [model, points] of series) {
@@ -405,10 +483,23 @@ function healthPlot(root, days, rows, metric) {
   }
   root.innerHTML = `<div class="health-grid"><div class="health-scale">${[1,.75,.5,.25,0].map(f => `<span>${fmt(tick(f),true)}</span>`).join('')}</div>
     <div><svg tabindex="0" aria-label="${metric === 'ttft' ? 'TTFT (s)' : 'tok/s'}" viewBox="0 0 1000 200" preserveAspectRatio="none">${[0,.25,.5,.75,1].map(f => `<line x2="1000" y1="${y(tick(f))}" y2="${y(tick(f))}" stroke="var(--border)"/>`).join('')}${svg}<line data-guide visibility="hidden" y2="200" stroke="var(--muted)"/></svg>
-    <div class="health-axis">${[0,6,12,18,24,29].map(i => `<span style="left:${x(i)/10}%">${days[i].slice(5)}</span>`).join('')}</div></div></div>`;
+    <div class="health-axis">${[0,6,12,18,24,29].filter(i=>days[i]).map(i => `<span style="left:${x(i)/10}%">${days[i].slice(5)}</span>`).join('')}</div></div></div>`;
   const plot = root.querySelector('svg'), guide = root.querySelector('[data-guide]');
+  const readout=document.createElement('div');
+  readout.className='health-reading muted';
+  root.prepend(readout);
+  root.showHealthDay=i=>{
+    selected=i;
+    guide.setAttribute('visibility','visible');
+    guide.setAttribute('x1',x(i));guide.setAttribute('x2',x(i));
+    const values=rows.filter(r=>r.day===days[i] && r[metric]).map(r=>modelName(r.model)+' '+fmt(r[metric].p50)+(metric==='ttft'?' s':' tok/s'));
+    readout.innerHTML='<span>'+escapeHTML(days[i])+'</span><b>P50</b><strong>'+escapeHTML(values.join(' · ') || '—')+'</strong>';
+  };
+  const latest=days.findLastIndex(day=>rows.some(r=>r.day===day && (r.speed || r.ttft || r.throughput)));
+  if (latest>=0) {root.showHealthDay(latest);guide.setAttribute('visibility','hidden');}
   function show(i, pointerY) {
     selected = Math.min(days.length-1, Math.max(0, i));
+    document.querySelectorAll('#health-speed,#health-ttft,#health-throughput').forEach(node=>node.showHealthDay?.(selected));
     const box = plot.getBoundingClientRect();
     const left = box.left + x(selected) * box.width / 1000;
     const topY = pointerY ?? box.top + box.height / 2;

@@ -1184,3 +1184,56 @@ body:not([data-platform=windows]):not([data-platform=linux]) .font-notice { disp
   .switch-pane-machines { padding-inline-end:0; border-inline-end:0; padding-bottom:12px; border-bottom:1px solid var(--account-sub-divider); }
 }
 }
+
+@layer overrides {
+#settings-search-modal { box-sizing:border-box; width:min(500px,92vw); padding:14px; background:var(--solid); color:var(--ink); border:1px solid var(--border); border-radius:var(--radius-card); box-shadow:var(--shadow-xs); }
+#settings-search-modal input { flex:1; min-width:0; }
+#quick-results { display:grid; max-height:55vh; overflow:auto; gap:4px; }
+#quick-results:not(:empty) { padding-top:10px; }
+#quick-results button { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; text-align:left; border:0; box-shadow:none; background:transparent; }
+#quick-results small { color:var(--muted); }
+#quick-results button:is([aria-selected=true],:hover) { background:var(--control-tint); color:var(--accent-text); }
+.channel-progress { display:flex; gap:6px; padding:0; list-style:none; color:var(--muted); font-size:var(--font-secondary); }
+.channel-progress li { flex:1; padding:8px; background:var(--soft); border-radius:var(--radius-control); }
+/* Keep comparable figures on a common baseline, including in the narrow shell. */
+.wake-pairs, #interaction-capabilities {overflow:auto}
+:is(.wake-pairs,#interaction-capabilities) table {
+  width:100%;font-size:var(--font-body);font-variant-numeric:tabular-nums;border-spacing:0;color:var(--ink)
+}
+:is(.wake-pairs,#interaction-capabilities) thead {background:var(--solid)}
+:is(.wake-pairs,#interaction-capabilities) :is(th,td) {
+  text-align:left;padding:12px 10px;border-bottom:1px solid var(--border);vertical-align:middle
+}
+:is(.wake-pairs,#interaction-capabilities) th {font-size:var(--font-secondary);font-weight:600}
+:is(.wake-pairs,#interaction-capabilities) tbody tr:hover {background:var(--soft)}
+.heat-range {margin-top:12px}
+.heat-range .actions {flex-wrap:wrap;gap:10px;padding:12px;background:var(--soft);border-radius:var(--radius-control)}
+.heat-range [hidden] {display:none}
+.heat-range output {font-size:var(--font-body);font-weight:600;line-height:1.6;font-variant-numeric:tabular-nums}
+.heat-range .actions button:first-of-type {margin-inline-start:auto}
+.heat-range button,.heat-range input {min-height:var(--control-md)}
+[data-heat-day].in-range {outline:2px solid var(--accent);outline-offset:1px}
+.health-reading {display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 14px;margin:8px 0;background:var(--soft);border-radius:var(--radius-control);font-variant-numeric:tabular-nums;color:var(--ink);font-size:var(--font-body)}
+.health-reading strong {margin-inline-start:auto;font-size:var(--font-section);overflow-wrap:anywhere}
+.health-reading b {color:var(--accent-text)}
+.health-reading:empty {display:none}
+#wake-day summary,.wake-pairs summary {cursor:pointer;font-size:var(--font-body);font-weight:600;padding-block:6px}
+#wake-day > div {min-width:0}
+#wake-day small {display:block;font-size:var(--font-secondary);color:var(--muted);font-weight:400}
+.wake-grid {overflow:auto}
+.wake-grid table {border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+.wake-grid :is(td,th) {padding:10px;text-align:center;border-block-end:1px solid var(--border);white-space:nowrap}
+.wake-grid th:first-child {width:45%;min-width:140px;white-space:normal;text-align:left;overflow-wrap:anywhere}
+.wake-grid thead {background:var(--soft);font-size:var(--font-section)}
+.wake-grid thead small {color:var(--warn)}
+.run-state {display:inline-flex;align-items:center;gap:8px;background:var(--soft);border-radius:var(--radius-control);padding:5px 9px;font-size:var(--font-secondary);font-weight:500}
+.run-state[data-status=success] {background:color-mix(in srgb,var(--ok) 12%,transparent)}
+.run-state[data-status=plan] {background:color-mix(in srgb,var(--accent) 12%,transparent)}
+.run-state[data-status=missing],.run-state:is([data-status=failed],[data-status=timeout]),#wake-overlap strong {font-style:normal;font-weight:600;color:var(--warn)}
+#wake-overlap:not(:empty) {padding:12px;background:var(--soft);border-radius:var(--radius-card);display:grid;gap:12px;font-variant-numeric:tabular-nums}
+.wake-interval {display:flex;flex-wrap:wrap;align-items:center;gap:14px}
+.wake-interval div {flex:1 1 150px;background:var(--border);border-radius:var(--radius-control)}
+.wake-interval i {display:block;position:relative;border-radius:var(--radius-control);background:var(--accent);height:10px}
+.wake-interval:nth-child(odd) i {background:var(--ok)}
+#wake-overlap strong {background:var(--solid);padding:9px;border-inline-start:3px solid var(--warn)}
+}

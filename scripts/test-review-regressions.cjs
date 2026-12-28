@@ -101,7 +101,7 @@ async function verify(page, url) {
 
   await page.setViewportSize({width:640, height:440});
   await open('appearance');
-  const search = page.locator('#settings-search');
+  const search = page.locator('#settings-search-modal input, #settings-search');
   await search.fill('刷新');
   await search.press('ArrowDown');
   await page.keyboard.press('Escape');
@@ -258,7 +258,7 @@ async function verifyAuditFixes(page, url) {
   for (const [word, selector] of [['我的桌宠','#pet-library'], ['数码兽','#digimon-settings'], ['导入桌宠','#pet-import-input'], ['导入并使用','#pet-import-input']]) {
     // Results can open pages without their own search box; the sidebar entry brings it back.
     if (!await page.locator('#settings-search').count()) await page.locator('#sidebar-settings-search').click();
-    await page.fill('#settings-search', word);
+    await page.fill('#settings-search-modal input, #settings-search', word);
     await page.locator('[data-settings-result]').first().click();
     await page.waitForFunction(selector => document.querySelector(selector)?.contains(document.activeElement), selector);
   }

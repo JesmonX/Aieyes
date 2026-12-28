@@ -79,7 +79,10 @@ async function modelChecks() {
     await frame.evaluate(() => AieyesApp.openSettings({ accountKey: 'codex:codex' }));await frame.locator('#account-name').fill('Browser account');await frame.locator('#account-name').blur();
     await page.waitForFunction(() => PreviewHost.model.data.settings.accounts.find(a => a.id === 'codex').name === 'Browser account');
     await frame.evaluate(() => AieyesApp.openSettings({ category: 'prices' }));await frame.locator('[data-price="test-model"]').click();await frame.locator('#field-name').fill('Browser model');
-    await frame.locator('#editor-form button[type=submit]').click();await frame.locator('#editor').waitFor({ state: 'hidden' });assert.notEqual(await page.evaluate(() => PreviewHost.model.data.prices[0].name), 'Browser model', 'an edit to a saved price stays staged');await frame.locator('[data-price-row="test-model"].price-edited').waitFor();await frame.locator('#reprice').click();await page.waitForFunction(() => PreviewHost.model.data.prices[0].name === 'Browser model');assert.equal(await page.evaluate(() => PreviewHost.model.data.prices.length), 2);
+    await frame.locator('#editor-form button[type=submit]').click();await frame.locator('#editor').waitFor({ state: 'hidden' });assert.notEqual(await page.evaluate(() => PreviewHost.model.data.prices[0].name), 'Browser model', 'an edit to a saved price stays staged');await frame.locator('[data-price-row="test-model"].price-edited').waitFor();
+    await frame.locator('.price-diff summary').click();
+    assert.match(await frame.locator('.price-diff').innerText(), /→ Browser model/);
+    await frame.locator('#reprice').click();await page.waitForFunction(() => PreviewHost.model.data.prices[0].name === 'Browser model');assert.equal(await page.evaluate(() => PreviewHost.model.data.prices.length), 2);
     await frame.locator('#reference-prices').click();await frame.waitForFunction(() => document.querySelector('#message').textContent.includes('已自动匹配'));assert(!/TypeError|ReferenceError/.test(await frame.locator('body').innerText()));
     await frame.evaluate(() => AieyesApp.openSettings({ category: 'wakeups' }));await frame.locator('[data-wake-action=edit]').first().click();await frame.locator('#field-name').fill('Browser wakeup');
     await frame.locator('#editor-form button[type=submit]').click();await frame.locator('#editor').waitFor({ state: 'hidden' });assert.equal(await page.evaluate(() => PreviewHost.model.data.wakeups[0].task.name), 'Browser wakeup');
@@ -113,8 +116,23 @@ async function modelChecks() {
         await frame.waitForTimeout(80);assert(!/TypeError|ReferenceError|Unhandled preview call|Unexpected call:/.test(await frame.locator('body').innerText()), JSON.stringify(target));
       }
       await openGuide(frame);await frame.waitForFunction(() => Boolean(document.querySelector('.setup-guide')));assert(!/TypeError|ReferenceError/.test(await frame.locator('body').innerText()));
-      await frame.evaluate(() => AieyesApp.navigatePage('analysis'));await frame.locator('#days').selectOption('7');await frame.waitForFunction(() => state.appliedFilters.days === 7 && !state.dashboardPending);
+      await frame.evaluate(() => AieyesApp.navigatePage('analysis'));
+      await frame.locator('#days').selectOption('1');
+      await frame.waitForFunction(() => state.appliedFilters.days === 1 && !state.dashboardPending);
+      assert.match(await frame.locator('.chart-row').innerText(), /今日模型分布/);
+      await frame.locator('#model-rank').click();
+      assert(await frame.locator('.ranked .rank-bar').first().isVisible());
+      assert(await frame.locator('.ranked .donut').isHidden());
+      await frame.locator('#days').selectOption('7');await frame.waitForFunction(() => state.appliedFilters.days === 7 && !state.dashboardPending);
       assert.equal(await frame.evaluate(() => state.dashboard.trendDays.length), 7);
+      assert(await frame.locator('.ranked .rank-bar').first().isVisible());
+      assert.doesNotMatch(await frame.locator('.chart-row').innerText(), /今日模型分布/);
+      await frame.locator('#model-rank').click();
+      await frame.locator('#sidebar-settings-search').click();
+      assert(await frame.locator('#quick-results button').count() >= 3);
+      await frame.locator('#settings-search-modal input').fill('额度');
+      assert.match(await frame.locator('#quick-results').innerText(), /300 秒/);
+      await page.keyboard.press('Escape');
       await page.locator('#failure').selectOption('query');await frame.locator('#days').selectOption('30');await frame.waitForFunction(() => state.dashboardError.includes('模拟查询失败'));
       await page.locator('#failure').selectOption('none');await frame.locator('#days').selectOption('7');await frame.waitForFunction(() => !state.dashboardError && !state.dashboardPending);
       await frame.evaluate(() => AieyesApp.navigatePage('servers'));await page.screenshot({ path: path.join(output, `${platform}-servers.png`) });

@@ -57,11 +57,27 @@ struct SamplingManagementView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(L("采样在后台持续进行，点击“结束采样”停止。")).font(AppFont.secondary).foregroundStyle(.secondary)
             if model.runningEstimates.isEmpty { Text(L("当前没有进行中的采样")).foregroundStyle(.secondary) }
-            ForEach(model.runningEstimates, id: \.recordKey) { estimate in
+            let groups = Dictionary(grouping: model.runningEstimates, by: \.accountKey)
+            ForEach(groups.keys.sorted(), id: \.self) { key in
+                Label(model.settings.accounts.first { $0.key == key }?.name ?? key, systemImage:"person.crop.circle").font(AppFont.section).padding(.top,8)
+                ForEach(groups[key] ?? [], id: \.recordKey) { estimate in
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text(model.settings.accounts.first { $0.key == estimate.accountKey }?.name ?? estimate.accountKey).font(AppFont.section)
-                        Spacer(); Text(estimate.statusLabel).foregroundStyle(estimate.status == "pending" ? Palette.warn : Palette.ok)
+                        Text(estimate.kind == "credits" ? "Credits" : L("订阅额度")).font(AppFont.section)
+                        Spacer(); Text(estimate.statusLabel).stateLabel(estimate.status == "pending" ? Palette.warn : Palette.ok)
+                    }
+                    DisclosureGroup(L("采样依据")) {
+                        VStack(alignment:.leading,spacing:10) {
+                            LabeledContent(L("最近检查点"), value: estimate.checkpointAt > 0 ? Format.date(estimate.checkpointAt) : "—")
+                            ForEach(Array((estimate.checkpointWindows ?? []).enumerated()),id:\.offset) { _, window in
+                                LabeledContent(window.name + " · " + L("剩余")) {
+                                    Text(String(format:"%.1f%%",max(0,100-window.usedPercent))).font(AppFont.section)
+                                }
+                            }
+                            if let credits = estimate.consumedCredits { LabeledContent("Credits",value:L("已消耗 {0}",credits.formatted())) }
+                            Label(estimate.hasValue ? L("已有估值") : L("尚无估值"),systemImage:estimate.hasValue ? "checkmark.circle" : "clock")
+                            if let reason = estimate.calculationIssue ?? estimate.rollingExcludedReason { Text(L(reason)) }
+                        }.font(AppFont.body).monospacedDigit().readingBlock()
                     }
                     Text(L(estimate.calculationNote)).font(AppFont.secondary)
                     if !estimate.reason.isEmpty { Text(L(estimate.reason)).foregroundStyle(Palette.warn) }
@@ -72,10 +88,11 @@ struct SamplingManagementView: View {
                     HStack {
                         Button(L("查看与管理")) { Task { await model.openEstimate(estimate) } }
                         Spacer()
-                        Button(L("结束采样")) { Task { _ = await model.performEstimate("stop", accountKey: estimate.accountKey, params: ["id": estimate.id], credits: estimate.kind == "credits") } }
+                        Button(estimate.kind == "credits" ? L("结束 Credits 采样") : L("结束额度采样")) { Task { _ = await model.performEstimate("stop", accountKey: estimate.accountKey, params: ["id": estimate.id], credits: estimate.kind == "credits") } }
                             .disabled(model.estimateBusy.contains(estimate.accountKey))
                     }
                 }.padding(12).background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: DesignTokens.radiusOverlay))
+                }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -327,9 +344,18 @@ struct QuotaOrderView: View {
     @State private var error: String?
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     private var current: [String] { model.dashboard.quotaOrder ?? model.quotaAccounts.map(\.key) }
+    private var ringSource: String? {
+        let quotas = model.menuDashboard.quotas.sorted {
+            (keys.firstIndex(of: $0.id) ?? Int.max) < (keys.firstIndex(of: $1.id) ?? Int.max)
+        }
+        guard let source = MenuRingSnapshot.source(settings: model.settings, quotas: quotas),
+              let item = QuotaRingModel.items(source, accessory: true).first, item.kind != .empty else { return nil }
+        return source.id
+    }
     private var listHeight: CGFloat { CGFloat(keys.count) * 36 + 8 }
     var body: some View {
-        let _ = interfaceLanguage;
+        let _ = interfaceLanguage
+        let source = ringSource
         VStack(alignment: .leading, spacing: 10) {
             Text(L("拖动账户或使用上下按钮排序，应用于所有额度面板。")).font(AppFont.secondary).foregroundStyle(.secondary)
             if keys.isEmpty { Text(L("尚无可显示额度的账户")).foregroundStyle(.secondary) }
@@ -339,7 +365,8 @@ struct QuotaOrderView: View {
                         HStack {
                             Image(systemName: "line.3.horizontal").foregroundStyle(.secondary)
                             ProviderMark(provider: key.components(separatedBy: ":").first ?? "custom")
-                            Text(model.settings.accounts.first { $0.key == key }?.name ?? key)
+                            Text(model.settings.accounts.first { $0.key == key }?.name ?? key).lineLimit(1).truncationMode(.middle)
+                            if key == source { Label(L("圆环来源"),systemImage:"circle.dotted").stateLabel(Palette.accent) }
                             Spacer()
                             Button { move(key, -1) } label: { Image(systemName: "arrow.up") }.disabled(keys.first == key).accessibilityLabel(L("上移账户"))
                             Button { move(key, 1) } label: { Image(systemName: "arrow.down") }.disabled(keys.last == key).accessibilityLabel(L("下移账户"))
@@ -399,10 +426,11 @@ struct PanelAccountsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         ProviderIdentity(provider: provider).font(AppFont.section)
-                        Text(L("· {0} 个" , members(provider).reduce(0) { $0 + (selected[$1]?.count ?? 0) })).font(AppFont.secondary).foregroundStyle(.secondary)
+                        Text("\(members(provider).reduce(0) { $0 + (selected[$1]?.count ?? 0) }) / \(accounts.filter { CoreContract.sameAgent($0.provider, provider) }.count)").font(AppFont.secondary).foregroundStyle(.secondary)
                         Spacer()
-                        if members(provider).allSatisfy({ automatic.contains($0) }) { Text(L("自动选择")).font(AppFont.secondary).foregroundStyle(.secondary) }
+                        if members(provider).allSatisfy({ automatic.contains($0) }) { Label(L("自动选择"),systemImage:"sparkles").stateLabel(Palette.ok) }
                         else {
+                            Label(L("手动选择"),systemImage:"checklist").stateLabel(Palette.accent)
                             Button(L("恢复自动选择")) {
                                 let defaults = PanelAccountPreference.selections("{}", accounts: candidates, order: order)
                                 var selection = selected, auto = automatic

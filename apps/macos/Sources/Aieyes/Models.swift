@@ -1417,11 +1417,22 @@ struct EstimateSegment: Codable, Equatable {
     var startedAt: Double, endedAt: Double, fivePercent: Double, weeklyPercent: Double?, cost: Double
 }
 struct NetworkSite: Codable, Equatable { var url: String, latencyMs: Double?, error: String? }
+extension NetworkSite {
+    var host: String { URLComponents(string:url)?.host ?? "—" }
+    var reading: String {
+        if let latencyMs { return String(Int(latencyMs)) + " ms" }
+        let message = error?.lowercased() ?? ""
+        if ["timeout","timed out","超时"].contains(where:message.contains) { return L("连接超时") }
+        if ["dns","resolve","解析"].contains(where:message.contains) { return L("域名解析失败") }
+        if ["tls","certificate","证书"].contains(where:message.contains) { return L("证书或 TLS 错误") }
+        return L("连接失败")
+    }
+}
 struct NetworkTest: Codable, Equatable {
     var testedAt: Double, mode: String, averageMs: Double?, status: String, sites: [NetworkSite]
     /// "Direct · Latency 73 ms": the connection mode in words, then the measured average.
     var label: String { status == "unstable" ? L("连接不稳定") : status == "failed" ? L("连接失败") : L("{0} · 延迟 {1} ms", mode == "direct" ? L("直连") : mode == "system" ? L("系统代理") : L("代理"), String(Int(averageMs ?? 0))) }
-    var detail: String { sites.map { $0.url + " · " + ($0.latencyMs.map { String(Int($0)) + " ms" } ?? $0.error.map { L($0) } ?? L("失败")) }.joined(separator: "\n") + L("\n测试于 ") + Format.date(testedAt) }
+    var detail: String { sites.map { $0.host + " · " + $0.reading }.joined(separator: "\n") + L("\n测试于 ") + Format.date(testedAt) }
 }
 
 enum EstimatePresentation {

@@ -72,5 +72,14 @@
     const byTitle = row => [row.title, AieyesI18n.t(row.title)].some(s => s.toLowerCase().includes(needle));
     return [...agents, ...matches.filter(byTitle), ...matches.filter(row => !byTitle(row))];
   };
-  window.AieyesSettingsIndex = { generalPageKeys, generalPageTitle, categoryTitle, pagePath, available, entries, search };
+  function resultDetail(row) {
+    const path = pagePath(row.category, row.page);
+    const surface = { '面板额度样式':'panel', '主窗口额度样式':'detail' }[row.title];
+    const seconds = state.settings?.refreshSeconds;
+    let value = '';
+    if (surface) value = AieyesI18n.t(({card:"卡片", dial:"表盘", tile:"小卡"})[window.AieyesQuotaRings?.style(surface)] ?? '');
+    if (row.title === '额度查询' && Number.isFinite(seconds)) value = AieyesI18n.t("{0} 秒", seconds);
+    return value ? path + ' · ' + value : path;
+  }
+  window.AieyesSettingsIndex = { resultDetail, generalPageKeys, generalPageTitle, categoryTitle, pagePath, available, entries, search };
 })();

@@ -1661,7 +1661,7 @@ struct AccountFlowResult {
     func removalRequest(_ kind: String, id: String) -> RemovalRequest? {
         if kind == "host", let host = settings.hosts.first(where: { $0.id == id }) {
             let linked = settings.sources.filter { $0.hostId == id }.map(\.name)
-            return RemovalRequest(kind: kind, itemID: id, title: L("移除服务器「") + (host.name.isEmpty ? host.target : host.name) + "」？", explanation: linked.isEmpty ? L("历史用量会保留。确认后立即生效。") : L("以下 {0} 个数据源将暂停，并需要重新选择服务器。确认后立即生效。" , linked.count), affected: linked)
+            return RemovalRequest(kind: kind, itemID: id, title: L("移除服务器「") + (host.name.isEmpty ? host.target : host.name) + "」？", explanation: linked.isEmpty ? L("停止此服务器的采集与监控，保留历史用量。") : L("停止此服务器的采集与监控，保留历史用量。以下 {0} 个数据源将暂停，需重新选择服务器。", linked.count), affected: linked)
         }
         if kind == "source", let source = settings.sources.first(where: { $0.id == id }) {
             return RemovalRequest(kind: kind, itemID: id, title: L("移除数据源「") + source.displayName + "」？", explanation: L("已导入的历史用量会保留。以此来源查询额度的账户需要重新选择来源；确认后立即生效。"), affected: settings.accounts.filter { $0.quotaSourceId == id }.map(\.name))

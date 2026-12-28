@@ -150,16 +150,42 @@
     return (scene() !== 'ssh' ? `<p><strong>${AieyesI18n.t("本机：")}</strong>${AieyesI18n.t("检查应用代理及目录的独立代理。{0}", action(AieyesI18n.t("网络设置"), general('network')))}</p>` : '') + (scene() !== 'local' ? `<p><strong>${AieyesI18n.t("服务器：")}</strong>${AieyesI18n.t("在下方选择账户与机器，按需配置前置命令。")}</p><details class="setup-help" data-guide-help="network"><summary>${AieyesI18n.t("服务器代理配置示例")}</summary><p>${AieyesI18n.t("设置服务器可访问的代理地址：")}</p><pre class="setup-command"><code>export http_proxy=http://PROXY_HOST:PORT
 export https_proxy=http://PROXY_HOST:PORT</code></pre><p>${AieyesI18n.t("或加载已有代理脚本：")}</p><pre class="setup-command"><code>source /path/to/proxy</code></pre><p>${AieyesI18n.t("127.0.0.1 指服务器自身。应用代理不会自动传给远端；ProxyJump / ProxyCommand 仅用于 SSH 连接。前置命令用于账户授权、切换、额度查询和定时唤醒。")}</p></details>` : '');
   }
+  let goal='all';
+  function goalPicker(firstRun) {
+    const targets=[['all',AieyesI18n.t("全部")],['usage',AieyesI18n.t("用量记录")],['quota',AieyesI18n.t("账户额度")],['hosts',AieyesI18n.t("服务器资源")]];
+    const metric=(name,value,percent)=>'<div><span>'+name+'</span><strong>'+value+'</strong>'+(percent?'<progress value="'+percent+'" max="100"></progress>':'')+'</div>';
+    const samples={
+      usage:metric('Token','450K')+metric(AieyesI18n.t("API 等价成本"),'$15.43'),
+      quota:metric(`5h ${AieyesI18n.t("剩余")}`,'65%',65)+metric(`7d ${AieyesI18n.t("剩余")}`,'58%',58),
+      hosts:metric('CPU','42%',42)+metric(AieyesI18n.t("内存"),'25%',25)
+    };
+    const index=goal==='all'?'usage':goal;
+    const options=targets.map(([id,title])=>'<button type="button" data-setup-goal="'+id+'" aria-pressed="'+(id===goal)+'">'+e(title)+'</button>').join('');
+    const sample=firstRun?`<div class="setup-sample"><small>${AieyesI18n.t("示例数据")}</small>`+samples[index]+'</div>':'';
+    return '<div class="setup-target"><div class="actions">'+options+'</div>'+sample+'</div>';
+  }
   function render() {
     const previous = document.querySelector('.setup-guide') ? rememberView() : null;
     $('#title').textContent = AieyesI18n.t("配置向导");
-    const visible = cards().filter((c) => c.id !== 'hosts' || scene() !== 'local');
-    $('#content').innerHTML = `<div class="setup-guide"><section class="card setup-intro"><h2>${AieyesI18n.t("你想用 Aieyes 做什么？")}</h2><div class="setup-toolbar"><label class="setup-scene">${AieyesI18n.t("使用场景")}<select id="setup-scene">${[['local', AieyesI18n.t("仅本机")], ['ssh', AieyesI18n.t("仅 SSH 服务器")], ['mixed', AieyesI18n.t("本机与 SSH")]].map(([v, t]) => option(v, t, scene())).join('')}</select></label><button type="button" data-guide-recheck ${loading ? 'disabled' : ''}>${loading ? AieyesI18n.t("正在读取状态…") : AieyesI18n.t("重新读取状态")}</button><button type="button" data-guide-finish>${AieyesI18n.t("返回总览")}</button></div>${readErrors.length ? `<div class="setup-read-error" role="status">${AieyesI18n.t("部分状态读取失败，请重试或打开对应设置。")}</div>` : ''}</section><div class="setup-goals">${visible.map((c) => {
-      const rows = c.rows(),warn = rows.filter((r) => r.level === 'warn').length,pending = rows.filter((r) => r.level === 'pending').length;
+    const firstRun = defaultsOnly(state.settings);
+    const nextAction = goal==='hosts' && scene()!=='ssh' ? [AieyesI18n.t("配置机器"),{category:'hosts'}] :
+      goal==='quota' && scene()!=='ssh' ? [AieyesI18n.t("添加账户"),{section:'accounts'}] : scene() === 'ssh' ? [AieyesI18n.t("添加 SSH 主机"), {category:'hosts', section:'add-host'}] :
+      [AieyesI18n.t("选择目录"), {section:'machines'}];
+    const visible = cards().filter(c=>goal==='all' ? c.id!=='hosts'||scene()!=='local' :
+      c.id==='hosts' ? scene()!=='local'||goal==='hosts' : c.id==='usage' && goal!=='hosts');
+    $('#content').innerHTML = `<div class="setup-guide"><section class="card setup-intro"><h2>${AieyesI18n.t("你想用 Aieyes 做什么？")}</h2><div class="setup-toolbar"><label class="setup-scene">${AieyesI18n.t("使用场景")}<select id="setup-scene">${[['local', AieyesI18n.t("仅本机")], ['ssh', AieyesI18n.t("仅 SSH 服务器")], ['mixed', AieyesI18n.t("本机与 SSH")]].map(([v, t]) => option(v, t, scene())).join('')}</select></label><button type="button" data-guide-recheck ${loading ? 'disabled' : ''}>${loading ? AieyesI18n.t("正在读取状态…") : AieyesI18n.t("重新读取状态")}</button><button type="button" data-guide-finish>${AieyesI18n.t("返回总览")}</button></div>${goalPicker(firstRun)}${readErrors.length ? `<div class="setup-read-error" role="status">${AieyesI18n.t("部分状态读取失败，请重试或打开对应设置。")}</div>` : ''}${firstRun ? `<div class="setup-next"><strong>${goal==='hosts' ? AieyesI18n.t("开启资源监控后查看服务器指标") : goal==='quota' ? AieyesI18n.t("连接账户后查看订阅额度") : scene() === 'ssh' ? AieyesI18n.t("先连接服务器，再选择日志目录") : AieyesI18n.t("统计本机用量只需日志目录，账户额度可稍后配置")}</strong>${action(...nextAction)}</div>` : ''}</section><div class="setup-goals">${visible.map((c) => {
+      if (c.id==='usage' && goal!=='all') {
+        const quota = goal==='quota';
+        c.title=quota ? AieyesI18n.t("账户额度") : AieyesI18n.t("用量记录");
+        c.steps=quota ? [AieyesI18n.t("添加账户并完成认证")] : [AieyesI18n.t("选择 Agent、机器和日志目录"),AieyesI18n.t("价格为可选项，不影响 Token 统计")];
+        c.actions=[c.actions[quota?1:0]];
+      }
+      const rows = c.rows().filter(r=>c.id!=='usage'||goal==='all'||(goal==='quota')===Boolean(r.target.accountKey || r.target.section==='accounts')),warn = rows.filter((r) => r.level === 'warn').length,pending = rows.filter((r) => r.level === 'pending').length;
       const summary = warn ? AieyesI18n.t("{0} 项需检查", warn) : pending ? AieyesI18n.t("{0} 项待配置或验证", pending) : AieyesI18n.t("查看当前状态");
-      const expanded = progress.expanded?.[c.id] !== false;
-      return `<details class="card setup-step" data-guide-card="${c.id}" data-agent-detail="guide:${c.id}" ${expanded ? 'open' : ''}><summary><h3>${e(c.title)}</h3><small data-guide-level="${warn ? 'warn' : pending ? 'pending' : 'info'}">${e(summary)}</small></summary><div class="setup-answer">${rowsHTML(rows)}${c.id === 'usage' ? `<div class="setup-providers" aria-label="${AieyesI18n.t("选择要接入的 Agent")}">${window.AieyesContract.agentProviders.map((provider) => `<button type="button" data-guide-provider="${provider}">${providerMark(provider)}${e(providers[provider])}</button>`).join('')}</div>` : ''}<div class="actions">${c.actions.map(([label, target, id]) => action(label, target, id)).join('')}</div>${c.id === 'network' ? networkHelp() : `<details class="setup-help" data-guide-help="${c.id}"><summary>${AieyesI18n.t("配置步骤")}</summary><ol>${c.steps.map((text) => `<li>${e(text)}</li>`).join('')}</ol>${c.help ? `<p>${e(c.help)}</p>` : ''}</details>`}</div></details>`;
+      const expanded = goal!=='all' ? !firstRun : progress.expanded?.[c.id] ?? !firstRun;
+      return `<details class="card setup-step" data-guide-card="${c.id}" data-agent-detail="guide:${c.id}" ${expanded ? 'open' : ''}><summary><h3>${e(c.title)}</h3><small data-guide-level="${warn ? 'warn' : pending ? 'pending' : 'info'}">${e(summary)}</small></summary><div class="setup-answer">${rowsHTML(rows)}${c.id === 'usage' && goal!=='usage' ? `<div class="setup-providers" aria-label="${AieyesI18n.t("选择要接入的 Agent")}">${window.AieyesContract.agentProviders.map((provider) => `<button type="button" data-guide-provider="${provider}">${providerMark(provider)}${e(providers[provider])}</button>`).join('')}</div>` : ''}<div class="actions">${c.actions.map(([label, target, id]) => action(label, target, id)).join('')}</div>${c.id === 'network' ? networkHelp() : `<details class="setup-help" data-guide-help="${c.id}"><summary>${AieyesI18n.t("配置步骤")}</summary><ol>${c.steps.map((text) => `<li>${e(text)}</li>`).join('')}</ol>${c.help ? `<p>${e(c.help)}</p>` : ''}</details>`}</div></details>`;
     }).join('')}</div><details class="card setup-more" data-guide-card="more" data-agent-detail="guide:more" ${progress.expanded?.more === true ? 'open' : ''}><summary><h3>${AieyesI18n.t("更多功能")}</h3></summary>${more().map(([title, detail, target]) => `<div class="setup-more-item"><strong>${e(title)}</strong>${action(destinationLabel(target), target)}</div>`).join('')}</details></div>`;
+    document.querySelectorAll('[data-setup-goal]').forEach(b=>b.onclick=()=>{goal=b.dataset.setupGoal;render();});
     window.AieyesSingleSelect?.mountAll($('#content'));
     if (previous) restoreView(previous);
   }
@@ -201,10 +227,12 @@ export https_proxy=http://PROXY_HOST:PORT</code></pre><p>${AieyesI18n.t("或加�
     }
   });
   document.addEventListener('change', (event) => {if (event.target.id === 'setup-scene') {progress.scene = event.target.value;save();render();}});
+  function defaultsOnly(s) {
+    return !s.accounts.length && !s.hosts.length && s.sources.every(source => source.id === 'local-' + source.provider) && (!s.proxy || s.proxy.mode === 'system');
+  }
   function maybeStart() {
     if (!state.settings || progress.seen) return;
-    const s = state.settings,defaultsOnly = !s.accounts.length && !s.hosts.length && s.sources.every((source) => source.id === 'local-' + source.provider) && (!s.proxy || s.proxy.mode === 'system');
-    progress.seen = true;save();if (defaultsOnly) void open();
+    progress.seen = true;save();if (defaultsOnly(state.settings)) void open();
   }
   window.AieyesSetup = { open, render, returnBar, maybeStart };
   window.AieyesApp.ready.then(maybeStart);

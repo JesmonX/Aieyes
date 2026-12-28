@@ -461,6 +461,7 @@ pub fn history(root: &Path, id: &str) -> Result<Vec<Value>> {
         let slot = occurrence.as_deref().and_then(|key| key.strip_prefix(&prefix))
             .filter(|slot| chrono::NaiveDateTime::parse_from_str(slot, "%Y-%m-%d:%H:%M").is_ok());
         Ok(json!({
+            "manual": occurrence.as_deref().and_then(|key| key.strip_prefix(&prefix)).is_some_and(|s| s.starts_with("manual:")),
             "scheduledSlot": slot, "startedAt": r.get::<_,i64>(0)?, "endedAt": r.get::<_,Option<i64>>(1)?,
             "status": r.get::<_,String>(2)?, "model": r.get::<_,String>(3)?, "effort": r.get::<_,String>(4)?,
             "stage": r.get::<_,Option<String>>(5)?, "errorCode": r.get::<_,Option<String>>(6)?,

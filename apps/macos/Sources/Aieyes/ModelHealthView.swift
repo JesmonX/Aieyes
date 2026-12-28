@@ -3,6 +3,7 @@ import SwiftUI
 struct ModelHealthView: View {
     @SurfaceModel var appModel: AppModel
     private var calculating: Bool { appModel.dashboardPending || appModel.refreshStates["scan"]?.busy == true }
+    @State private var cursor: Int?
     @State private var agent = ""
     @State private var manualModel: String?
     @AppStorage("appearance.chartPalette") private var palette = "classic"
@@ -59,6 +60,7 @@ struct ModelHealthView: View {
                 }
             }
         }.font(AppFont.secondary)
+        if visible.contains(where: { $0.speed != nil || $0.ttft != nil || $0.throughput != nil }) {
         FlowLayout(spacing: 16) {
             HStack(spacing: 5) {
                 Capsule().frame(width: 20, height: 3)
@@ -88,15 +90,18 @@ struct ModelHealthView: View {
                 Text(L("无样本日期"))
             }
         }.font(AppFont.caption).foregroundStyle(.secondary)
+        } else {
+            Text(L("需要有效的输出时长或首个 Token 时间记录，缺失计时不会按零计算。")).font(AppFont.secondary).foregroundStyle(.secondary)
+        }
         Surface(title: L("输出速度") + " · tok/s") {
-            HealthPlot(days: report?.days ?? [], rows: visible, metric: \.speed, names: names, colors: colors, calculating: calculating)
+            HealthPlot(days: report?.days ?? [], rows: visible, metric: \.speed, names: names, colors: colors, calculating: calculating, cursor: $cursor)
         }.zIndex(2)
         Surface(title: L("首个 Token 等待时间") + " · TTFT (s)") {
-            HealthPlot(days: report?.days ?? [], rows: visible, metric: \.ttft, names: names, colors: colors, calculating: calculating)
+            HealthPlot(days: report?.days ?? [], rows: visible, metric: \.ttft, names: names, colors: colors, calculating: calculating, cursor: $cursor)
         }.zIndex(1)
         if visible.contains(where: { $0.throughput != nil }) {
             Surface(title: L("含等待速度") + " · tok/s") {
-                HealthPlot(days: report?.days ?? [], rows: visible, metric: \.throughput, names: names, colors: colors, calculating: calculating)
+                HealthPlot(days: report?.days ?? [], rows: visible, metric: \.throughput, names: names, colors: colors, calculating: calculating, cursor: $cursor)
             }
         }
     }
@@ -114,6 +119,7 @@ private struct HealthPlot: View {
     let names: [String: String]
     let colors: [String: Color]
     let calculating: Bool
+    @Binding var cursor: Int?
     @State private var hover: CGPoint?
     @Environment(\.colorScheme) private var scheme
 
@@ -133,7 +139,7 @@ private struct HealthPlot: View {
             let axis = axisRange(points)
             GeometryReader { proxy in
                 let width = proxy.size.width
-                let index = hover.map { min(29, max(0, Int((($0.x - 64) * 29 / max(1, width - 86)).rounded()))) }
+                let index = cursor.flatMap { days.indices.contains($0) ? $0 : nil }
                 Canvas { ctx, size in draw(&ctx, size, points, index, axis) }
                 .overlay(alignment: .topLeading) {
                     if let index, let hover {
@@ -153,11 +159,29 @@ private struct HealthPlot: View {
                 .onContinuousHover { phase in
                     switch phase {
                     case .active(let point):
+                        if point.x >= 60 && point.x <= width - 18 && !days.isEmpty {
+                            cursor = min(days.count-1,max(0,Int(((point.x-64)*CGFloat(days.count-1)/max(1,width-86)).rounded())))
+                        }
                         hover = point.x >= 60 && point.x <= width - 18 ? point : nil
                     case .ended: hover = nil
                     }
                 }
             }.frame(height: 218)
+            if let index = cursor.flatMap({ days.indices.contains($0) ? $0 : nil }) ?? days.lastIndex(where: { day in rows.contains { $0.day == day && ($0.speed != nil || $0.ttft != nil || $0.throughput != nil) } }) {
+                let active = points.filter { $0.index == index }
+                FlowLayout(spacing: 12) {
+                    Text(days[index]).font(AppFont.body)
+                    Text("P50").stateLabel(Palette.accent)
+                    if active.isEmpty { Text("—") }
+                    ForEach(active.indices, id:\.self) { n in
+                        let point = active[n]
+                        HStack(spacing: 7) {
+                            Text(names[point.model] ?? point.model).lineLimit(1).truncationMode(.middle)
+                            Text(number(point.stats.p50) + (isTTFT ? " s" : " tok/s")).font(.system(size:19,weight:.semibold))
+                        }
+                    }
+                }.monospacedDigit().readingBlock()
+            }
         } else if !calculating {
             Text(L("暂无有效计时样本")).foregroundStyle(.secondary)
         }

@@ -120,7 +120,7 @@ struct SettingsView: View {
         .onChange(of: model.requestedHostID) { _, _ in consumeEditorRequest() }
         .onChange(of: model.requestHostEditor) { _, _ in consumeEditorRequest() }
         .sheet(item: $removal) { request in
-            DangerConfirmation(title: request.title, explanation: request.explanation, affected: request.affected, confirmLabel: request.kind == "account" ? L("归档并保留历史") : L("确认移除"), cancel: { removal = nil }, confirm: { removal = nil; Task { await model.removeConfiguration(request) } })
+            DangerConfirmation(title: request.title, explanation: request.explanation, affected: request.affected, confirmLabel: request.kind == "account" ? L("归档并保留历史") : request.kind == "host" ? L("移除服务器") : L("确认移除"), cancel: { removal = nil }, confirm: { removal = nil; Task { await model.removeConfiguration(request) } })
         }
         .sheet(item: $accountEditor) { account in AccountDevicesView(model: model, account: account, initialMachineID: accountMachineID, initialSection: accountSection) }
         .sheet(item: $hostEditor) { request in HostEditor(host: request.host, model: model) { item, password in
@@ -172,7 +172,7 @@ struct SettingsView: View {
             }
         })
     }
-    private func resourceSwitch(_ host: Host) -> some View {
+    private func resourceSwitch(_ host: Host, labeled: Bool = true) -> some View {
         let key = host.id + ":resources"
         let binding = serverBinding(key, get: {
             host.id == "local" ? model.settings.localMonitor?.enabled ?? true : host.monitoringEnabled != false
@@ -186,11 +186,11 @@ struct SettingsView: View {
             }
         }
         return HStack(spacing: 8) {
-            Text(L("资源监控")).fixedSize()
+            if labeled { Text(L("资源监控")).fixedSize() }
             Toggle(L("资源监控"), isOn: binding).labelsHidden().toggleStyle(.switch).controlSize(.small).fixedSize()
         }.disabled(savingServerSwitches.contains(key))
     }
-    private func quotaSwitch(_ id: String) -> some View {
+    private func quotaSwitch(_ id: String, labeled: Bool = true) -> some View {
         let key = id + ":quota"
         let binding = serverBinding(key, get: { model.settings.monitorsQuota(id) }) { next, value in
             if id == "local" { next.localQuotaMonitoringEnabled = value }
@@ -199,11 +199,11 @@ struct SettingsView: View {
             }
         }
         return HStack(spacing: 8) {
-            Text(L("额度监测")).fixedSize()
+            if labeled { Text(L("额度监测")).fixedSize() }
             Toggle(L("额度监测"), isOn: binding).labelsHidden().toggleStyle(.switch).controlSize(.small).fixedSize()
         }.disabled(savingServerSwitches.contains(key))
     }
-    private func collectionPicker(_ id: String) -> some View {
+    private func collectionPicker(_ id: String, compactMenu: Bool = false) -> some View {
         let key = id + ":agents"
         let binding: Binding<CollectionMode> = serverBinding(key, get: { model.settings.collectionMode(id) }) { next, mode in
             switch mode {
@@ -212,37 +212,46 @@ struct SettingsView: View {
             case .live: next.setCollection(id, enabled: true, live: true)
             }
         }
-        return HStack(spacing: 8) {
-            Text(L("Agent 采集")).fixedSize()
-            // Reserve the widest localized title even when a shorter mode is selected.
-            Menu {
+        return Group {
+        if compactMenu {
+            Picker(L("Agent 采集"), selection: binding) {
+                ForEach(CollectionMode.allCases,id: \.self) { mode in Text(mode.title).tag(mode) }
+            }.labelsHidden().frame(width:192)
+        } else {
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                Text(L("Agent 采集")).font(AppFont.secondary)
                 Picker(L("Agent 采集"), selection: binding) {
                     ForEach(CollectionMode.allCases, id: \.self) { mode in Text(mode.title).tag(mode) }
-                }.pickerStyle(.inline)
-            } label: {
-                HStack(spacing: 8) {
-                    ZStack(alignment: .leading) {
-                        ForEach(CollectionMode.allCases, id: \.self) { mode in
-                            Text(mode.title).hidden().accessibilityHidden(true)
-                        }
-                        Text(binding.wrappedValue.title)
-                    }
-                    Image(systemName: "chevron.up.chevron.down").imageScale(.small).foregroundStyle(.secondary)
-                }.fixedSize()
+                }.labelsHidden().pickerStyle(.segmented).fixedSize()
+            }.fixedSize()
+            VStack(alignment: .leading, spacing: 5) {
+                Text(L("Agent 采集")).font(AppFont.secondary)
+                ForEach(CollectionMode.allCases, id: \.self) { mode in
+                    Button { binding.wrappedValue = mode } label: {
+                        Label(mode.title, systemImage: binding.wrappedValue == mode ? "largecircle.fill.circle" : "circle")
+                    }.buttonStyle(.plain).accessibilityAddTraits(binding.wrappedValue == mode ? .isSelected : [])
+                }
             }
-            .menuIndicator(.hidden).fixedSize()
-            .accessibilityLabel(L("Agent 采集"))
-            .accessibilityValue(binding.wrappedValue.title)
-        }.disabled(savingServerSwitches.contains(key))
+        } } }.disabled(savingServerSwitches.contains(key))
     }
     private var servers: some View {
         GeometryReader { geometry in VStack(spacing: 12) {
             HStack { Button(L("添加 SSH 主机"), systemImage: "plus") { editHost(Host()) }.buttonStyle(.aieyesTinted); Button(L("从 SSH 配置导入")) { importSSH = true }; Spacer(); Button(L("测试采样")) { Task { await model.sampleHosts() } }.disabled(model.hostRefreshBusy()) }.padding(.horizontal, 8)
             Form {
                 Text(L("仅采集记录时同步日志，不监控会话。额度监测、资源监控和定时唤醒独立运行。")).font(AppFont.secondary).foregroundStyle(.secondary)
-                serverRow((model.settings.localMonitor ?? LocalMonitor()).host, narrow: geometry.size.width < 760)
+                if geometry.size.width >= 700 {
+                    HStack(spacing:12) {
+                        Text(L("机器")).frame(maxWidth:.infinity,alignment:.leading)
+                        Text(L("资源监控")).frame(width:80)
+                        Text(L("额度监测")).frame(width:80)
+                        Text(L("Agent 采集")).frame(width:192)
+                        Color.clear.frame(width:112,height:1)
+                    }.font(AppFont.secondary.weight(.semibold)).padding(.vertical,5)
+                }
+                serverRow((model.settings.localMonitor ?? LocalMonitor()).host, narrow: geometry.size.width < 700)
                 ForEach(model.settings.hosts) { host in
-                    serverRow(host, narrow: geometry.size.width < 760)
+                    serverRow(host, narrow: geometry.size.width < 700)
                 }
             }.formStyle(AdaptiveGroupedFormStyle()).background(OverlayScrollStyle())
 
@@ -251,22 +260,22 @@ struct SettingsView: View {
     private func serverRow(_ host: Host, narrow: Bool) -> some View {
         let local = host.id == "local", name = host.id == "local" ? L("本机") : host.name.isEmpty ? host.target : host.name
         let information = VStack(alignment: .leading, spacing: 5) {
-            Text(name).font(AppFont.section).lineLimit(2).help(name)
+            Label(name, systemImage:local ? "desktopcomputer" : "server.rack").font(AppFont.section).lineLimit(2).help(name)
             if !local && name != host.target { Text(host.target).font(AppFont.secondary).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(host.target) }
         }.frame(maxWidth: .infinity, alignment: .leading)
         // Switches take their labels' width and wrap below each other before they
         // could overlap the buttons (English labels are wider than Chinese ones).
         let switches = ViewThatFits(in: .horizontal) {
-            HStack(spacing: 16) { resourceSwitch(host); quotaSwitch(host.id); collectionPicker(host.id) }
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 16) { resourceSwitch(host); quotaSwitch(host.id) }
-                collectionPicker(host.id)
-            }
-            VStack(alignment: .leading, spacing: 8) { resourceSwitch(host); quotaSwitch(host.id); collectionPicker(host.id) }
+            HStack(spacing: 16) { resourceSwitch(host); quotaSwitch(host.id) }.fixedSize()
+            VStack(alignment: .leading, spacing: 8) { resourceSwitch(host); quotaSwitch(host.id) }
         }
         let controls = HStack(spacing: 12) {
-            switches
-            if narrow { Spacer(minLength: 0) }
+            if narrow { switches; Spacer(minLength: 0) }
+            else {
+                resourceSwitch(host,labeled:false).frame(width:80)
+                quotaSwitch(host.id,labeled:false).frame(width:80)
+                collectionPicker(host.id, compactMenu:true)
+            }
             HStack(spacing: 8) {
                 // Every row reserves the wider label so the switch columns line up.
                 Button { editHost(host) } label: { ZStack { Text(L("监控设置")).hidden(); Text(L("编辑")).hidden(); Text(local ? L("监控设置") : L("编辑")) } }.accessibilityLabel(L("编辑") + name)
@@ -281,9 +290,14 @@ struct SettingsView: View {
                 }
             }.fixedSize()
         }.layoutPriority(1)
-        return Group {
-            if narrow { VStack(alignment: .leading, spacing: 12) { information; controls } }
-            else { HStack(spacing: 12) { information; controls } }
+        return VStack(alignment: .leading, spacing: 9) {
+            if narrow { information; controls; collectionPicker(host.id) }
+            else {
+                ViewThatFits(in:.horizontal) {
+                    HStack(spacing:12) { information.frame(minWidth:112); controls }
+                    VStack(alignment:.leading) { information;controls }
+                }
+            }
         }.padding(.vertical, 7)
     }
     private func applyMappingDraft() -> Bool {
@@ -535,15 +549,9 @@ struct SettingsView: View {
                         Label(L("开启上方开关后可使用以下选项"), systemImage: "info.circle")
                             .font(AppFont.secondary).foregroundStyle(.secondary)
                     }
-                    ForEach(0..<2, id: \.self) { slot in
-                        Picker(slot == 0 ? L("圆环旁第一个值") : L("圆环旁第二个值"), selection: menuRingValue(slot)) {
-                            Text(L("不显示")).tag("")
-                            ForEach(MenuQuotaRing.options, id: \.self) { Text(MenuQuotaRing.optionTitle($0)).tag($0) }
-                        }
-                    }
+                    MenuRingPreview(model: model, slotValue: menuRingValue)
                     Text(L("圆环取首个账户：上半圈 5h，下半圈 7d。可在「面板 → 账户顺序」调整首个账户。")).font(AppFont.secondary).foregroundStyle(.secondary)
                 }.disabled(model.settingsDraft.menuQuotaRing?.enabled == false)
-                MenuRingPreview(model: model)
             }
             }
             if page == "panel" {
@@ -559,7 +567,7 @@ struct SettingsView: View {
             if page == "channels" { ChatChannelSettingsView(service: model.channels) }
             if page == "desktop" {
             Section(L("等待输入快捷交互")) {
-                PetInteractionSettingsView(store: model.interaction)
+                PetInteractionSettingsView(store: model.interaction, live: model.live)
             }
             Section {
                 Toggle(L("额度恢复后自动继续会话（Beta）"), isOn: Binding(
@@ -901,25 +909,43 @@ struct PriceCatalogRow: View, Equatable {
         guard let original, original[keyPath: key] != price[keyPath: key] else { return next }
         return (original[keyPath: key].map { Format.money($0 * 1e6) } ?? "—") + " → " + next
     }
+    private func amount(_ key: KeyPath<ModelPrice, Double?>, _ tint: Color, full: Bool) -> some View {
+        HStack(spacing: 6) {
+            Text(key == \.input ? L("输入") : L("输出")).font(AppFont.secondary)
+            Text(full ? value(key) : price[keyPath: key].map { Format.money($0 * 1e6) } ?? "—")
+                .monospacedDigit().fontWeight(.semibold)
+        }
+        .frame(minWidth: 94, alignment: .trailing).fixedSize().help(value(key))
+        .padding(.horizontal, 8).padding(.vertical, 5)
+        .background(tint.opacity(0.11), in: RoundedRectangle(cornerRadius: 6))
+        .overlay(alignment: .leading) { Capsule().fill(tint).frame(width: 3).padding(.vertical, 4) }
+    }
     var body: some View {
-        let _ = interfaceLanguage;
-        HStack {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(price.id).font(AppFont.body).lineLimit(1).help(price.id)
-                    if references > 0 {
-                        Text(L("{0} 个模型名引用", references)).font(AppFont.caption).foregroundStyle(.secondary).lineLimit(1)
-                            .padding(.horizontal, 6).padding(.vertical, 1).overlay(Capsule().strokeBorder(Palette.cardBorder)).fixedSize()
-                    }
-                }
-                Text(L("输入 {0} · 输出 {1} / 百万 Token" , value(\.input), value(\.output))).font(AppFont.secondary).foregroundStyle(.secondary).lineLimit(1)
-                if edited { Text(L("已修改")).font(AppFont.caption).foregroundStyle(Palette.accent) }
+        let _ = interfaceLanguage
+        let name = Text(price.id).fontWeight(.medium).lineLimit(1).truncationMode(.middle).help(price.id)
+        let mapping = Button(action: map) {
+            Label(references > 0 ? L("{0} 个模型名引用", references) : L("映射模型名…"), systemImage: "link")
+        }.help(L("把日志里的其他模型名指向这个价格"))
+        HStack(spacing: 8) {
+            name.frame(minWidth: 68, maxWidth: .infinity, alignment: .leading)
+            if edited {
+                Image(systemName: "pencil.circle.fill").foregroundStyle(Palette.accent).help(L("已修改"))
             }
-            Spacer()
-            Button(L("映射模型名…"), action: map).help(L("把日志里的其他模型名指向这个价格"))
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    amount(\.input, .blue, full: true)
+                    amount(\.output, Palette.ok, full: true)
+                    mapping.labelStyle(.titleOnly).frame(minWidth: 108, alignment: .trailing)
+                }.fixedSize()
+                HStack(spacing: 8) {
+                    amount(\.input, .blue, full: false)
+                    amount(\.output, Palette.ok, full: false)
+                    mapping.labelStyle(.iconOnly)
+                }.fixedSize()
+            }.layoutPriority(1)
             Button(L("编辑"), action: edit).accessibilityLabel(L("编辑价格 ") + price.id)
-        }.padding(12).frame(minHeight: 68)
-            .background(edited ? Palette.accent.opacity(DesignTokens.controlTintOpacity * 0.6) : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: DesignTokens.radiusOverlay))
+        }.font(AppFont.body).padding(.horizontal, 10).padding(.vertical, 7)
+            .background(edited ? Palette.accent.opacity(0.08) : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: DesignTokens.radiusControl))
             .accessibilityElement(children: .contain).accessibilityValue(edited ? L("已修改") : "")
     }
 }
@@ -930,6 +956,7 @@ struct ProxyFields: View {
     @State private var address: ProxyAddressDraft
     var inheritedProxy = ProxySettings()
     var testURLs: [String]?
+    @State private var oldResult = false
     @State private var result: NetworkTest?
     @State private var testing = false
     @State private var testError: String?
@@ -939,7 +966,7 @@ struct ProxyFields: View {
         _address = State(initialValue: ProxyAddressDraft(url: proxy.wrappedValue.url))
     }
     private func testConnection() async {
-        testing = true; testError = nil
+        testing = true; testError = nil; result = nil; oldResult = false
         defer { testing = false }
         do {
             let effective = proxy.mode == "inherit" ? inheritedProxy : proxy
@@ -947,7 +974,7 @@ struct ProxyFields: View {
             var params: [String: Any] = ["proxy": try JSONSerialization.jsonObject(with: data), "force":true]
             if let testURLs { params["urls"] = testURLs }
             result = try await testEngine.call("network.test", params: params)
-        } catch { testError = error.localizedDescription }
+        } catch { testError = L("请检查连接方式和测试地址") }
     }
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
     var body: some View {
@@ -968,13 +995,32 @@ struct ProxyFields: View {
                 Button(testing ? L("测试中…") : L("测试连接")) { Task { await testConnection() } }.disabled(testing)
                 if let result { Text(result.label).help(result.detail).foregroundStyle(result.status == "ok" ? Color.secondary : Palette.warn) }
             }
+            if let result {
+                VStack(alignment:.leading, spacing:6) {
+                    if oldResult { Label(L("旧配置的测试结果"), systemImage:"clock.arrow.circlepath").stateLabel(Palette.warn) }
+                    HStack {
+                        Text(result.mode == "system" ? L("系统代理") : result.mode == "direct" ? L("直连") : L("代理")).fontWeight(.semibold)
+                        Spacer()
+                        Text(Format.date(result.testedAt)).font(AppFont.secondary)
+                    }
+                    ForEach(Array(result.sites.enumerated()),id:\.offset) { _,site in
+                        Divider()
+                        HStack {
+                            Text(site.host).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+                            Spacer()
+                            Label(site.reading, systemImage:site.latencyMs == nil ? "exclamationmark.triangle" : "checkmark.circle")
+                                .stateLabel(site.latencyMs == nil ? Palette.warn : Palette.ok).fixedSize()
+                        }
+                    }
+                }.monospacedDigit().font(AppFont.body).readingBlock()
+            }
             if let testError { ErrorNotice(message: testError).foregroundStyle(Palette.warn) }
         }
         .disabled(testing)
         .updateOperation(L("编辑器代理检测"), active: false)
-        .onChange(of: address) { _, _ in result = nil; testError = nil }
-        .onChange(of: proxy.mode) { _, _ in result = nil; testError = nil }
-        .onChange(of: testURLs) { _, _ in result = nil; testError = nil }
+        .onChange(of: address) { _, _ in oldResult = true; testError = nil }
+        .onChange(of: proxy.mode) { _, _ in oldResult = true; testError = nil }
+        .onChange(of: testURLs) { _, _ in oldResult = true; testError = nil }
         .onChange(of: address.scheme) { old, scheme in
             if scheme == "url", old != "url" { var prior = address; prior.scheme = old; address.customURL = prior.url }
         }
@@ -1127,6 +1173,7 @@ struct HostEditor: View {
             HStack { Text(host.id == "local" ? L("本机监测") : L("SSH 主机")).font(AppFont.title); Spacer() }.padding(22)
             Form {
                 if host.id != "local" {
+                Label(L("1 · SSH 连接"),systemImage:"network").font(AppFont.section)
                 if let model { Button(L("从 SSH 配置导入")) { importSSH = true }.sheet(isPresented: $importSSH) { SSHConfigImportView(model: model) { if initialDraft == draftValue { dismiss() } } } }
                 LabeledContent(L("名称")) { TextField(L("名称"), text: $host.name).labelsHidden() }
                 LabeledContent(L("SSH 别名或地址（必填）")) { TextField(L("SSH 别名或地址（必填）"), text: $host.target, prompt: Text(L("my-server 或 user@host"))).labelsHidden() }
@@ -1138,16 +1185,17 @@ struct HostEditor: View {
                 if host.authMode == "password" { LabeledContent(L("密码（留空保留）")) { SecureField(L("密码（留空保留）"), text: $password).labelsHidden() } }
                 else { HStack { LabeledContent(L("密钥路径")) { TextField(L("密钥路径"), text: $host.identityFile, prompt: Text(L("跟随 SSH 配置"))).labelsHidden() }; Button(L("选择…")) { let panel = NSOpenPanel(); panel.showsHiddenFiles = true; if panel.runModal() == .OK { host.identityFile = panel.url?.path ?? host.identityFile } } } }
                 }
-                Button(discovering ? L("读取中…") : L("连接并读取设备")) { Task { await discover() } }.disabled(discovering || !hostTargetValid)
-                DisclosureGroup(L("监控指标与设备")) {
+                Button(discovering ? L("读取中…") : L("连接并读取设备")) { Task { await discover() } }.buttonStyle(.aieyesTinted).disabled(discovering || !hostTargetValid)
+                if let discoveryInfo { Text(discoveryInfo).font(AppFont.secondary).foregroundStyle(.secondary) }
+                if let discoveryError { ErrorNotice(message: discoveryError).font(AppFont.secondary).foregroundStyle(Palette.warn) }
+                DisclosureGroup(host.id == "local" ? L("监控指标与设备") : L("2 · 监控指标与设备")) {
                 Section {
                     MultiSelectPicker(title: L("采集项目"), options: groups.map { SelectionOption(id: $0.0, label: $0.1) }, selected: Set(host.metrics)) { selected, _ in
                         host.metrics = selected.sorted()
                     }
                 }
                 Section(L("设备")) {
-                    if let discoveryInfo { Text(discoveryInfo).font(AppFont.secondary).foregroundStyle(.secondary) }
-                    if let discoveryError { ErrorNotice(message: discoveryError).font(AppFont.secondary).foregroundStyle(Palette.warn) }
+
                     ForEach(groups.filter { $0.0 != "memory" }, id: \.0) { group, label in devicePicker(group, label) }
                 }
                 Section {
@@ -1241,7 +1289,9 @@ struct DangerConfirmation: View {
         let _ = interfaceLanguage;
         VStack(alignment: .leading, spacing: 16) {
             Text(title).font(AppFont.section)
-            Text(explanation).font(AppFont.body).fixedSize(horizontal: false, vertical: true)
+            if title.hasPrefix(L("移除服务器「")) {
+                Label(explanation,systemImage:"exclamationmark.triangle").font(AppFont.body).fixedSize(horizontal:false,vertical:true).readingBlock(Palette.warn)
+            } else { Text(explanation).font(AppFont.body).fixedSize(horizontal: false, vertical: true) }
             if !affected.isEmpty { ScrollView { VStack(alignment: .leading, spacing: 8) { ForEach(Array(affected.enumerated()), id: \.offset) { _, name in Text(name).frame(maxWidth: .infinity, alignment: .leading) } } }.frame(maxHeight: 180) }
             HStack { Spacer(); Button(L("取消"), action: cancel).focused($cancelFocused).keyboardShortcut(.cancelAction); Button(confirmLabel, role: .destructive, action: confirm) }
         }.padding(DesignTokens.dialogPadding).frame(width: DesignTokens.dialogConfirmationWidth).onAppear { cancelFocused = true }

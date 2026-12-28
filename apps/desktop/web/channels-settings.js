@@ -12,13 +12,18 @@
   const visible = () => Boolean(document.querySelector('#channel-settings'));
   function statusHTML() {
     if (!status) return readErrors[0] ? '' : `<p class="muted" role="status">${t("正在读取聊天渠道…")}</p>`;
-    return `<div class="setting-row"><span>${t("连接状态")}</span><span role="status">${t(connections[status.connection?.state] ?? "未连接")}</span></div>`
+    const ready = Boolean(status.enabled && status.appId && status.hasSecret);
+    const steps = [[t("① 凭据"), Boolean(status.appId && status.hasSecret)], [t("② 长连接"), status.connection?.state === 'connected'], [t("③ 私聊配对"), status.paired]];
+    const current = !ready ? 0 : status.connection?.state !== 'connected' ? 1 : !status.paired ? 2 : -1;
+    const action = [t("配置飞书"), t("检查连接"), t("创建配对码")];
+    return `<ol class="channel-progress">${steps.map(([label, done], index) => `<li ${current === index ? 'aria-current="step"' : ''} data-done="${Boolean(done)}">${label}${current === index ? `<b> · ${action[index]}</b>` : ''}${done && index !== current ? ` <span aria-label="${t("已完成")}">✓</span>` : ''}</li>`).join('')}</ol>`
+      + `<div class="setting-row"><span>${t("连接状态")}</span><span role="status">${t(connections[status.connection?.state] ?? "未连接")}</span></div>`
       + `<div class="setting-row"><span>${t("个人私聊")}</span><span>${status.paired ? t("已配对") : t("尚未配对")}</span></div>`
       + (status.appId ? `<div class="setting-row"><span>App ID</span><code data-user-text>${escape(status.appId)}</code></div>` : '')
       + (status.connection?.error ? `<p class="error" role="alert">${escape(t(status.connection.error))}</p>` : '')
       + (status.deliveryError || status.workerError ? `<p class="error" role="alert">${escape(t((status.deliveryError ?? status.workerError).message))}</p>` : '')
       + (status.undelivered > 0 ? `<p class="muted tiny">${escape(AieyesI18n.t("{0} 条消息未送达", status.undelivered))}</p>` : '')
-      + `<div class="actions"><button type="button" data-channel-configure>${t("配置飞书")}</button><button type="button" data-channel-pair ${!status.enabled || !status.hasSecret || status.paired ? 'disabled' : ''}>${t("创建配对码")}</button>${status.paired ? `<button type="button" class="danger" data-channel-unpair>${t("解除配对")}</button>` : ''}</div>`;
+      + `<div class="actions"><button type="button" data-channel-configure class="${current === 0 ? 'tinted' : ''}">${t("配置飞书")}</button><button type="button" data-channel-pair class="${current === 2 ? 'tinted' : ''}" ${!ready || readErrors[0] || status.paired ? 'disabled' : ''}>${t("创建配对码")}</button>${status.paired ? `<button type="button" class="danger" data-channel-unpair>${t("解除配对")}</button>` : ''}</div>`
   }
   function pairingHTML() {
     if (!pairing || pairing.expiresAt * 1000 <= Date.now() || status?.paired) return '';

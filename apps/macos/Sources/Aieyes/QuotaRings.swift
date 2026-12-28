@@ -315,7 +315,7 @@ struct QuotaDialTile: View {
                     }.frame(width: size, height: size).opacity(item.quota.isStale ? 0.6 : 1)
                     HStack(spacing: 4) {
                         ProviderMark(provider: item.quota.provider, size: 14)
-                        Text(item.displayAccountName).lineLimit(1).truncationMode(.tail)
+                        Text(item.displayAccountName).font(AppFont.body.weight(.medium)).lineLimit(1).truncationMode(.middle).help(item.displayAccountName)
                     }.font(.system(size: DesignTokens.fontCaption)).frame(maxWidth: .infinity)
                     if let group = item.group {
                         AntigravityGroupBadge(group: group, compact: false)
@@ -412,7 +412,7 @@ struct QuotaRingTile: View {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 5) {
                         ProviderMark(provider: item.quota.provider, size: 14)
-                        Text(item.displayAccountName).font(.system(size: DesignTokens.fontCaption + 1, weight: DesignTokens.weightMedium)).lineLimit(1).truncationMode(.tail)
+                        Text(item.displayAccountName).font(.system(size: DesignTokens.fontSecondary, weight: DesignTokens.weightMedium)).lineLimit(1).truncationMode(.middle).help(item.displayAccountName)
                         Spacer(minLength: 4)
                         if let group = item.group {
                             AntigravityGroupBadge(group: group, compact: compact)
@@ -522,12 +522,12 @@ private struct QuotaRingAwaitingTile: View {
             if style == .dial {
                 VStack(spacing: 4) {
                     ring.frame(width: compact ? 72 : 84, height: compact ? 72 : 84)
-                    HStack(spacing: 4) { ProviderMark(provider: account.provider, size: 14); Text(account.name).lineLimit(1) }.font(.system(size: DesignTokens.fontCaption))
+                    HStack(spacing: 4) { ProviderMark(provider: account.provider, size: 14); Text(account.name).truncationMode(.middle).help(account.name).lineLimit(1) }.font(.system(size: DesignTokens.fontCaption))
                     Text(status).font(.system(size: DesignTokens.fontCaption)).foregroundStyle(.secondary).lineLimit(1)
                 }.padding(.vertical, 4).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             } else {
                 VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 5) { ProviderMark(provider: account.provider, size: 14); Text(account.name).font(.system(size: DesignTokens.fontCaption + 1, weight: DesignTokens.weightMedium)).lineLimit(1) }
+                    HStack(spacing: 5) { ProviderMark(provider: account.provider, size: 14); Text(account.name).truncationMode(.middle).help(account.name).font(.system(size: DesignTokens.fontCaption + 1, weight: DesignTokens.weightMedium)).lineLimit(1) }
                     HStack(spacing: 10) { ring.frame(width: compact ? 48 : 56, height: compact ? 48 : 56); Text(status).font(.system(size: DesignTokens.fontCaption)).foregroundStyle(.secondary).lineLimit(2) }
                 }.padding(.horizontal, 10).padding(.vertical, 8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).modifier(NeutralCard())
             }

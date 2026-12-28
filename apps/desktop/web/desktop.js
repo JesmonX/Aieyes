@@ -27,7 +27,7 @@
       const select = document.querySelector('#material-' + surface);
       if (select && document.activeElement !== select) select.value = info.materialPreferences?.[surface] || 'default';
       const actual = document.querySelector('#material-actual-' + surface);
-      if (actual) actual.textContent = AieyesI18n.t("当前生效：{0}", ({mica:'Mica', acrylic:'Acrylic', blur:AieyesI18n.t("模糊"), opaque:AieyesI18n.t("不透明")})[info.materials?.[surface]] || AieyesI18n.t("不透明"));
+      if (actual) actual.textContent = AieyesI18n.t("当前生效：{0}", ({mica:'Mica', acrylic:'Acrylic', blur:AieyesI18n.t("模糊"), opaque:AieyesI18n.t("不透明")})[info.materials?.[surface]] || AieyesI18n.t("未知"));
     }
     const effective = document.querySelector('#desktop-effective');
     if (effective) effective.textContent = effectiveText(info);
@@ -126,7 +126,7 @@
       };
     },
     appearanceHTML() {
-      return current?.platform === 'windows' ? ['main', 'floating'].map(surface => `<div class="form-row" data-field-size="choice"><label for="material-${surface}">${AieyesI18n.t(surface === 'main' ? "主窗口材质" : "悬浮面板材质")}<small class="material-actual muted" id="material-actual-${surface}"></small></label><select id="material-${surface}">${[['default',AieyesI18n.t("默认")],['mica','Mica'],['acrylic','Acrylic'],['opaque',AieyesI18n.t("不透明")]].map(([value,label]) => `<option value="${value}">${label}</option>`).join('')}</select></div>`).join('') : '';
+      return current?.platform === 'windows' ? ['main', 'floating'].map(surface => `<div class="form-row" data-field-size="choice"><label for="material-${surface}">${AieyesI18n.t(surface === 'main' ? "主窗口材质" : "悬浮面板材质")}</label><select id="material-${surface}">${[['default',AieyesI18n.t("默认")],['mica','Mica'],['acrylic','Acrylic'],['opaque',AieyesI18n.t("不透明")]].map(([value,label]) => `<option value="${value}">${label}</option>`).join('')}</select><small class="material-actual" role="status" id="material-actual-${surface}"></small></div>`).join('') : '';
     },
     settingsHTML() {
       const countSetting = document.documentElement.dataset.platform === 'windows' ? '' : `<div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="desktop-count">${AieyesI18n.t("显示活跃会话数")}</label></div>`;

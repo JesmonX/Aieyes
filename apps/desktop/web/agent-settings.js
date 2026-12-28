@@ -478,7 +478,7 @@
     if (detail) return detailsHTML(detail);
     const row = (a) => {
       const identity = identityText(statusRows.find((r) => r.accountKey === accountKey(a) && r.current === true && r.identity));
-      return `<div class="list-row"><div class="row-body"><strong>${e(a.name)}</strong><span class="device-chips" data-account-summary="${e(accountKey(a))}">${deviceChipsHTML(a)}</span><small data-account-identity="${e(accountKey(a))}" class="account-identity"${identity ? '' : ' hidden'}>${e(identity)}</small></div><button data-account-edit="${e(accountKey(a))}">${AieyesI18n.t("设置")}</button></div>`;
+      return `<div class="list-row account-location"><div class="row-body"><strong>${e(a.name)}</strong><span class="device-chips" data-account-summary="${e(accountKey(a))}">${deviceChipsHTML(a)}</span><small data-account-identity="${e(accountKey(a))}" class="account-identity"${identity ? '' : ' hidden'}>${e(identity)}</small></div><button data-account-edit="${e(accountKey(a))}" aria-label="${e(AieyesI18n.t("设置 {0}", a.name))}">${AieyesI18n.t("设置")}</button></div>`;
     };
     const groups = configurations().filter((config) => config.provider === state.settingsAgent);
     const archived = state.settings.accounts.filter((a) => a.archived && AieyesUI.sameAgent(a.provider, state.settingsAgent));

@@ -518,7 +518,7 @@
       ${promptHTML(p)}${missing}
       <textarea class="orbit-textarea" rows="3" data-ifield="text-reply" aria-label="${esc(label)}" placeholder="${esc(follow ? tr('输入后续指令…') : tr('输入回复内容…'))}" ${isResolved(p) ? 'disabled' : ''}>${esc(draft.text)}</textarea>
       <div class="orbit-iactions">
-        <span class="orbit-iadapter">${esc(note)}</span>
+        <span class="orbit-iadapter">${p.adapter === 'tmux' && note !== via ? esc(via) + ' · ' : ''}${esc(note)}</span>
         <span class="orbit-ispacer"></span>${interruptButton(p)}
         <button type="button" class="orbit-btn primary" data-iaction="send-text" title="${esc(tr('按 Ctrl+Enter 发送'))}" ${off || !draft.text.trim() ? 'disabled' : ''}>${esc(submitting ? tr('发送中…') : tr('发送'))}</button>
       </div>
@@ -1377,12 +1377,18 @@
   }
 
   function settingsHTML() {
+    const platform = document.documentElement.dataset.platform || document.body.dataset.platform;
+    const linux = platform === 'linux';
+    const terminalLabel = linux ? tr('允许通过 tmux 发送文本') : tr('允许通过终端适配发送文本');
+    const terminalNote = linux ? tr('仅对运行在 tmux 中的本机会话生效；其他终端请开启上方 Hook 或跳转原窗口')
+      : platform === 'windows' ? tr('当前仅 macOS 原生端与 Linux tmux 支持自动向终端发送文本，Windows 请开启上方 Hook 或跳转原窗口') : '';
     return `<div class="card">
       <h2>${esc(tr('等待输入快捷交互'))}</h2>
       <div class="setting-item">
         <div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="interaction-enabled">${esc(tr('启用桌宠等待输入交互弹窗'))}</label></div>
         <p class="muted tiny">${esc(tr('点击等待输入的 Agent 徽章可直接审批、选择选项或回复，不依赖飞书渠道。'))}</p>
       </div>
+      <div id="interaction-capabilities"></div>
       <div id="interaction-options" class="setting-sublist">
         <p class="setting-dependency-hint" id="interaction-options-hint" hidden>${globalThis.uiIcon?.('info') ?? ''}<span>${esc(tr('开启上方开关后可使用以下选项'))}</span></p>
         <div class="setting-item">
@@ -1394,14 +1400,19 @@
         </div>
         <div class="setting-item">
           <div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="interaction-claude-approvals">${esc(tr('在弹窗中审批 Claude / Qoder / CodeBuddy / ZCode 工具权限'))}</label></div>
-          <p class="muted tiny">${esc(tr('开启后会在 Claude / Qoder / CodeBuddy / ZCode 的配置中安装授权 Hook，工具授权改在弹窗中决定。Claude / Qoder 可选允许本次、本会话或始终允许、接受编辑、拒绝或回原终端，应用退出或超时会自动交还终端；CodeBuddy / ZCode 只有允许本次和拒绝，等待期间不显示自己的授权提示，每次最长 120 秒，超时后交还终端。'))}</p>
+          <div class="tiny permission-groups"><strong>${esc(tr('开启后将为以下 Agent 安装授权 Hook'))}</strong>
+          <div><b>Claude · Qoder</b>　${esc(tr('本次、会话或始终允许，也可拒绝或回原终端'))}</div>
+          <div><b>CodeBuddy · ZCode</b>　${esc(tr('仅本次允许或拒绝，120 秒超时后交回终端'))}</div>
+          <details><summary>${esc(tr('完整授权规则'))}</summary><p class="muted tiny">${esc(tr('开启后会在 Claude / Qoder / CodeBuddy / ZCode 的配置中安装授权 Hook，工具授权改在弹窗中决定。Claude / Qoder 可选允许本次、本会话或始终允许、接受编辑、拒绝或回原终端，应用退出或超时会自动交还终端；CodeBuddy / ZCode 只有允许本次和拒绝，等待期间不显示自己的授权提示，每次最长 120 秒，超时后交还终端。'))}</p></details></div>
         </div>
         <div class="setting-item">
           <div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="interaction-kiro-approvals">${esc(tr('在弹窗中审批 Kiro CLI 工具权限'))}</label></div>
           <p class="muted tiny">${esc(tr('适用于 Kiro CLI 3.4.0 及更新版本的新 V3 会话。可允许或拒绝本次操作，超时后交还原终端。'))}</p>
         </div>
         <div class="setting-item">
-          <div class="setting-row"><label class="quota-confirm"><input type="checkbox" role="switch" id="interaction-allow-terminal">${esc(tr('允许通过终端适配发送文本'))}</label></div>
+          ${platform === 'windows' ? `<strong>${esc(tr('通过 Hook 回复或回原窗口处理'))}</strong>` : ''}
+          <div class="setting-row" ${platform === 'windows' ? 'hidden' : ''}><label class="quota-confirm"><input type="checkbox" role="switch" id="interaction-allow-terminal" ${platform === 'windows' ? 'disabled data-unsupported' : ''} ${terminalNote ? 'aria-describedby="interaction-terminal-note"' : ''}>${esc(terminalLabel)}</label></div>
+          ${terminalNote ? `<p class="muted tiny" id="interaction-terminal-note">${esc(terminalNote)}${linux ? ' · ' + esc(tr('可用时回复框会标明“通过 tmux 发送”')) : ''}</p>` : ''}
         </div>
       </div>
       <p class="error tiny" id="interaction-error" hidden></p>
@@ -1427,14 +1438,58 @@
       subControls.forEach((el) => { el.disabled = !enabled; });
     };
 
+    const capabilityBox=document.querySelector('#interaction-capabilities');
+    const sessions=()=>window.AieyesSessions?.snapshot()?.sessions?.filter(s=>s.phase!=='idle') ?? [];
+    const inspected=new Map();
+    function capabilities() {
+      if (!capabilityBox?.isConnected) return;
+      const cell=(id,text)=>esc(text)+' <button type="button" data-jump-interaction="'+id+'" title="'+esc(tr('查看设置'))+'">'+esc(tr('设置'))+'</button>';
+      const rows=sessions().map(s=>{
+        const remote=s.machineId && s.machineId!=='local';
+        const item=inspected.get(s.id);
+        const probe=item?.turn===s.turnId && item?.key===s.inputStateKey && item?.phase===s.phase ? item?.probe : null;
+        const allowed=enabledEl.checked && probe?.canRespond && !probe.answered && probe.sessionId===s.id &&
+          (!s.inputStateKey || s.inputStateKey===probe.stateKey) && !(probe.adapter==='tmux' && document.documentElement.dataset.platform==='windows');
+        const missing=probe ? tr('只读') : tr('待检测');
+        const via=probe?.adapter==='tmux'?'tmux':/hook/i.test(probe?.adapter || '')?tr('Hook 可用'):tr('可回复');
+        const answer=allowed && ['questions','text','followup'].includes(probe.kind) ? via : missing;
+        const approval=allowed && probe.kind==='approval' ? tr('可审批') : missing;
+        const q=['claude','qoder','qoder-cn'].includes(s.provider);
+        const a=q || ['codebuddy','zcode','kiro'].includes(s.provider);
+        const fallback=remote ? 'SSH' : window.AieyesSessions?.canFocus?.(s) ? tr('可切换') : tr('未定位');
+        const project=window.AieyesSessions.project(s) || (s.pid ? 'PID '+s.pid : '#'+String(s.id).slice(-6));
+        const detail=window.AieyesSessions.phaseLabel(s.phase)+' · '+project;
+        return '<tr><td>'+esc(({codex:'Codex',claude:'Claude Code',kiro:'Kiro CLI'})[s.provider] || s.provider)+' · '+esc(s.machine || s.machineId || tr('本机'))+
+          '<br><small>'+esc(detail)+'</small>'+'</td><td>'+
+          (q ? cell('claude-questions',answer) : esc(answer))+'</td><td>'+(a ? cell(s.provider==='kiro'?'kiro-approvals':'claude-approvals',approval) : esc(approval))+'</td><td>'+esc(fallback)+'</td></tr>';
+      });
+      capabilityBox.innerHTML='<div class="between"><strong>'+tr('当前会话能力')+'</strong><button type="button" data-check-cap>'+tr('重新检测')+'</button></div>'+
+        (rows.length ? '<table><thead><tr><th>Agent</th><th>'+tr('回答提问')+'</th><th>'+tr('工具审批')+'</th><th>'+tr('原窗口')+'</th></tr></thead><tbody>'+rows.join('')+'</tbody></table>' : tr('暂无会话动态'));
+      capabilityBox.querySelectorAll('[data-jump-interaction]').forEach(b=>b.onclick=()=>{
+        const target=enabledEl.checked?document.querySelector('#interaction-'+b.dataset.jumpInteraction):enabledEl;
+        target?.scrollIntoView({block:'center'});target?.focus();
+      });
+      capabilityBox.querySelector('[data-check-cap]').onclick=async event=>{
+        event.currentTarget.disabled=true;
+        inspected.clear();
+        if (enabledEl.checked) for(const s of sessions()) {
+          if(!capabilityBox.isConnected) break;
+          try {
+            const probe=normalize(await callCore('sessions.interaction.inspect',{sessionId:s.id,capabilities:CAPABILITIES}),s.id);
+            inspected.set(s.id,{turn:s.turnId,key:s.inputStateKey,phase:s.phase,probe});
+          } catch { /* Older or disconnected agents remain unverified. */ }
+        }
+        capabilities();
+      };
+    }
     const apply = (st) => {
       enabledEl.checked = !!st.enabled;
       if (autoEl) autoEl.checked = !!st.autoPopup;
       if (claudeQEl) claudeQEl.checked = !!(st.claudeQuestions || st.claudeApprovals);
       if (claudeAEl) claudeAEl.checked = !!st.claudeApprovals;
       if (kiroAEl) kiroAEl.checked = !!st.kiroApprovals;
-      if (termEl) termEl.checked = !!(st.desktopAllowTerminal ?? st.allowTerminal);
-      lockOptions(!!st.enabled);
+      if (termEl) termEl.checked = !termEl.hasAttribute('data-unsupported') && !!(st.desktopAllowTerminal ?? st.allowTerminal);
+      lockOptions(!!st.enabled);inspected.clear();capabilities();
     };
     const save = async (patch) => {
       const controls = [enabledEl, autoEl, claudeQEl, claudeAEl, kiroAEl, termEl].filter(Boolean);

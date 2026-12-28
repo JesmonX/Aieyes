@@ -9,7 +9,10 @@
     const node = document.querySelector('[data-wake-row="' + CSS.escape(id) + '"]'),record = records?.find((r) => r.task.id === id);
     if (!node || !record) return;
     const more = node.querySelector('.wake-more')?.open,focus = node.contains(document.activeElement) ? document.activeElement?.dataset.wakeAction : null;
+    const day=$('#wake-day'), expanded=node.querySelector('.wake-pairs')?.open;
+    if (day?.open) day.querySelector('div').innerHTML=daySchedule();
     node.outerHTML = taskHTML(record);const fresh = document.querySelector('[data-wake-row="' + CSS.escape(id) + '"]');
+    if (expanded && fresh.querySelector('.wake-pairs')) fresh.querySelector('.wake-pairs').open=true;
     if (more) fresh.querySelector('.wake-more').open = true;
     // An action chosen from the closed "more" menu hands focus back to that menu's button.
     bindActions(fresh);if (focus) {const target = fresh.querySelector('[data-wake-action="' + CSS.escape(focus) + '"]');(target?.closest('details:not([open])')?.querySelector('summary') ?? target)?.focus({ preventScroll: true });}
@@ -108,7 +111,107 @@
       } finally {quick.running = false; draw();}
     };
   }
-  function html() {return `<div class="wake-toolbar"><div class="actions"><button id="wake-add" class="tinted">${AieyesI18n.t("{0} 新建任务", uiIcon('plus'))}</button><button id="wake-now" aria-expanded="${Boolean(quick)}" ${quick?.running ? 'disabled' : ''}>${AieyesI18n.t("立即唤醒")}</button><button id="wake-refresh" ${loading ? 'disabled' : ''}>${AieyesI18n.t("刷新列表")}</button>${helpHTML(AieyesI18n.t("执行规则"), AieyesI18n.t("保存草稿后需部署，修改后需更新部署。退出 Aieyes 后任务继续运行；本机 macOS / Windows 需保持用户登录。休眠、离线或错过时刻不补发。模型请求可能消耗额度。"))}</div>${error ? `<div class="error" role="alert">${escapeHTML(AieyesI18n.message(error))}</div>` : ''}</div>${quickHTML()}${records === null ? `<p>${AieyesI18n.t("正在读取…")}</p>` : !records.length ? emptyHTML() : records.map(taskHTML).join('')}`;}
+  // Resolve wall-clock slots from both possible offsets at a DST boundary.
+  // A skipped minute has no matching instant. A repeated minute has one occurrence key.
+  function slots(times,zone,base=Date.now()) {
+    const day=targetClock(zone,base).date;
+    if (!day) return [];
+    const midnight=Date.parse(day+'T00:00Z');
+    const offsets=new Set();
+    for (const hour of [-24,0,12,24,48]) {
+      const stamp=midnight+hour*3600000, local=targetClock(zone,stamp);
+      offsets.add(Date.parse(local.date+'T00:00Z')+local.minutes*60000-stamp);
+    }
+    const found=[];
+    for (const delta of [-1,0,1,2]) for (const time of new Set(times)) {
+      const date=new Date(midnight+delta*86400000).toISOString().slice(0,10);
+      const minute=Number(time.slice(0,2))*60+Number(time.slice(3));
+      const stamps=[...offsets].map(o=>midnight+(delta*DAY+minute)*60000-o).filter(stamp=>{
+        const p=targetClock(zone,stamp);
+        return p.date===date && p.minutes===minute;
+      });
+      if (stamps.length) found.push({stamp:Math.min(...stamps),key:date+':'+time,time});
+    }
+    return found.sort((a,b)=>a.stamp-b.stamp);
+  }
+  function wakePlan(r) {
+    const d=r.deployment,s=statuses[r.task.id],zone=s?.timezone || d?.timezone;
+    if (!zone || !d?.enabled || s?.installed===false || s?.enabled===false) return [];
+    return slots(d.task?.times ?? r.task.times,zone).filter(p=>targetClock(undefined,p.stamp).date===targetClock().date).map(p=>({
+      ...p,local:targetClock(undefined,p.stamp).minutes,run:s?.history?.find(h=>!h.manual && h.scheduledSlot===p.key)
+    }));
+  }
+  function daySchedule() {
+    const plans = records.map(r => ({r, points:wakePlan(r)}));
+    const counts = new Map();
+    for (const {points} of plans) for (const p of points) counts.set(p.stamp, (counts.get(p.stamp) || 0) + 1);
+    const stamps = [...counts.keys()].sort((a,b) => a-b);
+    const owner = r => {
+      const task = r.deployment?.task ?? r.task;
+      const identity = taskIdentity(task);
+      const machine = r.deployment?.machineId === 'local' ? AieyesI18n.t("本机") : r.deployment?.target;
+      const details = [identity.label && task.name, machine, task.model].filter(Boolean).join(' · ');
+      return '<strong>'+escapeHTML(identity.label || task.name)+'</strong><small>'+escapeHTML(details)+'</small>';
+    };
+    const cell = point => {
+      if (!point) return '<td>—</td>';
+      const status = point.run?.status;
+      const future = !status && point.stamp > Date.now();
+      const label = status === 'success' ? AieyesI18n.t("已完成") : status ? (status==='failed' ? AieyesI18n.t("运行失败") : statusLabels[status] || status) :
+        future ? AieyesI18n.t("计划") : AieyesI18n.t("暂无记录");
+      return '<td><span class="run-state" data-status="'+escapeHTML(status || (future ? 'plan' : 'missing'))+
+        `" title="${AieyesI18n.t("目标时刻")} ${escapeHTML(point.key.replace(':',' '))}">${escapeHTML(label)}</span></td>`;
+    };
+    let html = '';
+    for (let offset=0; offset<stamps.length; offset+=4) {
+      const columns = stamps.slice(offset,offset+4);
+      const sameCount = columns.every(stamp => counts.get(stamp) === counts.get(columns[0]));
+      const shared = sameCount && counts.get(columns[0]) > 1 ?
+        `<small>${AieyesI18n.t("{0} 项同时执行",counts.get(columns[0]))}</small>` : '';
+      const heading = columns.map(stamp => '<th>'+clock(stamp/1000)+(!sameCount && counts.get(stamp)>1 ?
+        `<small>${AieyesI18n.t("{0} 项同时执行",counts.get(stamp))}</small>` : '')+'</th>').join('');
+      const rows = plans.filter(({points})=>points.some(p=>columns.includes(p.stamp))).map(({r,points})=>
+        '<tr><th scope="row">'+owner(r)+'</th>'+columns.map(stamp=>cell(points.find(p=>p.stamp===stamp))).join('')+'</tr>').join('');
+      html += `<div class="wake-grid"><table><thead><tr><th>${AieyesI18n.t("账户")}${shared}</th>${heading}</tr></thead><tbody>${rows}</tbody></table></div>`;
+    }
+    const inactive = plans.filter(({points})=>!points.length);
+    if (inactive.length) html += `<details><summary>${AieyesI18n.t("无可确认日程 · {0} 项",inactive.length)}</summary>`+
+      inactive.map(({r})=>'<div class="between"><div>'+owner(r)+'</div>'+badge(r.deployment,statuses[r.task.id],statuses[r.task.id]?.history?.[0])+'</div>').join('')+'</details>';
+    return html;
+  }
+  function matchedRuns(r,s) {
+    if (!s) return '';
+    const plan=wakePlan(r),history=s.history || [];
+    const row=(slot,h,missing) => {
+      const result=h ? statusLabels[h.status] || h.status : missing;
+      const label=slot.replace(/^(\d{4}-\d{2}-\d{2}):/, '$1  ');
+      return '<tr><td>'+escapeHTML(label)+'</td><td>'+(h?escapeHTML(date(h.startedAt)):'—')+
+        '</td><td><span class="run-state" data-status="'+escapeHTML(h?.status || 'unknown')+'">'+escapeHTML(result)+'</span></td></tr>';
+    };
+    return `<details class="wake-pairs"><summary>${AieyesI18n.t("计划与实际运行")}</summary><table><thead><tr><th>${AieyesI18n.t("目标时刻")}</th><th>${AieyesI18n.t("实际启动")}</th><th>${AieyesI18n.t("结果")}</th></tr></thead><tbody>`+
+      plan.map(p=>row(p.key,p.run,p.stamp>Date.now()?AieyesI18n.t("尚未到时"):AieyesI18n.t("暂无记录"))).join('')+
+      history.filter(h=>!plan.some(p=>p.run===h)).map(h=>row(h.manual?AieyesI18n.t("手动"):h.scheduledSlot||AieyesI18n.t("未匹配"),h)).join('')+'</tbody></table></details>';
+  }
+  function overlapHTML(times,zone) {
+    if (times.length<2) return '';
+    const list=slots(times,zone),today=targetClock(zone).date;
+    const active=list.filter(p=>p.key.startsWith(today+':'));
+    if (!active.length) return '';
+    const duration=300*60000, first=active[0].stamp, span=active.at(-1).stamp+duration-first;
+    const intervals=active.map(p=>{
+      const end=targetClock(zone,p.stamp+duration).minutes;
+      const hhmm=[Math.floor(end/60),end%60].map(n=>String(n).padStart(2,'0')).join(':');
+      return '<div class="wake-interval"><b>'+p.time+' → '+hhmm+'</b><div><i style="left:'+100*(p.stamp-first)/span+'%;width:'+100*duration/span+'%"></i></div></div>';
+    });
+    const overlap=list.flatMap((p,i)=>{
+      const next=list[i+1];
+      if (!next || !p.key.startsWith(today+':')) return [];
+      const minutes=300-(next.stamp-p.stamp)/60000;
+      return minutes>0 ? [`<strong>${AieyesI18n.t("{0} → {1} · 重叠 {2} 分钟",p.time,next.time,minutes)}</strong>`] : [];
+    });
+    return `<div class="between"><b>${AieyesI18n.t("约 5 小时参考窗口")}</b><span>`+(zone?escapeHTML(zone):AieyesI18n.t("暂按本机时间估算"))+'</span></div>'+intervals.join('')+overlap.join('');
+  }
+  function html() {return `<div class="wake-toolbar"><div class="actions"><button id="wake-add" class="tinted">${AieyesI18n.t("{0} 新建任务", uiIcon('plus'))}</button><button id="wake-now" aria-expanded="${Boolean(quick)}" ${quick?.running ? 'disabled' : ''}>${AieyesI18n.t("立即唤醒")}</button><button id="wake-refresh" ${loading ? 'disabled' : ''}>${AieyesI18n.t("刷新列表")}</button>${helpHTML(AieyesI18n.t("执行规则"), AieyesI18n.t("保存草稿后需部署，修改后需更新部署。退出 Aieyes 后任务继续运行；本机 macOS / Windows 需保持用户登录。休眠、离线或错过时刻不补发。模型请求可能消耗额度。"))}</div>${error ? `<div class="error" role="alert">${escapeHTML(AieyesI18n.message(error))}</div>` : ''}</div>${quickHTML()}${records === null ? `<p>${AieyesI18n.t("正在读取…")}</p>` : !records.length ? emptyHTML() : (`<details class="card" id="wake-day"><summary>${AieyesI18n.t("今日唤醒日程 · 本机时间")}</summary><div></div></details>`+records.map(taskHTML).join(''))}`;}
   function emptyHTML() {
     return `<div class="card wake-empty">${AieyesUI.emptyStateHTML({ icon: 'wakeups', title: AieyesI18n.t("让 5 小时额度窗口提前开始计时"), message: AieyesI18n.t("在你开始工作前，按设定时刻向所选账户发一条很短的请求。窗口提前开始，也就提前重置。"), action: `<button type="button" class="primary" data-wake-empty-add>${AieyesI18n.t("新建任务")}</button>` })}</div>`;
   }
@@ -159,7 +262,7 @@
     }
     if (s) {
       const remaining = s.nextRunAt ? s.nextRunAt - Date.now() / 1000 : 0;
-      parts.push(!d?.enabled ? AieyesI18n.t("已暂停") : s.nextRunAt ? remaining > 0 ? AieyesI18n.t("下次 {0}（{1}后）", clock(s.nextRunAt), uptimeText(Math.max(60, remaining))) : AieyesI18n.t("下次 ") + clock(s.nextRunAt) : AieyesI18n.t("下次执行待确认"));
+      parts.unshift(!d?.enabled ? AieyesI18n.t("已暂停") : s.nextRunAt ? remaining > 0 ? AieyesI18n.t("下次 {0}（{1}后）", AieyesI18n.t("{0} · 本机时间", clock(s.nextRunAt)), uptimeText(Math.max(60, remaining))) : AieyesI18n.t("下次 ") + clock(s.nextRunAt) : AieyesI18n.t("下次执行待确认"));
     }
     return `<p class="tiny wake-run">${parts.join(' · ')}</p>`;
   }
@@ -187,7 +290,7 @@
   }
   function taskHTML(r) {
     const t = r.task,d = r.deployment,s = statuses[t.id],last = s?.history?.[0],errors = taskErrors.get(t.id) ?? new Map(),identity = taskIdentity(t);
-    return `<div class="card wake-task" data-wake-row="${escapeHTML(t.id)}"><div class="between"><h3>${escapeHTML(t.name)}</h3>${badge(d, s, last)}</div>${identity.label ? `<p class="tiny muted wake-task-identity">${identity.provider ? providerMark(identity.provider) : ''}<span>${escapeHTML(identity.label)}</span></p>` : ''}<p>${escapeHTML(t.times.join('、'))} · ${escapeHTML(t.model)} · ${escapeHTML(t.effort || AieyesI18n.t("默认推理强度"))}</p><p class="tiny muted">${escapeHTML(AieyesUI.machineLabel(d) || AieyesI18n.t("位置由数据源决定"))} · ${escapeHTML(s?.timezone ?? d?.timezone ?? AieyesI18n.t("跟随目标机器时区"))}${d?.changed ? AieyesI18n.t(" · 草稿待部署") : ''}</p>${timelineHTML(t, s, d)}${runLineHTML(d, s, last)}${statusRequests.has(t.id) ? `<p class="tiny muted" role="status">${AieyesI18n.t("正在读取运行状态…")}</p>` : ''}${statusErrors[t.id] ? `<div class="error">${AieyesI18n.t("状态读取失败：{0} ", escapeHTML(statusErrors[t.id]))}<button data-wake-status-retry="${escapeHTML(t.id)}">${AieyesI18n.t("重试读取")}</button></div>` : ''}${[...errors].map(([kind, message]) => `<div class="error" role="alert">${escapeHTML(AieyesI18n.message(message))} <button data-wake-action="${escapeHTML(kind)}" data-wake-id="${escapeHTML(t.id)}" ${busyTasks.has(t.id) ? 'disabled' : ''}>${AieyesI18n.t("重试")}</button></div>`).join('')}<div class="actions">${taskActions(r)}</div></div>`;
+    return `<div class="card wake-task" data-wake-row="${escapeHTML(t.id)}"><div class="between"><h3>${escapeHTML(t.name)}</h3>${badge(d, s, last)}</div>${runLineHTML(d, s, last)}${identity.label ? `<p class="tiny muted wake-task-identity">${identity.provider ? providerMark(identity.provider) : ''}<span>${escapeHTML(identity.label)}</span></p>` : ''}<p>${escapeHTML(t.times.join('、'))} · ${escapeHTML(t.model)} · ${escapeHTML(t.effort || AieyesI18n.t("默认推理强度"))}</p><p class="tiny muted">${escapeHTML(AieyesUI.machineLabel(d) || AieyesI18n.t("位置由数据源决定"))} · ${escapeHTML(s?.timezone ?? d?.timezone ?? AieyesI18n.t("跟随目标机器时区"))}${d?.changed ? AieyesI18n.t(" · 草稿待部署") : ''}</p>${timelineHTML(t, s, d)}${matchedRuns(r,s)}${statusRequests.has(t.id) ? `<p class="tiny muted" role="status">${AieyesI18n.t("正在读取运行状态…")}</p>` : ''}${statusErrors[t.id] ? `<div class="error">${AieyesI18n.t("状态读取失败：{0} ", escapeHTML(statusErrors[t.id]))}<button data-wake-status-retry="${escapeHTML(t.id)}">${AieyesI18n.t("重试读取")}</button></div>` : ''}${[...errors].map(([kind, message]) => `<div class="error" role="alert">${escapeHTML(AieyesI18n.message(message))} <button data-wake-action="${escapeHTML(kind)}" data-wake-id="${escapeHTML(t.id)}" ${busyTasks.has(t.id) ? 'disabled' : ''}>${AieyesI18n.t("重试")}</button></div>`).join('')}<div class="actions">${taskActions(r)}</div></div>`;
   }
   function needsDeploy(r) {return !r.deployment || ['deployment-unconfirmed', 'settings-pending'].includes(r.deployment.state) || statuses[r.task.id]?.installed === false;}
   function taskActions(r) {const id = escapeHTML(r.task.id),d = r.deployment;const button = (kind, label, level = '') => `<button ${level ? `class="${level}"` : ''} ${kind === 'run' ? AieyesI18n.t("title=\"立即调用模型，可能消耗订阅额度\"") : ''} data-wake-action="${kind}" data-wake-id="${id}" ${busyTasks.has(r.task.id) ? 'disabled' : ''}>${label}</button>`;return button('edit', AieyesI18n.t("编辑")) + button(d?.state === 'settings-pending' ? 'sync' : needsDeploy(r) || d?.changed ? 'deploy' : 'status', !d ? AieyesI18n.t("部署") : d.state === 'settings-pending' ? AieyesI18n.t("同步部署") : needsDeploy(r) ? AieyesI18n.t("重新部署") : d.changed ? AieyesI18n.t("更新部署") : AieyesI18n.t("查看运行结果"), 'tinted') + `<details class="wake-more" data-menu><summary>${AieyesI18n.t("更多操作")}</summary><div class="wake-more-menu">` + (d ? (!needsDeploy(r) ? button(d.enabled ? 'disable' : 'enable', d.enabled ? AieyesI18n.t("停用") : AieyesI18n.t("启用")) + button('run', AieyesI18n.t("立即运行")) : '') + button('remove', AieyesI18n.t("移除自动任务"), 'danger') : button('delete', AieyesI18n.t("删除草稿"), 'danger')) + '</div></details>';}
@@ -217,10 +320,13 @@
     if (!task.sourceId) task.sourceId = sources[0].id;
     const deployed = records?.find((r) => r.task.id === task.id)?.deployment;
     const values = (f) => ({ ...task, name: f.get('name').trim(), sourceId: deployed ? task.sourceId : f.get('sourceId'), codexProfileId: deployed ? task.codexProfileId : f.get('codexProfileId') || null, times: f.get('times').split(/[,，、\s]+/).filter(Boolean), model: f.get('model').trim(), effort: f.get('effort'), prompt: f.get('prompt'), binary: f.get('binary').trim() });
-    showEditor(existing ? AieyesI18n.t("编辑唤醒任务") : AieyesI18n.t("新建唤醒任务"), `<div class="wake-section">${field('name', AieyesI18n.t("名称"), task.name)}<div class="form-row"><label for="wake-agent">Agent</label><select id="wake-agent"></select></div><div class="form-row"><label for="wake-account">${AieyesI18n.t("账户")}</label><select id="wake-account"></select></div><div class="form-row"><label for="wake-source">${AieyesI18n.t("运行位置")}</label><select name="sourceId" id="wake-source">${sources.map((s) => option(s.id, `${AieyesUI.sourceDisplayName(s)} · ${s.hostId ? state.settings.hosts.find((h) => h.id === s.hostId)?.name ?? s.hostId : AieyesI18n.t("本机")}`, task.sourceId)).join('')}</select></div><p id="wake-deployed-note" class="tiny muted wake-field-note" hidden></p><div id="wake-profile"></div><div class="wake-target-meta"><p id="wake-target-reason" class="tiny muted" role="status"></p><div class="actions" id="wake-codex-actions" hidden><button type="button" id="wake-reconcile">${AieyesI18n.t("检查并关联")}</button><button type="button" id="wake-manage-account">${AieyesI18n.t("完成账户关联 / 登录")}</button></div></div></div><fieldset class="wake-times"><legend class="sr-only">${AieyesI18n.t("每天固定时刻 · 目标机器时区")}</legend><div class="wake-times-head"><span class="wake-times-title">${AieyesI18n.t("每天固定时刻 · 目标机器时区")}</span><button type="button" id="wake-add-time">${AieyesI18n.t("添加时刻")}</button></div><input type="hidden" id="field-times" name="times" value="${escapeHTML(task.times.join(','))}"><div id="wake-time-rows"></div><div class="wake-suggestion" role="status"><span id="wake-suggestion" class="tiny muted"></span><button type="button" id="wake-apply-suggestion" hidden>${AieyesI18n.t("采用")}</button></div><p id="wake-time-zone" class="muted tiny">${AieyesI18n.t("读取模型后显示目标时区及本机时间")}</p></fieldset><div class="wake-section"><div class="form-row wake-model-row"><label for="wake-model">${AieyesI18n.t("模型")}</label><div class="wake-model-field"><input name="model" id="wake-model" list="wake-models" placeholder="${AieyesI18n.t("点击「读取可用模型」或手动输入")}" value="${escapeHTML(task.model)}" required><datalist id="wake-models"></datalist><button id="wake-probe" type="button">${AieyesI18n.t("读取可用模型")}</button></div></div><p class="tiny muted wake-field-note" id="wake-capability">${task.model ? '' : AieyesI18n.t("请先点击「读取可用模型」或填写模型 ID")}</p><div class="form-row"><label for="wake-effort">${AieyesI18n.t("推理强度")}</label><select name="effort" id="wake-effort">${['', ...(task.effort === 'none' ? ['none'] : []), 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].map((e) => option(e, e || AieyesI18n.t("模型默认"), task.effort)).join('')}</select></div><div class="form-row wake-prompt-row"><label for="wake-prompt">${AieyesI18n.t("提示词")}</label><textarea id="wake-prompt" name="prompt" rows="3" maxlength="4000">${escapeHTML(task.prompt)}</textarea></div><p class="tiny muted wake-field-note">${AieyesI18n.t("模型请求可能消耗订阅额度，实际消耗取决于模型和提示词。")}</p></div><details class="settings-details wake-advanced"><summary>${AieyesI18n.t("执行选项")}</summary>${field('binary', AieyesI18n.t("CLI 路径（留空使用数据源配置）"), task.binary)}</details>`, async (f) => {const value = values(f);if (!deployed && !targets.some((t) => t.accountKey === $('#wake-account').value && t.sourceId === value.sourceId && (t.profileId ?? null) === (value.codexProfileId ?? null) && (t.canDraft ?? t.canWake))) throw new Error(AieyesI18n.t("此账户与所选目录尚未关联，请检查账户和执行档案"));await api('wakeups.save', { task: value });await refresh();}, 'wakeup');
+    showEditor(existing ? AieyesI18n.t("编辑唤醒任务") : AieyesI18n.t("新建唤醒任务"), `<div class="wake-section">${field('name', AieyesI18n.t("名称"), task.name)}${existing ? '' : `<h3>${AieyesI18n.t("1 · 执行对象")}</h3>`}<div class="form-row"><label for="wake-agent">Agent</label><select id="wake-agent"></select></div><div class="form-row"><label for="wake-account">${AieyesI18n.t("账户")}</label><select id="wake-account"></select></div><div class="form-row"><label for="wake-source">${AieyesI18n.t("运行位置")}</label><select name="sourceId" id="wake-source">${sources.map((s) => option(s.id, `${AieyesUI.sourceDisplayName(s)} · ${s.hostId ? state.settings.hosts.find((h) => h.id === s.hostId)?.name ?? s.hostId : AieyesI18n.t("本机")}`, task.sourceId)).join('')}</select></div><p id="wake-deployed-note" class="tiny muted wake-field-note" hidden></p><div id="wake-profile"></div><div class="wake-target-meta"><p id="wake-target-reason" class="tiny muted" role="status"></p><div class="actions" id="wake-codex-actions" hidden><button type="button" id="wake-reconcile">${AieyesI18n.t("检查并关联")}</button><button type="button" id="wake-manage-account">${AieyesI18n.t("完成账户关联 / 登录")}</button></div></div></div>${existing ? '' : `<h3>${AieyesI18n.t("2 · 时刻与模型")}</h3>`}<fieldset class="wake-times"><legend class="sr-only">${AieyesI18n.t("每天固定时刻 · 目标机器时区")}</legend><div class="wake-times-head"><span class="wake-times-title">${AieyesI18n.t("每天固定时刻 · 目标机器时区")}</span><button type="button" id="wake-add-time">${AieyesI18n.t("添加时刻")}</button></div><input type="hidden" id="field-times" name="times" value="${escapeHTML(task.times.join(','))}"><div id="wake-time-rows"></div><div class="wake-suggestion" role="status"><span id="wake-suggestion" class="tiny muted"></span><button type="button" id="wake-apply-suggestion" hidden>${AieyesI18n.t("采用")}</button></div><p id="wake-time-zone" class="muted tiny">${AieyesI18n.t("读取模型后显示目标时区及本机时间")}</p></fieldset><div class="wake-section"><div class="form-row wake-model-row"><label for="wake-model">${AieyesI18n.t("模型")}</label><div class="wake-model-field"><input name="model" id="wake-model" list="wake-models" placeholder="${AieyesI18n.t("点击「读取可用模型」或手动输入")}" value="${escapeHTML(task.model)}" required><datalist id="wake-models"></datalist><button id="wake-probe" type="button">${AieyesI18n.t("读取可用模型")}</button></div></div><p class="tiny muted wake-field-note" id="wake-capability">${task.model ? '' : AieyesI18n.t("请先点击「读取可用模型」或填写模型 ID")}</p><div class="form-row"><label for="wake-effort">${AieyesI18n.t("推理强度")}</label><select name="effort" id="wake-effort">${['', ...(task.effort === 'none' ? ['none'] : []), 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].map((e) => option(e, e || AieyesI18n.t("模型默认"), task.effort)).join('')}</select></div><div class="form-row wake-prompt-row"><label for="wake-prompt">${AieyesI18n.t("提示词")}</label><textarea id="wake-prompt" name="prompt" rows="3" maxlength="4000">${escapeHTML(task.prompt)}</textarea></div><p class="tiny muted wake-field-note">${AieyesI18n.t("模型请求可能消耗订阅额度，实际消耗取决于模型和提示词。")}</p></div><details class="settings-details wake-advanced"><summary>${AieyesI18n.t("执行选项")}</summary>${field('binary', AieyesI18n.t("CLI 路径（留空使用数据源配置）"), task.binary)}</details>`, async (f) => {const value = values(f);if (!deployed && !targets.some((t) => t.accountKey === $('#wake-account').value && t.sourceId === value.sourceId && (t.profileId ?? null) === (value.codexProfileId ?? null) && (t.canDraft ?? t.canWake))) throw new Error(AieyesI18n.t("此账户与所选目录尚未关联，请检查账户和执行档案"));await api('wakeups.save', { task: value });await refresh();}, 'wakeup');
     $('#editor-form button[type=submit]').textContent = AieyesI18n.t("保存草稿");
     if (deployed) {$('#wake-source').disabled = true;const note = $('#wake-deployed-note');note.textContent = AieyesI18n.t("更换运行位置前请移除旧部署。");note.hidden = false;}
-    let targetZone = deployed?.timezone;const updateLocalTimes = () => document.querySelectorAll('[data-local-time]').forEach((el) => el.textContent = targetZone ? AieyesUI.targetTimeLocal(times[Number(el.dataset.localTime)], targetZone) : '');
+    let targetZone = deployed?.timezone;const updateLocalTimes = () => {
+      const preview=$('#wake-overlap');
+      if (preview) preview.innerHTML=overlapHTML(times,targetZone);
+      document.querySelectorAll('[data-local-time]').forEach((el) => el.textContent = targetZone ? AieyesUI.targetTimeLocal(times[Number(el.dataset.localTime)], targetZone) : '');};
     let times = [...task.times];
     // Only an untouched default of a new task is replaced by a suggestion; otherwise it is added.
     let timesEdited = Boolean(existing),suggestion = null,suggestionRevision = 0;
@@ -232,6 +338,7 @@
         const choices = (count, selected) => Array.from({ length: count }, (_, value) => {const text = String(value).padStart(2, '0');return option(text, text, selected);}).join('');
         return `<div class="wake-time-row"><div class="wake-time-picker" role="group" aria-label="${escapeHTML(AieyesI18n.t("目标时间 {0}", i + 1))}"><select data-wake-time="${i}" data-time-part="hour" aria-label="${escapeHTML(AieyesI18n.t("目标时间 {0}：小时", i + 1))}">${choices(24, hour)}</select><span aria-hidden="true">:</span><select data-wake-time="${i}" data-time-part="minute" aria-label="${escapeHTML(AieyesI18n.t("目标时间 {0}：分钟", i + 1))}">${choices(60, minute)}</select></div><span data-local-time="${i}" class="muted tiny"></span><button type="button" data-remove-time="${i}" aria-label="${escapeHTML(AieyesI18n.t("移除时刻 {0}", time))}">${AieyesI18n.t("移除")}</button></div>`;
       }).join('');
+      root.insertAdjacentHTML('beforeend','<div id="wake-overlap" aria-live="polite"></div>');
       root.querySelectorAll('[data-wake-time]').forEach((input) => input.onchange = () => {
         const index = Number(input.dataset.wakeTime),row = input.closest('.wake-time-row');
         times[index] = row.querySelector('[data-time-part="hour"]').value + ':' + row.querySelector('[data-time-part="minute"]').value;timesEdited = true;
@@ -301,7 +408,7 @@
       profilePicker();$('#wake-probe').disabled = !$('#wake-source').value;
     };
     $('#wake-agent').onchange = () => {providerSelection = $('#wake-agent').value;accountSelection = '';task.sourceId = '';task.codexProfileId = null;$('#wake-source').value = '';$('#wake-profile').innerHTML = '';$('#field-binary').value = '';$('#wake-effort').value = '';clearCapabilities();populate();void loadSuggestion();};
-    $('#wake-account').onchange = () => {accountSelection = $('#wake-account').value;task.codexProfileId = null;$('#wake-profile').innerHTML = '';clearCapabilities();populate();void loadSuggestion();};
+    $('#wake-account').onchange = () => {accountSelection = $('#wake-account').value;task.sourceId = '';$('#wake-source').value = '';$('#wake-effort').value = '';task.codexProfileId = null;$('#wake-profile').innerHTML = '';clearCapabilities();populate();void loadSuggestion();};
     $('#wake-source').onchange = () => {task.codexProfileId = null;$('#wake-profile').innerHTML = '';clearCapabilities();profilePicker();void loadSuggestion();};
     $('#field-binary').addEventListener('input', clearCapabilities);
     populate();void loadSuggestion();
@@ -325,6 +432,8 @@
   }
   function bind() {
     bindQuick();
+    const day=$('#wake-day');
+    if(day) day.ontoggle=()=>{if(day.open) day.querySelector('div').innerHTML=daySchedule();};
     if (records === null && !loading) void refresh();
     $('#wake-add').onclick = () => edit();$('#wake-refresh').onclick = () => refresh();
     document.querySelectorAll('[data-wake-empty-add]').forEach((b) => b.onclick = () => edit());

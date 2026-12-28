@@ -22,17 +22,67 @@ import SwiftUI
 struct SetupGuideView: View {
     @ObservedObject var model: AppModel
     var finish: () -> Void
+    @State private var goalFilter = "all"
+    private var selectedGoals: [SetupGuide.Goal] {
+        SetupGuide.goals.filter { goal in
+            if goalFilter == "all" { return goal.id != "hosts" || scene != "local" }
+            if goal.id == "hosts" { return scene != "local" || goalFilter == "hosts" }
+            return goal.id == "usage" && goalFilter != "hosts"
+        }
+    }
+    private var goalChoice: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Picker(L("目标"), selection: $goalFilter) {
+                Text(L("全部")).tag("all")
+                Text(L("用量记录")).tag("usage")
+                Text(L("账户额度")).tag("quota")
+                Text(L("服务器资源")).tag("hosts")
+            }.pickerStyle(.segmented).controlSize(.large).labelsHidden()
+            if firstRun {
+                VStack(alignment:.leading, spacing:12) {
+                    HStack {
+                        Text(goalFilter == "quota" ? L("账户额度") : goalFilter == "hosts" ? L("服务器资源") : L("今日用量")).font(AppFont.section)
+                        Spacer()
+                        Text(L("示例数据")).stateLabel(Palette.warn)
+                    }
+                    HStack(spacing:24) {
+                        if goalFilter == "quota" {
+                            example("5h " + L("剩余"), "65%", 0.65)
+                            example("7d " + L("剩余"), "58%", 0.58)
+                        } else if goalFilter == "hosts" {
+                            example("CPU", "42%", 0.42)
+                            example(L("内存"), "25%", 0.25)
+                        } else {
+                            example("Token", "450K", nil)
+                            example(L("API 等价成本"), "$15.43", nil)
+                        }
+                    }
+                }.readingBlock()
+            }
+        }
+    }
+    private func example(_ label: String, _ value: String, _ fraction: Double?) -> some View {
+        VStack(alignment:.leading,spacing:6) {
+            Text(label).font(AppFont.secondary)
+            Text(value).font(AppFont.title).monospacedDigit()
+            if let fraction { ReadingBar(value:fraction) }
+        }.frame(maxWidth:.infinity,alignment:.leading)
+    }
     @StateObject private var observations = SetupGuideObservations()
     @AppStorage("setup.scene.v1") private var savedScene = ""
-    @AppStorage("setup.expanded.v2") private var expanded = "usage,network,refresh,hosts,wakeups,panel,prices,notifications"
+    @AppStorage("setup.expanded.v2") private var expanded: String?
+    private var expandedGoals: String {
+        expanded ?? (firstRun ? "" : "usage,network,refresh,hosts,wakeups,panel,prices,notifications")
+    }
     @AppStorage(NativePanelKey.accounts.rawValue) private var panelPreference = "{}"
     private var scene: String { ["local", "ssh", "mixed"].contains(savedScene) ? savedScene : model.settings.hosts.isEmpty ? "local" : model.settings.localDeviceEnabled == false ? "ssh" : "mixed" }
     private var checks: SetupGuideChecks {
         .init(settings: model.settings, dashboard: observations.errors.contains("dashboard") ? nil : observations.dashboard ?? model.dashboard, hosts: model.hosts, wakeups: observations.wakeups, errors: observations.errors, scene: scene, panelPreference: panelPreference)
     }
+    private var firstRun: Bool { SetupGuide.needsSetup(model.settings) }
     private func expansion(_ id: String) -> Binding<Bool> {
-        Binding(get: { expanded.split(separator: ",").contains(Substring(id)) }, set: { value in
-            var ids = Set(expanded.split(separator: ",").map(String.init))
+        Binding(get: { expandedGoals.split(separator: ",").contains(Substring(id)) }, set: { value in
+            var ids = Set(expandedGoals.split(separator: ",").map(String.init))
             if value { ids.insert(id) } else { ids.remove(id) }
             expanded = ids.sorted().joined(separator: ",")
         })
@@ -50,11 +100,27 @@ struct SetupGuideView: View {
                         Button(observations.loading ? L("正在读取状态…") : L("重新读取状态")) { Task { await observations.load() } }.disabled(observations.loading)
                         Button(L("返回总览"), action: finish)
                     }
+                    goalChoice
+                    if firstRun {
+                        if scene != "ssh" && goalFilter == "quota" {
+                            Button(L("添加账户")) { model.openSettings(.init(section:"accounts")) }.buttonStyle(.aieyesPrimary)
+                        } else if scene != "ssh" && goalFilter == "hosts" {
+                            Button(L("配置机器")) { model.openSettings(.init(category:"servers")) }.buttonStyle(.aieyesPrimary)
+                        } else {
+                        HStack {
+                            Text(scene == "ssh" ? L("先连接服务器，再选择日志目录") : L("统计本机用量只需日志目录，账户额度可稍后配置"))
+                            Spacer()
+                            Button(scene == "ssh" ? L("添加 SSH 主机") : L("选择目录")) {
+                                if scene == "ssh" { model.openSettings(.init(category: "servers", section: "add-host")) }
+                                else { model.openSettings(.init(section: "machines")) }
+                            }.buttonStyle(.aieyesPrimary)
+                        }
+                    }
+                    }
                     if !observations.errors.isEmpty { Text(L("部分状态读取失败，请重试或打开对应设置。")).font(AppFont.secondary).foregroundStyle(Palette.warn) }
                 }
-                GuideCardLayout() {
-                    ForEach(SetupGuide.goals.filter { $0.id != "hosts" || scene != "local" }) { goal in goalCard(goal) }
-                }
+                if selectedGoals.count == 1, let goal = selectedGoals.first { goalCard(goal) }
+                else { GuideCardLayout { ForEach(selectedGoals) { goal in goalCard(goal) } } }
                 Surface {
                     DisclosureGroup(isExpanded: expansion("more")) {
                         VStack(alignment: .leading, spacing: 16) {
@@ -72,7 +138,10 @@ struct SetupGuideView: View {
         }.font(AppFont.body).task { await observations.load() }
     }
     private func goalCard(_ goal: SetupGuide.Goal) -> some View {
-        let rows = checks.rows(goal.id)
+        let narrowed = goal.id == "usage" && goalFilter != "all"
+        let rows = checks.rows(goal.id).filter { row in
+            !narrowed || (goalFilter == "quota") == (row.destination.accountKey != nil || row.destination.section == "accounts")
+        }
         let warnings = rows.filter { $0.level == "warn" }.count, pending = rows.filter { $0.level == "pending" }.count
         let status = warnings > 0 ? L("{0} 项需检查" , warnings) : pending > 0 ? L("{0} 项待配置或验证" , pending) : L("查看当前状态")
         return Surface {
@@ -80,7 +149,10 @@ struct SetupGuideView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Divider()
                     ForEach(Array(rows.enumerated()), id: \.offset) { _, row in checkRow(row) }
-                    if goal.id == "usage" {
+                    if narrowed && goalFilter == "usage" {
+                        Text(L("价格为可选项，不影响 Token 统计")).foregroundStyle(.secondary)
+                    }
+                    if goal.id == "usage" && goalFilter != "usage" {
                         FlowLayout(spacing: 8) {
                             ForEach(CoreContract.agentProviders, id: \.self) { provider in
                                 Button { model.openSettings(.init(provider: provider, section: "accounts")) } label: { ProviderIdentity(provider: provider, markSize: 20) }
@@ -88,17 +160,17 @@ struct SetupGuideView: View {
                         }
                     }
                     FlowLayout(spacing: 8) {
-                        ForEach(Array(goal.actions.enumerated()), id: \.offset) { _, action in Button(action.title) { model.openSettings(action.destination) } }
+                        ForEach(Array(goal.actions.filter { !narrowed || ($0.destination.section == "accounts") == (goalFilter == "quota") }.enumerated()), id: \.offset) { _, action in Button(action.title) { model.openSettings(action.destination) } }
                     }
                     if goal.id == "network" { networkHelp }
-                    else { DisclosureGroup(L("配置步骤")) {
+                    else if !narrowed { DisclosureGroup(L("配置步骤")) {
                         ForEach(Array(goal.steps.enumerated()), id: \.offset) { index, text in Text("\(index + 1). " + text).fixedSize(horizontal: false, vertical: true) }
                         if !goal.help.isEmpty { Text(goal.help).font(AppFont.secondary).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                     } }
                 }.padding(.top, 12)
             } label: {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(goal.title).font(AppFont.section).fixedSize(horizontal: false, vertical: true)
+                    Text(narrowed ? (goalFilter == "usage" ? L("用量记录") : L("账户额度")) : goal.title).font(AppFont.section).fixedSize(horizontal: false, vertical: true)
                     Text(status).font(AppFont.secondary).foregroundStyle(warnings > 0 ? Palette.warn : Color.secondary)
                 }
             }
@@ -116,13 +188,10 @@ struct SetupGuideView: View {
     }
     private func checkRow(_ row: SetupGuide.Check) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(row.label).font(AppFont.secondary.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+            Text(row.label).font(AppFont.section).fixedSize(horizontal: false, vertical: true)
             FlowLayout(spacing: 8) {
-                Text(row.status.title).font(AppFont.caption.weight(.medium))
-                    .padding(.horizontal, 7).padding(.vertical, 3)
-                    .background((row.level == "warn" ? Palette.warn : row.level == "ok" ? Palette.ok : Palette.accent).opacity(DesignTokens.controlTintOpacity), in: Capsule())
-                    .foregroundStyle(row.level == "warn" ? Palette.warn : row.level == "ok" ? Palette.ok : Palette.accent)
-                Text(row.text).font(AppFont.secondary).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(row.status.title).stateLabel(row.level == "warn" ? Palette.warn : row.level == "ok" ? Palette.ok : Palette.accent)
+                Text(row.text).font(AppFont.body).fixedSize(horizontal: false, vertical: true)
             }
             if let time = row.updatedAt, time > 0 {
                 Text(L("上次数据：") + Date(timeIntervalSince1970: time).formatted(Date.FormatStyle(date: .numeric, time: .standard).locale(AieyesLocale.locale))).font(AppFont.caption).foregroundStyle(.secondary)

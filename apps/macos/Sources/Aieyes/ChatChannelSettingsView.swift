@@ -6,12 +6,33 @@ struct ChatChannelSettingsView: View {
     @State private var editing = false
     @State private var unpairing: ChatChannelStatus?
     @AppStorage("aieyes.language") private var language = "zh-CN"
+    private func progress(_ status: ChatChannelStatus) -> some View {
+        let configured = status.hasSecret && !status.appId.isEmpty
+        let steps = [(L("配置飞书"), configured && status.enabled), (L("长连接"), status.connection.state == "connected"), (L("配对私聊"), status.paired)]
+        return HStack(spacing: 8) {
+            ForEach(steps.indices, id: \.self) { index in
+                let step = steps[index]
+                let next = index == steps.firstIndex(where:{ !$0.1 })
+                VStack(alignment: .leading, spacing: 6) {
+                    Capsule().fill(step.1 ? Palette.ok : next ? Palette.accent : Color.secondary.opacity(0.22)).frame(height: 5)
+                    HStack(spacing: 5) {
+                        Image(systemName: step.1 ? "checkmark.circle.fill" : "\(index + 1).circle")
+                        Text(step.0)
+                        }.font(AppFont.body.weight(.medium))
+                    Text(next ? L("下一步") : step.1 ? L("已完成") : L("未完成")).stateLabel(next ? Palette.accent : step.1 ? Palette.ok : Color.secondary)
+                }
+                .accessibilityElement(children: .ignore).accessibilityLabel(step.0)
+                .accessibilityValue(step.1 ? L("已完成") : L("未完成"))
+            }
+        }.padding(.vertical, 4)
+    }
     var body: some View {
         let _ = language
         Group {
         Section(L("飞书会话控制")) {
             Text(L("在个人私聊中回复问题，或在中断、完成后继续原会话。支持本机与 SSH，按 Agent 和终端能力接入。")).font(AppFont.secondary).foregroundStyle(.secondary)
             if let status = service.status {
+                progress(status)
                 LabeledContent(L("连接状态"), value: status.connectionTitle)
                 LabeledContent(L("个人私聊"), value: status.paired ? L("已配对") : L("尚未配对"))
                 if !status.appId.isEmpty { LabeledContent("App ID") { Text(verbatim: status.appId).textSelection(.enabled) } }

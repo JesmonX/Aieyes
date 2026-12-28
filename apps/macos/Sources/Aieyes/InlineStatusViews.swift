@@ -220,6 +220,7 @@ struct AccountDeviceTags: View {
     enum State { case inUse, signedIn, signedOut, pending }
     struct Tag: Identifiable { let id: String, name: String, state: State }
     var tags: [Tag]
+    var accountName: String? = nil
     static func state(_ rows: [AccountDeviceStatus]) -> State {
         if rows.contains(where: { $0.current == true }) { return .inUse }
         if rows.isEmpty || rows.contains(where: { $0.current == nil || $0.credential == nil || $0.error != nil }) { return .pending }
@@ -237,6 +238,10 @@ struct AccountDeviceTags: View {
     var body: some View {
         let _ = interfaceLanguage
         FlowLayout(spacing: 6) {
+            if let accountName {
+                Text(accountName).font(AppFont.body.weight(.semibold)).lineLimit(2).truncationMode(.middle).help(accountName)
+                    .frame(width: 185, alignment: .leading).padding(.vertical, 2)
+            }
             ForEach(tags) { tag in
                 let text = tag.name + " · " + Self.label(tag.state)
                 HStack(spacing: 5) {
@@ -244,9 +249,9 @@ struct AccountDeviceTags: View {
                     Text(text).lineLimit(1)
                     dot(tag.state)
                 }
-                .font(AppFont.caption)
-                .padding(.horizontal, 8).padding(.vertical, 3)
-                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.14)))
+                .font(AppFont.secondary)
+                .padding(.horizontal, 8).padding(.vertical, 5)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius:6))
                 .help(text).accessibilityElement(children: .ignore).accessibilityLabel(text)
             }
         }

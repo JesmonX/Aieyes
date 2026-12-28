@@ -25,6 +25,10 @@
   const hintOf = (el) => (el.getAttribute('title') || el.dataset.hint || '').trim();
   function target(event) {
     if (!(event.target instanceof Element)) return null;
+    if (event.type === 'focusin' && event.target.matches('.quota-card,.quota-title')) {
+      const name = event.target.querySelector('.quota-name');
+      if (name?.firstElementChild?.scrollWidth > name?.firstElementChild?.clientWidth) return name;
+    }
     let el = event.target.closest('[title],[data-hint]');
     // The hovered control's own title is parked; a hint nested inside it still wins.
     if (parked?.el.contains(event.target) && (!el || el.contains(parked.el))) el = parked.el;
@@ -44,7 +48,7 @@
   }
   const accessibleName = (el) => (el.getAttribute('aria-label') || el.textContent || '').replace(/\s+/g, ' ').trim();
   // A bubble over an open menu or one that repeats the visible label only gets in the way.
-  const redundant = (el, text) => el.getAttribute('aria-expanded') === 'true' || el.tagName === 'SUMMARY' && el.parentElement?.open || visibleText(el) === text;
+  const redundant = (el, text) => el.matches('.quota-name') && el.firstElementChild?.scrollWidth > el.firstElementChild?.clientWidth ? false : el.getAttribute('aria-expanded') === 'true' || el.tagName === 'SUMMARY' && el.parentElement?.open || visibleText(el) === text;
   // While parked the text lives in data-hint, then both attributes are put back.
   function park(el) {
     if (parked?.el === el) return;

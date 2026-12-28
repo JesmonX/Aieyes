@@ -520,8 +520,8 @@ struct AccountsSettingsView: View {
             }
             ForEach(accounts, id: \.key) { account in
                 HStack {
-                    AccountStatusSummary(model: model, account: account)
-                    Spacer(); Button(L("设置")) { selectedAccount = account }
+                    AccountStatusSummary(model: model, account: account).frame(maxWidth: .infinity, alignment: .leading)
+                    Button(L("设置")) { selectedAccount = account }
                 }
             }
             if accounts.isEmpty { Text(L("尚未添加账户")).foregroundStyle(.secondary) }
@@ -620,11 +620,10 @@ private struct AccountStatusSummary: View {
     var body: some View {
         let _ = interfaceLanguage;
         VStack(alignment: .leading, spacing: 4) {
-            Text(account.name)
-            // One tag per machine instead of "signed in a/b · in use c/d".
-            AccountDeviceTags(tags: model.accountMachineIDs(account.provider).map { machine in
+            let tags = model.accountMachineIDs(account.provider).map { machine in
                 AccountDeviceTags.Tag(id: machine, name: model.machineName(machine), state: AccountDeviceTags.state(status.rows.filter { $0.machineId == machine }))
-            }).help(model.accountCounts(account))
+            }
+            AccountDeviceTags(tags: tags, accountName: account.name).help(model.accountCounts(account))
             if let identity = status.rows.first(where: { $0.current == true && $0.identity != nil })?.identity {
                 Text(identity.summary).font(AppFont.secondary).foregroundStyle(.secondary).textSelection(.enabled)
             }

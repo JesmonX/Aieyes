@@ -131,13 +131,13 @@ struct WakeRunSummary: View {
                 let seconds = stamp - now.timeIntervalSince1970
                 next = seconds > 0 ? L("下次 {0}（{1}后）", clock(stamp), Format.uptime(max(60, seconds))) : L("下次 ") + clock(stamp)
             } else { next = L("下次执行待确认") }
-            parts.append(Text(next))
+            parts.insert(Text(deployment?.enabled == true && status.nextRunAt != nil ? L("{0} · 本机时间", next) : next).bold(), at: 0)
         }
         return parts.enumerated().reduce(Text("")) { result, entry in result + Text(entry.offset == 0 ? "" : " · ") + entry.element }
     }
     var body: some View {
         if status != nil {
-            line.font(AppFont.secondary).foregroundStyle(.secondary).monospacedDigit()
+            line.font(AppFont.body).foregroundStyle(.primary).monospacedDigit().readingBlock()
                 .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("wakeup-run-summary")
         }
     }

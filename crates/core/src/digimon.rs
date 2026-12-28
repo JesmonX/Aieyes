@@ -317,6 +317,8 @@ pub struct DigimonStatus {
     pub training_tokens: u64,
     #[serde(default)]
     pub training_can_evolve: bool,
+    #[serde(default)]
+    pub training_tokens_to_next: Option<u64>,
     pub line_name: String,
     pub line_name_en: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1439,6 +1441,7 @@ fn build_status_with_dev(
             .map_or_else(|| config.line_id.clone(), |t| t.line_id.clone()),
         training_tokens: tokens,
         training_can_evolve: evolved_index < reachable_index,
+        training_tokens_to_next: next.map(|s| s.threshold.saturating_sub(tokens)),
         line_name: line_name.into(),
         line_name_en: line_name_en.into(),
         available_lines: available_lines(config, dev_mode),
@@ -1624,6 +1627,9 @@ fn status_with_assets(
         && let Some(progress) = config.other_lines.get(&training.line_id)
     {
         st.training_tokens = training.total(store)?;
+        st.training_tokens_to_next = stages_for_line(&training.line_id)?
+            .get(usize::from(progress.evolved_stage) + 1)
+            .map(|s| s.threshold.saturating_sub(st.training_tokens));
         st.training_can_evolve =
             reachable_stage(stages_for_line(&training.line_id)?, st.training_tokens)
                 > progress.evolved_stage;

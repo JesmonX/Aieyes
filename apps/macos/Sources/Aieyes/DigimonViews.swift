@@ -78,6 +78,7 @@ struct DigimonStatus: Decodable, Equatable {
     var trainingLineId: String? = nil
     var trainingTokens: Double? = nil
     var trainingCanEvolve: Bool? = nil
+    var trainingTokensToNext: Double? = nil
     var lineName: String
     var lineNameEn: String
     var availableLines: [DigimonLineSummary]? = nil
@@ -1264,9 +1265,11 @@ struct DigimonSettingsSection: View {
         let currentLineId = status.lineId
         let target = status.trainingLineId ?? currentLineId
         let candidates = lines.filter { $0.state == .inProgress || $0.state == .available || $0.id == target }
-        return VStack(alignment: .leading, spacing: 6) {
-            Text(L("数码兽选择"))
-                .font(.system(size: 12, weight: .medium))
+        let display = VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label(L("桌面外观"), systemImage: "desktopcomputer")
+                Text(language == "en" ? status.stageNameEn : status.stageName).fontWeight(.semibold)
+            }.font(AppFont.body)
 
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 6), count: lines.count), spacing: 6) {
                 ForEach(lines) { line in
@@ -1293,12 +1296,8 @@ struct DigimonSettingsSection: View {
                                 .multilineTextAlignment(.center)
                                 .fontWeight(isActive ? .semibold : .regular)
                             if let state = line.state {
-                                let backgroundTarget = !isActive && line.id == target && state == .inProgress
-                                Text(backgroundTarget ? L("培养中 · {0} Token", DigimonVisual.compactTokens(status.trainingTokens ?? 0)) : state.label)
-                                    .font(AppFont.caption)
-                                    .foregroundStyle(.secondary)
-                                if backgroundTarget && status.trainingCanEvolve == true {
-                                    Text(L("可进化")).font(AppFont.caption).foregroundStyle(Palette.accent)
+                                if (!isActive && line.id != target) || state != .inProgress {
+                                    Text(state.label).font(AppFont.caption).foregroundStyle(.secondary)
                                 }
                             }
                         }
@@ -1319,25 +1318,43 @@ struct DigimonSettingsSection: View {
                     .font(AppFont.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if candidates.count > 1 {
-                Picker(L("Token 培养对象"), selection: Binding(
-                    get: { target },
-                    set: { id in Task { await model.configureDigimon(trainingLineId: id) } }
-                )) {
-                    ForEach(candidates) { line in
-                        let name = line.localizedName(language)
-                        Text(line.state == .available ? L("开启并培养 {0}", name) : name)
-                            .tag(line.id)
-                            .disabled(line.state == .completed)
-                    }
-                }
-                .disabled(model.digimonBusy || model.live.digimonEvolutionSequence != nil)
-                Text(L("新增 Token 只计入所选数码兽，切换外观不影响培养对象。"))
-                    .font(AppFont.caption).foregroundStyle(.secondary)
-            } else if lines.contains(where: { $0.id != "omegamon" && $0.state == .locked }) {
-                Text(L("进化到究极体后才能开启下一条进化线"))
-                    .font(AppFont.caption).foregroundStyle(.secondary)
-            }
         }
+        return VStack(alignment: .leading, spacing: 8) {
+            display
+            Divider()
+            let selector = HStack(spacing: 8) {
+                Label(L("Token 培养对象"), systemImage: "bolt.fill").foregroundStyle(Palette.ok)
+                if candidates.count > 1 {
+                    Picker(L("Token 培养对象"), selection: Binding(
+                        get: { target },
+                        set: { id in Task { await model.configureDigimon(trainingLineId: id) } }
+                    )) {
+                        ForEach(candidates) { line in
+                            let name = line.localizedName(language)
+                            Text(line.state == .available ? L("开启并培养 {0}", name) : name)
+                                .tag(line.id).disabled(line.state == .completed)
+                        }
+                    }.labelsHidden().fixedSize()
+                    .disabled(model.digimonBusy || model.live.digimonEvolutionSequence != nil)
+                    .help(L("新增 Token 只计入所选数码兽，切换外观不影响培养对象。"))
+                } else if let line = candidates.first {
+                    Text(line.localizedName(language)).fontWeight(.medium)
+                }
+            }
+            let progress = HStack(spacing: 8) {
+                let earned = status.trainingTokens ?? status.lifetimeTokens
+                Text(DigimonVisual.compactTokens(earned) + " Token").fontWeight(.semibold).monospacedDigit()
+                if status.trainingCanEvolve == true {
+                    Text(L("可进化")).stateLabel(Palette.ok)
+                } else if let left = status.trainingTokensToNext {
+                    Text(L("距下一阶段还差 {0}", DigimonVisual.compactTokens(left))).foregroundStyle(.secondary)
+                }
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 14) { selector; progress }.fixedSize()
+                VStack(alignment: .leading, spacing: 5) { selector; progress }
+            }.font(AppFont.body).padding(.vertical, 3)
+        }
+
     }
 }

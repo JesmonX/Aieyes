@@ -784,6 +784,9 @@ struct AieyesCommands: Commands {
         model?.stop()
     }
     private func capture<V: View>(_ content: V, size: NSSize, dark: Bool, to url: URL, opaqueBackground: Bool = true) async throws {
+        // Optional subset for focused native UI regression captures.
+        if let names = ProcessInfo.processInfo.environment["AIEYES_UI_CAPTURE_NAMES"],
+           !names.split(separator: ",").contains(Substring(url.deletingPathExtension().lastPathComponent)) { return }
         let view = NSHostingView(rootView: content.frame(width: size.width, height: size.height).background(opaqueBackground ? Color(nsColor: .windowBackgroundColor) : Color.clear).environment(\.colorScheme, dark ? .dark : .light))
         view.frame = NSRect(origin: .zero, size: size)
         let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
@@ -1028,7 +1031,7 @@ struct AieyesCommands: Commands {
                 try await capture(RootView(model: model).environment(\.previewAccessibleSurfaces, true), size: NSSize(width: 450, height: 720), dark: dark, to: root.appendingPathComponent("increased-contrast-\(dark ? "dark" : "light").png"))
                 for (kind, id) in [("host", model.settings.hosts.first?.id), ("source", model.settings.sources.first?.id), ("account", model.settings.accounts.first?.key)] {
                     if let id, let request = model.removalRequest(kind, id: id) {
-                        try await capture(DangerConfirmation(title: request.title, explanation: request.explanation, affected: request.affected, confirmLabel: L("确认移除"), cancel: {}, confirm: {}), size: NSSize(width: 510, height: 340), dark: dark, to: root.appendingPathComponent("confirm-\(kind)-\(dark ? "dark" : "light").png"))
+                        try await capture(DangerConfirmation(title: request.title, explanation: request.explanation, affected: request.affected, confirmLabel: kind == "host" ? L("移除服务器") : L("确认移除"), cancel: {}, confirm: {}), size: NSSize(width: 510, height: 340), dark: dark, to: root.appendingPathComponent("confirm-\(kind)-\(dark ? "dark" : "light").png"))
                     }
                 }
             }
@@ -1042,6 +1045,7 @@ struct AieyesCommands: Commands {
             // Seven models: the ring shows the top five plus "其他"; each list row carries its swatch.
             let rankedModels = (1...7).map { Aggregate(key: "model-\($0)", total: Double(8 - $0) * 10_000, cost: Double(8 - $0)) }
             for dark in [false, true] {
+                try await capture(ModelChart(models: rankedModels, cost: false, showRanks: true).padding(16), size: NSSize(width: 560, height: 360), dark: dark, to: root.appendingPathComponent("model-ranks-\(dark ? "dark" : "light").png"))
                 try await capture(ModelChart(models: rankedModels, cost: false), size: NSSize(width: 560, height: 260), dark: dark, to: root.appendingPathComponent("model-chart-\(dark ? "dark" : "light").png"))
                 try await capture(WakeEditor(model: model, task: WakeTask(times: ["08:00", "21:30"]), deployed: false) { _ in }, size: NSSize(width: 560, height: 640), dark: dark, to: root.appendingPathComponent("wake-editor-\(dark ? "dark" : "light").png"))
             }
@@ -1087,7 +1091,7 @@ struct AieyesCommands: Commands {
                 dormant.windows = [QuotaWindow(name: "5h", usedPercent: 0, windowMinutes: 300, resetsAt: Date().timeIntervalSince1970 + 7200), QuotaWindow(name: "7d", usedPercent: 20, windowMinutes: 10080, resetsAt: Date().timeIntervalSince1970 + 172800)]
                 try await capture(QuotaCard(quota: dormant), size: NSSize(width: 414, height: 450), dark: false, to: root.appendingPathComponent("quota-full-window-reset.png"))
             }
-            try await capture(QuotaOrderView(model: model).padding(20), size: NSSize(width: 488, height: 430), dark: false, to: root.appendingPathComponent("quota-order.png"))
+            try await capture(QuotaOrderView(model: model).padding(20), size: NSSize(width: 520, height: 640), dark: false, to: root.appendingPathComponent("quota-order.png"))
             for provider in ["antigravity", "deepseek"] {
                 let source = AgentSource(name: Format.provider(provider), provider: provider, path: "")
                 try await capture(SourceEditor(source: source, hosts: model.settings.hosts, onSave: { _ in }), size: NSSize(width: 570, height: 660), dark: false, to: root.appendingPathComponent(provider + "-source.png"))

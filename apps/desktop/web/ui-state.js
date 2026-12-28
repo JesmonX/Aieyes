@@ -176,6 +176,16 @@ window.AieyesUI = {
     if (next.quotaOrder) next.quotaOrder = next.quotaOrder.map((key) => this.canonicalAccountKey(key, aliases));
     return next;
   },
+  // Only the leading span can shrink. Keep the original text intact for assistive technology.
+  splitName(value) {
+    const name = String(value ?? '');
+    if (name.length <= 10) return `<span>${this.escapeHTML(name)}</span>`;
+    const chars = typeof Intl.Segmenter === 'function'
+      ? Array.from(new Intl.Segmenter().segment(name), part => part.segment)
+      : Array.from(name);
+    const tail = chars.splice(-5).join('');
+    return `<span>${this.escapeHTML(chars.join(''))}</span><span>${this.escapeHTML(tail)}</span>`;
+  },
   escapeHTML(value) {return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);},
   // One empty-state language for every page: a symbol on concentric rings (the quota-ring
   // motif), a title, one line of guidance and at most one action. `action` is button markup.

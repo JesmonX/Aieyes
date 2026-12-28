@@ -1,5 +1,10 @@
 import SwiftUI
 
+private func alertDuration(_ seconds: Int) -> String {
+    seconds.isMultiple(of: 60) ? L("{0} 分钟", seconds / 60) : L("{0} 秒", seconds)
+}
+
+
 /// Sustained CPU or memory alerts for monitored hosts, shown with the other notification settings.
 struct ServerAlertSettingsSection: View {
     @SurfaceModel var model: AppModel
@@ -22,8 +27,9 @@ struct ServerAlertSettingsSection: View {
             threshold(L("CPU 阈值"), binding(\.cpuPercent))
             threshold(L("内存阈值"), binding(\.memoryPercent))
             Picker(L("持续时间"), selection: binding(\.durationSeconds)) {
-                ForEach(durations, id: \.self) { Text($0.isMultiple(of: 60) ? L("{0} 分钟", String($0 / 60)) : L("{0} 秒", String($0))).tag($0) }
+                ForEach(durations, id: \.self) { Text(alertDuration($0)).tag($0) }
             }
+            Label(L("CPU ≥ {0}% 或内存 ≥ {1}%，持续 {2}", Int(preferences.cpuPercent), Int(preferences.memoryPercent), alertDuration(preferences.durationSeconds)),systemImage:"bell.badge").font(AppFont.body.weight(.semibold)).monospacedDigit().readingBlock(Palette.warn)
             Text(L("使用率达到阈值并持续所选时间后通知一次；回落后再次升高会重新通知。Webhook 的服务器告警使用同样的阈值，检查按服务器刷新间隔进行。")).font(AppFont.secondary).foregroundStyle(.secondary)
         }
     }

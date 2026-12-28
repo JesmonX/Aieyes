@@ -26,6 +26,15 @@ struct WakeupsView: View {
                     EmptyState(icon: "alarm", title: L("让 5 小时额度窗口提前开始计时"), message: L("在你开始工作前，按设定时刻向所选账户发一条很短的请求。窗口提前开始，也就提前重置。"), actionTitle: L("新建任务"), action: { editing = WakeTask() })
                 }
             }
+            if !store.records.isEmpty {
+                Section {
+                    DisclosureGroup(L("今日唤醒日程 · 本机时间")) {
+                        SurfaceTimeline(interval: 60) { context in
+                            WakeDay(records: store.records, statuses: store.statuses, now: context.date, settings: model.settings)
+                        }
+                    }
+                }
+            }
             ForEach(store.records) { record in Section { taskCard(record) } }
         }.formStyle(AdaptiveGroupedFormStyle()).background(OverlayScrollStyle()).font(AppFont.body).disabled(model.installingUpdate).task { await store.load() }
         .updateOperation(L("定时唤醒任务"), active: !store.operating.isEmpty)
@@ -56,6 +65,11 @@ struct WakeupsView: View {
                     .padding(.horizontal, 8).padding(.vertical, 3)
                     .background(health.color.opacity(0.12), in: Capsule())
             }
+            if r.deployment != nil {
+                SurfaceTimeline(interval: 60) { context in
+                    WakeRunSummary(deployment: r.deployment, status: status, now: context.date)
+                }
+            }
             if !identity.label.isEmpty {
                 HStack(spacing: 6) {
                     if let provider = identity.provider { ProviderMark(provider: provider, size: 16) }
@@ -67,7 +81,7 @@ struct WakeupsView: View {
             SurfaceTimeline(interval: 60) { context in
                 VStack(alignment: .leading, spacing: 8) {
                     WakeTimelineView(layout: WakeTimelineLayout(times: r.task.times, timezone: status?.timezone ?? r.deployment?.timezone, history: status?.history ?? [], now: context.date))
-                    WakeRunSummary(deployment: r.deployment, status: status, now: context.date)
+
                 }
             }
             HStack {
@@ -90,6 +104,9 @@ struct WakeupsView: View {
                 HStack { ErrorNotice(message: error, context: L("状态读取失败")).textSelection(.enabled); Button(L("重试状态")) { Task { await store.readStatus(r.id) } }.disabled(store.refreshing.contains(r.id)) }.font(AppFont.secondary).foregroundStyle(Palette.warn)
             }
             if let status = store.statuses[r.id] {
+                DisclosureGroup(L("计划与实际运行")) {
+                    WakePairs(record: r, status: status)
+                }
                 DisclosureGroup(L("最近运行记录（{0}）" , status.history.count)) {
                     ForEach(status.history) { run in VStack(alignment: .leading) { Text(Format.date(run.startedAt) + " · " + L(run.label)); Text(run.model + " / " + (run.effort.isEmpty ? L("默认") : run.effort)).foregroundStyle(.secondary) }.font(AppFont.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4) }
                 }
@@ -224,6 +241,7 @@ struct WakeEditor: View {
             Text(task.id.isEmpty ? L("新建唤醒任务") : L("编辑唤醒任务")).font(AppFont.title)
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if task.id.isEmpty { Label(L("1 · 执行对象"), systemImage:"person.crop.circle").font(AppFont.section).readingBlock() }
                     LabeledContent(L("名称")) { TextField(L("名称"), text: $task.name).labelsHidden() }
                     Picker("Agent", selection: Binding(get: { selectedProvider }, set: {
                         selectedProvider = $0; selectedAccount = ""; task.sourceId = ""; task.codexProfileId = nil
@@ -232,13 +250,13 @@ struct WakeEditor: View {
                         Text(L("请选择 Agent")).tag("")
                         ForEach(CoreContract.wakeupProviders, id: \.self) { Text(Format.provider($0)).tag($0) }
                     }.disabled(deployed).accessibilityIdentifier("wake-agent")
-                    Picker(L("账户"), selection: Binding(get: { selectedAccount }, set: { selectedAccount = $0; task.sourceId = ""; task.codexProfileId = nil; task.model = ""; capabilities = nil })) {
+                    Picker(L("账户"), selection: Binding(get: { selectedAccount }, set: { selectedAccount = $0; task.sourceId = ""; task.codexProfileId = nil; task.model = ""; task.effort = ""; capabilities = nil })) {
                         Text(L("请选择账户")).tag("")
                         ForEach(model.settings.accounts.filter { a in a.archived != true && CoreContract.sameAgent(a.provider, selectedProvider) && targets.rows.contains { $0.accountKey == a.key && CoreContract.wakeupProviders.contains($0.provider) } }, id: \.key) { Text($0.name).tag($0.key) }
                     }.disabled(deployed || selectedProvider.isEmpty).accessibilityIdentifier("wake-account")
                     Picker(L("运行位置"), selection: Binding(get: { targets.rows.first { $0.accountKey == selectedAccount && $0.sourceId == task.sourceId && $0.profileId == task.codexProfileId }?.id ?? "" }, set: { id in
                         guard let target = targets.rows.first(where: { $0.id == id }) else { return }
-                        task.sourceId = target.sourceId; task.codexProfileId = target.profileId; task.model = ""; capabilities = nil
+                        task.sourceId = target.sourceId; task.codexProfileId = target.profileId; task.model = ""; task.effort = ""; capabilities = nil
                     })) {
                         Text(L("请选择位置")).tag("")
                         ForEach(targets.rows.filter { $0.accountKey == selectedAccount }) { target in
@@ -255,8 +273,12 @@ struct WakeEditor: View {
                     ForEach(targets.errors, id: \.self) { Text($0).font(AppFont.secondary).foregroundStyle(Palette.warn) }
                     Button(L("重新检查登录")) { Task { await targets.load(model, includeUnavailable: true) } }.disabled(!targets.checking.isEmpty)
                     Text(L("离线时可先保存草稿。更换运行位置前请移除旧部署。")).font(AppFont.secondary).foregroundStyle(.secondary)
+                    if task.id.isEmpty { Label(L("2 · 时刻与模型"), systemImage:"clock").font(AppFont.section).readingBlock() }
                     ForEach(task.times.indices, id: \.self) { index in
                         timeRow(index)
+                    }
+                    if task.times.count > 1 {
+                        WakeOverlap(times: task.times, zone: capabilities?.timezone)
                     }
                     Button(L("添加时刻")) { timesEdited = true; task.times.append("08:00") }
                     suggestionRow
@@ -386,5 +408,186 @@ struct WakeEditor: View {
         busy = true; error = nil
         defer { busy = false }
         do { guard deployed || targets.rows.contains(where: { $0.accountKey == selectedAccount && $0.sourceId == task.sourceId && $0.profileId == task.codexProfileId && ($0.canDraft ?? $0.canWake) }) else { throw ClientError.message(L("此账户与所选目录的关联或身份尚未确认，请检查账户设置")) }; try await save(task); return true } catch { self.error = error.localizedDescription; return false }
+    }
+}
+
+// Resolve each scheduled wall-clock minute on its own date before comparing instants.
+private struct WakeSlot: Identifiable {
+    let date: Date, key: String
+    let run: WakeRun?
+    var id: String { key }
+    var local: String {
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return String(format:"%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+    }
+    static func slots(_ times: [String], zone: TimeZone, history: [WakeRun], now: Date) -> [Self] {
+        var calendar = Calendar(identifier:.gregorian)
+        calendar.timeZone = zone
+        var result: [Self] = []
+        for delta in -1...2 {
+            guard let day = calendar.date(byAdding:.day,value:delta,to:calendar.startOfDay(for:now)) else { continue }
+            let d = calendar.dateComponents([.year,.month,.day],from:day)
+            for time in Set(times) {
+                let parts = time.split(separator:":").compactMap { Int($0) }
+                guard parts.count == 2, let stamp = calendar.date(bySettingHour:parts[0],minute:parts[1],second:0,of:day,matchingPolicy:.strict,repeatedTimePolicy:.first),
+                    calendar.isDate(day,inSameDayAs:stamp) else { continue }
+                let key = String(format:"%04d-%02d-%02d:",d.year!,d.month!,d.day!) + time
+                result.append(Self(date:stamp,key:key,run:history.first { $0.manual != true && $0.scheduledSlot == key }))
+            }
+        }
+        return result.sorted { $0.date < $1.date }
+    }
+    static func today(_ record: WakeRecord, _ status: WakeStatus?, _ now: Date) -> [Self] {
+        guard let d=record.deployment, d.enabled, status?.installed != false, status?.enabled != false,
+              let zone = WakeupTime.timezone(status?.timezone ?? d.timezone)?.zone else { return [] }
+        return slots(d.task.times,zone:zone,history:status?.history ?? [],now:now).filter { Calendar.current.isDate($0.date,inSameDayAs:now) }
+    }
+}
+private struct WakeDay: View {
+    let records: [WakeRecord], statuses: [String:WakeStatus], now: Date
+    let settings: Settings
+
+    private func identity(_ record: WakeRecord) -> some View {
+        let task = record.deployment?.task ?? record.task
+        let owner = task.identity(in: settings)
+        let machine = record.deployment?.displayTarget
+        let name = owner.accountName ?? task.name
+        let details = [owner.accountName == nil ? nil : task.name, machine, task.model.isEmpty ? nil : task.model]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        return HStack(spacing: 7) {
+            if let provider = owner.provider { ProviderMark(provider: provider, size: 18) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).fontWeight(.semibold)
+                if !details.isEmpty { Text(details).font(AppFont.secondary).foregroundStyle(.secondary) }
+            }
+        }.frame(minWidth: 120, maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func result(_ point: WakeSlot) -> some View {
+        let done = point.run?.status == "success"
+        let future = point.date > now && point.run == nil
+        let label = done ? L("已完成") : point.run?.status == "failed" ? L("运行失败") :
+            point.run?.label ?? (future ? L("计划") : L("暂无记录"))
+        let tint = done ? Palette.ok : future ? Palette.accent : Palette.warn
+        return Text(label).stateLabel(tint)
+            .help(L("目标时刻") + " " + String(point.key.prefix(10)) + " " + String(point.key.suffix(5)))
+    }
+
+    var body: some View {
+        let plans = records.map { WakeSlot.today($0, statuses[$0.id], now) }
+        let times = Dictionary(grouping: plans.flatMap { $0 }, by: \.date)
+        let stamps = times.keys.sorted()
+        let inactive = records.indices.filter { plans[$0].isEmpty }
+        VStack(alignment: .leading, spacing: 9) {
+            ForEach(Array(stride(from: 0, to: stamps.count, by: 4)), id: \.self) { base in
+                let columns = Array(stamps.dropFirst(base).prefix(4))
+                let counts = Set(columns.map { times[$0]?.count ?? 0 })
+                Grid(alignment: .center, horizontalSpacing: 14, verticalSpacing: 7) {
+                    GridRow {
+                        HStack {
+                            Text(L("账户")).fontWeight(.medium)
+                            if counts.count == 1, let count = counts.first, count > 1 {
+                                Text(L("{0} 项同时执行", count)).font(AppFont.secondary).foregroundStyle(Palette.warn)
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        ForEach(columns, id: \.self) { date in
+                            let slots = times[date] ?? []
+                            VStack(spacing: 2) {
+                                Text(slots.first?.local ?? "").font(AppFont.section)
+                                if counts.count > 1 && slots.count > 1 {
+                                    Text(L("{0} 项同时执行", slots.count)).font(AppFont.secondary).foregroundStyle(Palette.warn)
+                                }
+                            }.frame(minWidth: 72, maxWidth: 140)
+                        }
+                    }
+                    ForEach(records.indices, id: \.self) { i in
+                        if plans[i].contains(where: { columns.contains($0.date) }) {
+                            Divider().gridCellUnsizedAxes(.horizontal)
+                            GridRow {
+                                identity(records[i])
+                                ForEach(columns, id: \.self) { date in
+                                    if let point = plans[i].first(where: { $0.date == date }) { result(point) }
+                                    else { Text("—").foregroundStyle(.secondary) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !inactive.isEmpty {
+                DisclosureGroup(L("无可确认日程 · {0} 项", inactive.count)) {
+                    ForEach(inactive, id: \.self) { i in
+                        let r = records[i], s = statuses[r.id]
+                        let health = WakeTaskHealth.resolve(r.deployment, status: s)
+                        HStack {
+                            identity(r)
+                            Text(s?.enabled == false ? L("已停用") : health == .deployed ? L("待确认") : health.label)
+                        }
+                    }
+                }.font(AppFont.secondary)
+            }
+        }.font(AppFont.body).monospacedDigit().padding(.vertical, 6)
+    }
+}
+
+private struct WakePairs: View {
+    let record: WakeRecord, status: WakeStatus
+    private func row(_ source: String, _ time: String, _ run: WakeRun?, future: Bool = false) -> some View {
+        GridRow {
+            Text(source).fontWeight(.medium).frame(maxWidth:.infinity,alignment:.leading)
+            Text(time).frame(minWidth:128,maxWidth:.infinity,alignment:.leading)
+            Text(run.map { Format.date($0.startedAt) } ?? "—").frame(minWidth:104,maxWidth:.infinity,alignment:.leading)
+            Text(run?.label ?? (future ? L("尚未到时") : L("暂无记录")))
+                .stateLabel(run == nil ? Color.secondary : run?.status == "success" ? Palette.ok : Palette.warn).frame(maxWidth:.infinity,alignment:.leading)
+        }
+    }
+    var body: some View {
+        let plan = WakeSlot.today(record, status, Date())
+        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
+            GridRow {
+                Text(L("触发方式")); Text(L("目标时刻")); Text(L("实际启动")); Text(L("结果"))
+            }.font(AppFont.secondary.weight(.semibold))
+            Divider().gridCellUnsizedAxes(.horizontal)
+            ForEach(plan) { p in
+                row(L("定时"), String(p.key.prefix(10)) + "  " + String(p.key.suffix(5)), p.run, future: p.date > Date())
+            }
+            ForEach(status.history.filter { run in !plan.contains { $0.run?.id == run.id } }) { run in
+                let source = run.manual == true ? L("手动") : run.scheduledSlot == nil ? L("未匹配") : L("定时")
+                let time = run.scheduledSlot.map { String($0.prefix(10)) + "  " + String($0.suffix(5)) } ?? "—"
+                row(source, time, run)
+            }
+        }.font(AppFont.body).monospacedDigit().frame(maxWidth:.infinity, alignment:.leading).padding(.vertical,8)
+    }
+}
+
+private struct WakeOverlap: View {
+    let times: [String], zone: String?
+    var body: some View {
+        let now = Date()
+        let resolved = WakeupTime.timezone(zone)?.zone
+        let list = WakeSlot.slots(times,zone:resolved ?? .current,history:[],now:now)
+        let layout = WakeTimelineLayout(times:times,timezone:zone,history:[],now:now)
+        let current = list.indices.filter { list[$0].key.hasPrefix(layout.day + ":") }
+        let start = current.first.map { list[$0].date } ?? now
+        let span = max(18000, (current.last.map { list[$0].date } ?? now).timeIntervalSince(start) + 18000)
+        let clock = Date.FormatStyle(date: .omitted, time: .shortened, timeZone: resolved ?? .current)
+        VStack(alignment:.leading, spacing:10) {
+            HStack { Text(L("约 5 小时参考窗口")).font(AppFont.section); Spacer(); Text(resolved == nil ? L("暂按本机时间估算") : zone ?? "") }
+            ForEach(current, id:\.self) { i in
+                let date = list[i].date
+                let color = i.isMultiple(of:2) ? Palette.accent : Palette.ok
+                Text(String(list[i].key.suffix(5)) + "  →  " + date.addingTimeInterval(18000).formatted(clock)).fontWeight(.medium)
+                GeometryReader { g in
+                    Capsule().fill(color.opacity(0.85)).frame(width:g.size.width * 18000/span)
+                        .offset(x:g.size.width * date.timeIntervalSince(start)/span)
+                }.frame(height: 9).background(Color.primary.opacity(0.07), in: Capsule())
+                if i+1 < list.count {
+                    let overlap = 300 - Int(list[i+1].date.timeIntervalSince(date)/60)
+                    if overlap > 0 {
+                        Label(L("{0} → {1} · 重叠 {2} 分钟",String(list[i].key.suffix(5)),String(list[i+1].key.suffix(5)),overlap), systemImage:"clock.badge.exclamationmark").stateLabel(Palette.warn)
+                    }
+                }
+            }
+        }.font(AppFont.secondary).monospacedDigit().readingBlock()
     }
 }

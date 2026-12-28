@@ -50,7 +50,7 @@
     const query = input.value.trim(),rows = AieyesSettingsIndex.search(query);
     list.hidden = !query;input.setAttribute('aria-expanded', String(Boolean(query)));
     document.querySelector('#content')?.toggleAttribute('data-settings-searching', Boolean(query));
-    list.innerHTML = !query ? '' : rows.length ? rows.map((row, i) => `<button type="button" data-settings-result="${i}"><strong>${escape(AieyesI18n.t(row.title))}</strong><small>${escape(AieyesSettingsIndex.pagePath(row.category, row.page))}</small></button>`).join('') : `<p class="muted" role="status">${AieyesI18n.t("没有匹配项")}</p>`;
+    list.innerHTML = !query ? '' : rows.length ? rows.map((row, i) => `<button type="button" data-settings-result="${i}"><strong>${escape(AieyesI18n.t(row.title))}</strong><small>${escape(AieyesSettingsIndex.resultDetail(row))}</small></button>`).join('') : `<p class="muted" role="status">${AieyesI18n.t("没有匹配项")}</p>`;
     list.querySelectorAll('[data-settings-result]').forEach((button) => button.onclick = () => open(rows[Number(button.dataset.settingsResult)]));
     return rows;
   }
@@ -60,6 +60,7 @@
     void openSettings({ category: row.category, provider: row.provider, section: row.page ?? undefined }).then(reveal);
   }
   window.AieyesSettingsPages = {
+    openResult: open,
     register(key, page) {pages.set(key, page);},
     has: (key) => !['panel', 'system', 'webhooks', 'channels'].includes(key) || pages.has(key),
     fields: (key, settings) => part(key, 'fields', settings),

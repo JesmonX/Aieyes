@@ -16,7 +16,8 @@
   }
   function linksHTML() {
     const links = info?.links ?? [];
-    return `<section class="card system-links" data-settings-section="links"><h2>${AieyesI18n.t("应用链接")}</h2><p class="muted tiny">${AieyesI18n.t("其他应用、脚本和快捷指令可以用下面的链接打开面板或页面。链接只用于导航。")}</p>${links.map((link) => `<div class="system-link-row"><code>${escape(link)}</code><button type="button" data-copy-link="${escape(link)}">${AieyesI18n.t("复制")}</button></div>`).join('')}</section>`;
+    const labels = { panel:"面板", overview:"总览", analysis:"用量分析", servers:"服务器", sessions:"会话", settings:"设置" };
+    return `<section class="card system-links" data-settings-section="links"><h2>${AieyesI18n.t("应用链接")}</h2><p class="muted tiny">${AieyesI18n.t("其他应用、脚本和快捷指令可以用下面的链接打开面板或页面。链接只用于导航。")}</p>${links.map((link) => `<div class="system-link-row"><strong>${escape(AieyesI18n.t(labels[link.split("//")[1]] ?? ""))}</strong><code>${escape(link)}</code><button type="button" data-copy-link="${escape(link)}">${AieyesI18n.t("复制")}</button></div>`).join('')}</section>`;
   }
   function paint() {
     const launch = document.querySelector('[data-settings-section=launch]'),links = document.querySelector('[data-settings-section=links]');

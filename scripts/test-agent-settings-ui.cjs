@@ -156,11 +156,11 @@ await page.locator('[data-agent-enable="claude"]').check();await page.waitForFun
     const checkMachines = async (local, server) => {
       assert.equal(await page.locator('.machine-list').count(),1);
       assert.deepEqual(await page.locator('.machine-list [data-device-collection]').evaluateAll(inputs =>
-        inputs.map(input => [input.dataset.deviceCollection,input.value])),[['local',local],['server',server]]);
+        inputs.map(input => [input.dataset.deviceCollection,input.querySelector(':checked').value])),[['local',local],['server',server]]);
     };
     await checkMachines('live','live');
-    assert.equal(await page.locator('select[data-device-collection]').count(),2);
-    await page.locator('[data-device-collection="server"]').selectOption('history');
+    assert.equal(await page.locator('fieldset[data-device-collection]').count(),2);
+    await page.locator('[data-device-collection="server"] input[value=history]').check();
     await page.waitForFunction(()=>!state.settings.hosts.find(h=>h.id==='server').enabled&&!state.settingsSaving&&!state.settingsCommitting);
     await checkMachines('live','history');
     assert.equal(await page.evaluate(()=>monitoredHosts().find(h=>h.id==='server').enabled),true);
@@ -169,7 +169,7 @@ await page.locator('[data-agent-enable="claude"]').check();await page.waitForFun
     await page.waitForFunction(()=>!state.settingsSaving);
     assert.deepEqual((await rpc('settings.get')).agents.find(a=>a.provider==='claude').machineIds,['server']);
     await page.locator('[data-agent-machine="claude"][value="local"]').check();await page.waitForFunction(()=>!state.settingsSaving);
-    await showServers();await page.locator('[data-device-collection="local"]').selectOption('history');
+    await showServers();await page.locator('[data-device-collection="local"] input[value=history]').check();
     await page.waitForFunction(()=>state.settings.localDeviceEnabled===false&&!state.settingsSaving&&!state.settingsCommitting);
     assert.equal(await page.evaluate(()=>monitoredHosts().find(h=>h.id==='local').enabled),true);
     await showClaude();assert.equal(await page.locator('[data-agent-machine]').count(),2);
@@ -177,13 +177,13 @@ await page.locator('[data-agent-enable="claude"]').check();await page.waitForFun
     await page.reload();await page.waitForFunction(()=>typeof state!=='undefined'&&state.settings&&!state.busy);
     await page.evaluate(()=>{state.page='settings';state.settingsTab='hosts';render();});
     await checkMachines('history','history');
-    assert.equal(await page.locator('[data-device-collection="server"]').inputValue(),'history');
+    assert.equal(await page.locator('[data-device-collection="server"] input:checked').inputValue(),'history');
     assert.equal(await page.locator('[data-device-quota]:checked').count(),2);
     await page.locator('[data-device-quota="server"]').uncheck();
     await page.waitForFunction(()=>!state.settingsSaving&&!state.settingsCommitting&&state.settings.hosts.find(h=>h.id==='server').quotaMonitoringEnabled===false);
     await checkMachines('history','history');
     for (const id of ['local','server']) {
-      await page.locator(`[data-device-collection="${id}"]`).selectOption('records');
+      await page.locator(`[data-device-collection="${id}"] input[value=records]`).check();
       await page.waitForFunction(id=>!state.settingsSaving&&!state.settingsCommitting&&AieyesUI.collectionMode(state.settings,id)==='records',id);
     }
     const records = await rpc('settings.get');
@@ -195,11 +195,11 @@ await page.locator('[data-agent-enable="claude"]').check();await page.waitForFun
     assert.equal(await page.locator('[data-machine-hooks="claude"]:disabled').count(),2);
     await showServers();
     for(const id of ['local','server']){
-      await page.locator(`[data-device-collection="${id}"]`).selectOption('live');
+      await page.locator(`[data-device-collection="${id}"] input[value=live]`).check();
       await page.waitForFunction(id=>!state.settingsSaving&&!state.settingsCommitting&&AieyesUI.collectionMode(state.settings,id)==='live',id);
       await page.locator(`[data-enable="${id}"]`).uncheck();
       await page.waitForFunction(id=>!state.settingsSaving&&!state.settingsCommitting&&!monitoredHosts().find(h=>h.id===id).enabled,id);
-      assert.equal(await page.locator(`[data-device-collection="${id}"]`).inputValue(),'live');
+      assert.equal(await page.locator(`[data-device-collection="${id}"] input:checked`).inputValue(),'live');
       await page.locator(`[data-enable="${id}"]`).check();
       await page.waitForFunction(id=>!state.settingsSaving&&!state.settingsCommitting&&monitoredHosts().find(h=>h.id===id).enabled,id);
     }
@@ -207,10 +207,10 @@ await page.locator('[data-agent-enable="claude"]').check();await page.waitForFun
     assert.equal(await page.locator('[data-device-quota="local"]').isChecked(),true);
     await page.locator('[data-device-quota="server"]').check();
     await page.waitForFunction(()=>!state.settingsSaving&&!state.settingsCommitting&&state.settings.hosts.find(h=>h.id==='server').quotaMonitoringEnabled===true);
-    failSave=true;await page.locator('[data-device-collection="server"]').selectOption('records');
+    failSave=true;await page.locator('[data-device-collection="server"] input[value=records]').click();
     await page.waitForFunction(()=>!state.settingsSaving&&!state.settingsCommitting&&!document.querySelector('[data-device-collection="server"]').disabled);
     await checkMachines('live','live');
-    assert.equal(await page.locator('[data-device-collection="server"]').inputValue(),'live');failSave=false;saveDelay=0;
+    assert.equal(await page.locator('[data-device-collection="server"] input:checked').inputValue(),'live');failSave=false;saveDelay=0;
     await showClaude();
     assert.equal(await page.locator('[data-agent-machine="claude"][value="server"]').isChecked(),true);
     assert.equal(await page.locator('[data-agent-machine="claude"][value="local"]').isChecked(),true);

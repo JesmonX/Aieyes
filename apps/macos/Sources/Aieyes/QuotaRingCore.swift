@@ -226,10 +226,14 @@ enum QuotaRingModel {
 /// The first shown account as the menu bar ring.
 struct MenuRingSnapshot: Equatable {
     var provider: String, kind: QuotaRingKind, label: String
+    static func source(settings: Settings, quotas: [Quota]) -> Quota? {
+        guard settings.menuQuotaRing?.enabled != false else { return nil }
+        return quotas.lazy.filter { !(settings.hideFreeQuotaCards == true && $0.freePlan == true) }.compactMap(settings.visibleQuota).first
+    }
     static func make(settings: Settings, quotas: [Quota], now: Date = Date()) -> MenuRingSnapshot? {
         let preference = settings.menuQuotaRing ?? MenuQuotaRing()
         guard preference.enabled,
-              let quota = quotas.lazy.filter({ !(settings.hideFreeQuotaCards == true && $0.freePlan == true) }).compactMap(settings.visibleQuota).first,
+              let quota = source(settings: settings, quotas: quotas),
               let item = QuotaRingModel.items(quota, accessory: true).first, item.kind != .empty else { return nil }
         return MenuRingSnapshot(provider: quota.provider, kind: item.kind, label: QuotaRingModel.label(item.kind, values: preference.values, now: now))
     }

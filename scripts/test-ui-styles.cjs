@@ -84,7 +84,13 @@ const cascade = (frame) => frame.evaluate(async () => {
     await frame.evaluate(() => AieyesApp.openSettings({ category: 'general' }));
     await frame.waitForSelector('[name=appearanceStyle]');
     assert.equal(await frame.locator('[name=appearanceStyle]').inputValue(), 'vitals');
-    await frame.locator('[name=appearanceStyle]').selectOption('glass');
+    assert.equal(await frame.locator('[data-sample]').count(), 5);
+    await frame.locator('[data-sample=hud]').click();
+    assert.equal(await frame.evaluate(() => document.documentElement.dataset.style), 'vitals');
+    await frame.locator('#style-samples > button').last().click();
+    assert.equal(await frame.locator('[data-sample=vitals]').getAttribute('aria-pressed'), 'true');
+    await frame.locator('[data-sample=glass]').click();
+    await frame.locator('#style-samples > button').first().click();
     await frame.evaluate(() => document.activeElement?.blur());
     await frame.waitForFunction(() => document.documentElement.dataset.style === 'glass' && state.settings.appearance.style === 'glass', null, { timeout: 8000 });
     // Back to default: styles.js removes its attributes.
@@ -114,7 +120,8 @@ const cascade = (frame) => frame.evaluate(async () => {
       assert.equal(await frame.evaluate(() => document.documentElement.dataset.style), 'default');
       await frame.locator('[data-theme-menu] > summary').first().click();
       assert.equal(await frame.locator('.theme-menu-styles').first().isVisible(), false);
-      await frame.evaluate(() => AieyesApp.openSettings({ category: 'general' }));await frame.waitForSelector('[name=appearanceTheme]');
+      await frame.evaluate(() => AieyesApp.openSettings({ category: 'general' }));await frame.waitForSelector('[role=radiogroup][aria-labelledby=label-appearanceTheme]');
+      assert.equal(await frame.locator('[name=appearanceTheme]').count(), 3);
       assert.equal(await frame.locator('[name=appearanceStyle]').count(), 0);
       await linux.page.close();
     }

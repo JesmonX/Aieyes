@@ -1372,6 +1372,70 @@ struct PetInteractionCodeBlock: View {
 
 struct PetInteractionSettingsView: View {
     @ObservedObject var store: SessionInteractionStore
+    @ObservedObject var live: LiveSessionState
+    @FocusState private var target: String?
+    @State private var checking = false
+    private var capabilityGrid: some View {
+        let sessions = live.sessions.filter { $0.phase != .idle }
+        return VStack(alignment:.leading,spacing:6) {
+            HStack {
+                Label(L("当前会话能力"),systemImage:"bubble.left.and.bubble.right").font(AppFont.section); Spacer()
+                Button(L("重新检测")) {
+                    checking = true
+                    Task {
+                        for session in sessions { await store.inspect(session:session,force:true,preserveFeedback:true) }
+                        checking = false
+                    }
+                }.disabled(checking || !store.status.enabled)
+            }
+            if sessions.isEmpty { Text(L("暂无会话动态")).foregroundStyle(.secondary) }
+            else {
+                Grid(alignment:.leading,horizontalSpacing:12,verticalSpacing:12) {
+                    GridRow { Text("Agent");Text(L("回答提问"));Text(L("工具审批"));Text(L("原窗口")) }.font(AppFont.secondary.weight(.medium))
+                    Divider().gridCellUnsizedAxes(.horizontal)
+                    ForEach(sessions) { session in
+                        capabilityRow(session)
+                    }
+                }
+            }
+        }.font(AppFont.secondary).readingBlock()
+    }
+    private func capabilityStatus(_ status: String, setting: String?) -> some View {
+        HStack(spacing: 5) {
+            Text(status)
+            if let setting {
+                Button {
+                    target = store.status.enabled ? setting : "enabled"
+                } label: {
+                    Label(L("查看设置"), systemImage: "gearshape").labelStyle(.iconOnly)
+                }
+                .help(L("查看设置"))
+            }
+        }
+    }
+    private func capabilityRow(_ session: LiveSession) -> some View {
+        let p = store.payloads[session.id]
+        let verified = p.map { payload in
+            store.status.enabled && payload.canRespond && !store.isCompleted(payload) &&
+            (session.inputStateKey == nil || session.inputStateKey == payload.stateKey)
+        } ?? false
+        let fallback = p == nil ? L("待检测") : L("只读")
+        let method = p?.adapter == "tmux" ? "tmux" : (p?.adapter.lowercased().contains("hook") == true ? L("Hook 可用") : L("可回复"))
+        let reply = verified && ["text","questions","followup"].contains(p?.kind ?? "") ? method : fallback
+        let approve = verified && p?.kind == "approval" ? L("可审批") : fallback
+        let questions = ["claude","qoder","qoder-cn"].contains(session.provider)
+        return GridRow {
+            VStack(alignment: .leading) {
+                Text(Format.provider(session.provider) + " · " + session.machine).fontWeight(.semibold).lineLimit(2).truncationMode(.middle)
+                let reference = session.project ?? session.pid.map { "PID \($0)" } ?? "#" + String(session.id.suffix(6))
+                Text(session.phase.label + " · " + reference).lineLimit(2).truncationMode(.middle)
+            }
+            capabilityStatus(reply, setting: questions ? "questions" : nil)
+            capabilityStatus(approve, setting: session.provider == "kiro" ? "kiro" :
+                (questions || ["codebuddy", "zcode"].contains(session.provider) ? "approval" : nil))
+            Text(session.machineId != "local" ? "SSH" : session.pid == nil ? L("未定位") : L("本机"))
+        }
+    }
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
 
     var body: some View {
@@ -1385,6 +1449,8 @@ struct PetInteractionSettingsView: View {
                 )
             )
             .disabled(store.saving)
+            .focused($target, equals:"enabled")
+            capabilityGrid
             Text(L("点击等待输入的 Agent 徽章可直接审批、选择选项或回复，不依赖飞书渠道。"))
                 .font(AppFont.secondary)
                 .foregroundStyle(.secondary)
@@ -1419,7 +1485,7 @@ struct PetInteractionSettingsView: View {
                             }
                         }
                     )
-                )
+                ).focused($target, equals:"questions")
                 .disabled(store.saving)
 
                 Toggle(
@@ -1428,11 +1494,21 @@ struct PetInteractionSettingsView: View {
                         get: { store.status.claudeApprovals },
                         set: { value in Task { await store.configure(claudeApprovals: value) } }
                     )
-                )
+                ).focused($target, equals:"approval")
                 .disabled(store.saving)
-                Text(L("开启后会在 Claude / Qoder / CodeBuddy / ZCode 的配置中安装授权 Hook，工具授权改在弹窗中决定。Claude / Qoder 可选允许本次、本会话或始终允许、接受编辑、拒绝或回原终端，应用退出或超时会自动交还终端；CodeBuddy / ZCode 只有允许本次和拒绝，等待期间不显示自己的授权提示，每次最长 120 秒，超时后交还终端。"))
-                    .font(AppFont.secondary)
-                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 5) {
+                    Label(L("开启后将为以下 Agent 安装授权 Hook"),systemImage:"lock.shield").font(AppFont.body.weight(.semibold))
+                    VStack(alignment:.leading,spacing:5) {
+                        Text("Claude · Qoder").bold()
+                        Text(L("本次、会话或始终允许，也可拒绝或回原终端"))
+                        Divider()
+                        Text("CodeBuddy · ZCode").bold()
+                        Text(L("仅本次允许或拒绝，120 秒超时后交回终端"))
+                    }.fixedSize(horizontal:false,vertical:true).readingBlock(Palette.warn)
+                    DisclosureGroup(L("完整授权规则")) {
+                        Text(L("开启后会在 Claude / Qoder / CodeBuddy / ZCode 的配置中安装授权 Hook，工具授权改在弹窗中决定。Claude / Qoder 可选允许本次、本会话或始终允许、接受编辑、拒绝或回原终端，应用退出或超时会自动交还终端；CodeBuddy / ZCode 只有允许本次和拒绝，等待期间不显示自己的授权提示，每次最长 120 秒，超时后交还终端。"))
+                    }
+                }.font(AppFont.secondary)
 
                 Toggle(
                     L("在弹窗中审批 Kiro CLI 工具权限"),
@@ -1440,7 +1516,7 @@ struct PetInteractionSettingsView: View {
                         get: { store.status.kiroApprovals == true },
                         set: { value in Task { await store.configure(kiroApprovals: value) } }
                     )
-                )
+                ).focused($target, equals:"kiro")
                 .disabled(store.saving)
                 Text(L("适用于 Kiro CLI 3.4.0 及更新版本的新 V3 会话。可允许或拒绝本次操作，超时后交还原终端。"))
                     .font(AppFont.secondary)
