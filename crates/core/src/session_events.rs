@@ -1147,8 +1147,8 @@ pub(crate) struct RunClassification {
 
 impl RunClassification {
     fn applies_to(&self, process: ControlProcess) -> bool {
-        self.process.map_or_else(
-            || self.unbound_hook_at == 0 || process.start <= self.unbound_hook_at / 1000,
+        self.process.map_or(
+            self.unbound_hook_at == 0 || process.start <= self.unbound_hook_at / 1000,
             |previous| previous == process,
         )
     }

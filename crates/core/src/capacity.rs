@@ -34,7 +34,7 @@ impl Capacity {
             result.weekly_percent += sample.week;
             result.updated_at = sample.stamp;
         }
-        result.ratio = (week > 0.0).then(|| five / week);
+        result.ratio = (week > 0.0).then_some(five / week);
         result
     }
 }
