@@ -213,7 +213,7 @@ function fixture(){
     await page.locator('#field-subscriptionId').evaluate(el=>{el.value='second';el.dispatchEvent(new Event('change',{bubbles:true}));});
     await submit.click();
     await page.locator('#agy-siwc-dialog').waitFor();
-    assert.match(await page.locator('#agy-siwc-url').inputValue(),/^https:\/\/auth\.openai\.com\//);
+    assert.match(await page.locator('#agy-siwc-url').textContent(),/^https:\/\/auth\.openai\.com\//);
     assert.equal(await page.locator('#agy-siwc-copy').isDisabled(),false);
     await page.locator('#agy-model-list input[value="gpt-6.3-astra"]').waitFor();
     await page.locator('#agy-model-list input[value="gpt-6.3-astra"]').check();

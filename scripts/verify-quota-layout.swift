@@ -240,7 +240,7 @@ private struct MasonryFixture: View {
         let extras = state.quotas[3...]
         precondition(extras[3].visibleMeters.count == 2 && extras[3].hasQuotaContent && extras[3].visibleNotice != nil)
         precondition(extras[4].groupsWindows && extras[4].isStale && !state.quotas[0].groupsWindows)
-        state.quotas = [state.quotas[0], state.quotas[2]];try await settle()
+        state.quotas = [state.quotas[0], state.quotas[5]];try await settle()
         let shorter = Array(state.heights.values)
         precondition(shorter.count == 2 && shorter.max()! - shorter.min()! <= 1 && shorter.max()! < largest, "Removing the tallest card must shrink the group: \(largest) -> \(state.heights)")
         let model = AppModel(autostart:false)
