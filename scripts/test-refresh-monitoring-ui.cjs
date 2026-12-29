@@ -53,7 +53,7 @@ function fixture(){
       assert.equal(await scanStatus.locator('.heading-status-text').textContent(),'正在刷新…');
       assert.equal(await scanStatus.locator('svg').evaluate(el=>getComputedStyle(el).animationName),'control-spin');
       assert.equal(await scanStatus.evaluate(el=>{const probe=document.createElementNS('http://www.w3.org/2000/svg','svg');probe.dataset.icon='warning';el.append(probe);const name=getComputedStyle(probe).animationName;probe.remove();return name;}),'none');
-      assert.notEqual(await scanStatus.evaluate(el=>getComputedStyle(el).color),await scanStatus.evaluate(el=>{const s=document.createElement('span');s.style.color='var(--warn)';el.parentElement.append(s);const c=getComputedStyle(s).color;s.remove();return c;}));
+      assert.notEqual(await scanStatus.evaluate(el=>{getComputedStyle(el).color;for(const a of el.getAnimations())if(a instanceof CSSTransition)a.finish();return getComputedStyle(el).color;}),await scanStatus.evaluate(el=>{const s=document.createElement('span');s.style.color='var(--warn)';el.parentElement.append(s);const c=getComputedStyle(s).color;s.remove();return c;}));
       await page.evaluate(()=>{refreshTest.hold=false;refreshTest.release();});await page.waitForFunction(()=>!state.busy);
       assert.equal(await scanStatus.getAttribute('data-busy'),'false');assert.equal(await scanStatus.getAttribute('data-icon'),'warning');assert.equal(await scanStatus.locator('svg').evaluate(el=>getComputedStyle(el).animationName),'none');
       await page.emulateMedia({reducedMotion:'reduce'});

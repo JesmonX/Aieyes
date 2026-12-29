@@ -1908,13 +1908,16 @@ impl Reader {
         let mut reads = 0;
         for (path, hook, stamp) in &paths {
             let name = path.to_string_lossy().into_owned();
-            // When the OS directory watcher is active and reported no event for an idle/terminal
-            // transcript, reuse its cached cursor summary between 10s reconciliation sweeps.
+            // When the OS directory watcher is active and reported no event for a settled idle
+            // transcript (>120s since last mtime change), reuse its cached cursor summary between
+            // 10s reconciliation sweeps. Recently touched transcripts stay stat-checked so
+            // asynchronous watchers (e.g. macOS FSEvents) never delay immediate follow-up turns.
             if !reconcile_stat
                 && !dirty_paths.contains(path)
                 && let Some(c) = self.cursors.get(&name)
                 && !c.activity.phase.is_some_and(|p| p.active())
                 && c.modified == *stamp
+                && now.saturating_sub(c.modified) >= 120
             {
                 if c.non_interactive {
                     batch.ignored.push(name);
