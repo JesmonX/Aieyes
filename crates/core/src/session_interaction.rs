@@ -3167,9 +3167,10 @@ mod tests {
         meta: Value,
     ) {
         let at = now();
+        // Production hook helpers keep refreshing heartbeat; keep the fixture alive under slow parallel test runs.
         store.db.execute(
-            "INSERT INTO channel_claude_requests(id,epoch,source_id,native,question_hash,call_id,input,pid,process_start,at,heartbeat,kind,tool_name,meta) VALUES(?1,'',?2,?3,?4,?1,?5,?6,?7,?8,?8,?9,?10,?11)",
-            params![id, live.source_id, live.native_session, hash, input.to_string(), live.pid.unwrap(), live.process_start.unwrap(), at, kind, tool, meta.to_string()],
+            "INSERT INTO channel_claude_requests(id,epoch,source_id,native,question_hash,call_id,input,pid,process_start,at,heartbeat,kind,tool_name,meta) VALUES(?1,'',?2,?3,?4,?1,?5,?6,?7,?8,?9,?10,?11,?12)",
+            params![id, live.source_id, live.native_session, hash, input.to_string(), live.pid.unwrap(), live.process_start.unwrap(), at, at + 60, kind, tool, meta.to_string()],
         ).unwrap();
     }
 
