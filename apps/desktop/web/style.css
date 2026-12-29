@@ -882,9 +882,9 @@ html:not([data-platform=windows]) .theme-menu-styles { display:none; }
 .heading-refresh > .heading-status-mark { display:inline-flex; align-items:center; justify-content:center; width:12px; height:12px; }
 .heading-refresh > .heading-status-mark:empty::before { content:""; width:7px; height:7px; border-radius:var(--radius-pill); background:var(--ok); }
 .heading-refresh > .heading-status-mark svg { width:12px; height:12px; }
-.heading-refresh[data-busy=true] svg { animation:control-spin 1s linear infinite; }
+.heading-refresh[data-busy=true] svg[data-icon=refresh] { animation:control-spin 1s linear infinite; }
 @keyframes control-spin { to { transform:rotate(360deg); } }
-.heading-refresh[data-error=true] { color:var(--warn); }
+.heading-refresh[data-error=true]:not([data-busy=true]) { color:var(--warn); }
 .heading-refresh[data-never=true] > .heading-status-mark:empty::before { background:var(--faint); }
 #refresh-status-popover { border:1px solid var(--border); border-radius:var(--radius-overlay); background:var(--solid); color:var(--ink); padding:18px; width:min(440px,90vw); max-height:65vh; overflow:auto; box-shadow:0 12px 40px #0003; }
 #message { padding: 12px 16px; margin-bottom: 19px; border: 1px solid var(--border); border-radius: var(--radius-overlay); background: var(--surface-strong); box-shadow: var(--shadow); overflow-wrap: anywhere; cursor:auto; padding-right:48px; user-select:text; position:relative; max-height:25vh; overflow:auto; }

@@ -43,6 +43,20 @@ function fixture(){
       await page.evaluate(()=>{refreshTest.partial=true;refreshTest.hold=false;refreshTest.release();});await page.waitForFunction(()=>!state.busy);
       assert.equal((await heading.boundingBox()).y,position.y);assert.equal(await page.locator('#message:visible').count(),0,await page.locator('#message').textContent());
       await page.locator('[data-refresh-status=scan]').click();assert.match(await page.locator('#refresh-status-popover').textContent(),/已保留 Token/);await page.keyboard.press('Escape');
+      // Refreshing after a prior failure must show and spin the refresh icon, never the warning triangle.
+      const scanStatus=page.locator('[data-refresh-status=scan]');
+      assert.equal(await scanStatus.getAttribute('data-error'),'true');assert.equal(await scanStatus.getAttribute('data-icon'),'warning');assert.equal(await scanStatus.locator('svg').getAttribute('data-icon'),'warning');
+      await page.emulateMedia({reducedMotion:'no-preference'});
+      await page.evaluate(()=>{refreshTest.hold=true;void scan();});await page.waitForFunction(()=>refreshTest.release);
+      assert.equal(await scanStatus.getAttribute('data-busy'),'true');assert.equal(await scanStatus.getAttribute('data-error'),'true');
+      assert.equal(await scanStatus.getAttribute('data-icon'),'refresh');assert.equal(await scanStatus.locator('svg').getAttribute('data-icon'),'refresh');
+      assert.equal(await scanStatus.locator('.heading-status-text').textContent(),'正在刷新…');
+      assert.equal(await scanStatus.locator('svg').evaluate(el=>getComputedStyle(el).animationName),'control-spin');
+      assert.equal(await scanStatus.evaluate(el=>{const probe=document.createElementNS('http://www.w3.org/2000/svg','svg');probe.dataset.icon='warning';el.append(probe);const name=getComputedStyle(probe).animationName;probe.remove();return name;}),'none');
+      assert.notEqual(await scanStatus.evaluate(el=>getComputedStyle(el).color),await scanStatus.evaluate(el=>{const s=document.createElement('span');s.style.color='var(--warn)';el.parentElement.append(s);const c=getComputedStyle(s).color;s.remove();return c;}));
+      await page.evaluate(()=>{refreshTest.hold=false;refreshTest.release();});await page.waitForFunction(()=>!state.busy);
+      assert.equal(await scanStatus.getAttribute('data-busy'),'false');assert.equal(await scanStatus.getAttribute('data-icon'),'warning');assert.equal(await scanStatus.locator('svg').evaluate(el=>getComputedStyle(el).animationName),'none');
+      await page.emulateMedia({reducedMotion:'reduce'});
       await page.evaluate(()=>{state.refreshState.quotas={busy:false,error:'old failure',failures:[{accountId:'a',error:'old failure'}]};void quotas(undefined,true);});await page.waitForFunction(()=>!state.quotaBusy);assert.equal(await page.evaluate(()=>state.refreshState.quotas.error),'old failure');
       await page.evaluate(()=>{refreshTest.holdQuery=true;void loadDashboard();});await page.waitForFunction(()=>refreshTest.releaseQuery);assert.equal((await heading.boundingBox()).y,position.y);assert.equal(await page.locator('#query-status:visible').count(),0);await page.evaluate(()=>{refreshTest.holdQuery=false;refreshTest.releaseQuery();});await page.waitForFunction(()=>!state.dashboardPending);
       await page.locator('[data-page=servers]').click();await page.waitForFunction(()=>!state.serverBusy);assert.equal(await page.locator('.server-card').count(),1);assert.match(await page.locator('.server-card').textContent(),/本机/);assert.doesNotMatch(await page.locator('.server-filesystem-list').textContent(),/snap|efi|run/);

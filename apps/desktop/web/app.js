@@ -142,7 +142,7 @@ function updateHeadingIndicators() {
     if (el.getAttribute('aria-label') !== label) {el.title = label;el.setAttribute('aria-label', label);}
     // Status reads as text: a dot and a relative time, a spinning mark while busy, the warning triangle on problems.
     set(el, 'never', String(!stamp && el.dataset.busy !== 'true' && el.dataset.error !== 'true'));
-    const icon = el.dataset.error === 'true' ? 'warning' : el.dataset.busy === 'true' ? 'refresh' : '';if (el.dataset.icon !== icon) {el.dataset.icon = icon;el.firstElementChild.innerHTML = icon ? uiIcon(icon) : '';}
+    const icon = el.dataset.busy === 'true' ? 'refresh' : el.dataset.error === 'true' ? 'warning' : '';if (el.dataset.icon !== icon) {el.dataset.icon = icon;el.firstElementChild.innerHTML = icon ? uiIcon(icon) : '';}
     const text = el.dataset.busy === 'true' ? AieyesI18n.t("正在刷新…") : el.dataset.error === 'true' ? AieyesI18n.t("部分失败") : stamp ? relativeTime(stamp) : AieyesI18n.t("尚未刷新");
     const slot = el.lastElementChild;if (slot.textContent !== text) slot.textContent = text;
   }
