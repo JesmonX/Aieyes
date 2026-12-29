@@ -1275,7 +1275,7 @@ body:not([data-platform=windows]):not([data-platform=linux]) .font-notice { disp
 .wake-scroll {overflow-x:auto}
 .wake-chart {min-width:790px;font-variant-numeric:tabular-nums;font-size:var(--font-secondary);padding:0 4px}
 .wake-key {display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:var(--font-secondary);margin:8px 0 14px;color:var(--muted)}
-.wake-key span {padding:3px 7px;background:color-mix(in srgb,currentColor 10%,transparent);border-radius:5px;color:var(--danger)}
+.wake-key span {padding:3px 7px;background:color-mix(in srgb,currentColor 10%,transparent);border-radius:var(--radius-badge);color:var(--danger)}
 .wake-key span:nth-child(2) {color:var(--ok)}
 .wake-key span:nth-child(3) {color:var(--warn)}
 .wake-account {border-top:1px solid var(--border);padding:5px 0}
@@ -1289,16 +1289,16 @@ body:not([data-platform=windows]):not([data-platform=linux]) .font-notice { disp
 .wake-track-day>i {position:absolute;inset-block:0;width:1px;background:var(--border)}
 .wake-track-day>i.current {background:var(--ink);opacity:.45}
 .wake-event {position:absolute;inset-inline:0;height:56px}
-.wake-event>i,.wake-carry {position:absolute;top:4px;height:6px;background:color-mix(in srgb,var(--accent) 23%,transparent);border-radius:4px}
-.wake-event>i::before {content:"";position:absolute;left:-4px;top:-1px;width:8px;height:8px;border-radius:50%;background:var(--gap-color)}
-.wake-boundary {position:absolute;top:7px;transform:translateY(-50%);background:var(--gap-color);opacity:.55}
+.wake-event>i,.wake-carry {position:absolute;top:4px;height:6px;background:color-mix(in srgb,var(--accent) 23%,transparent);border-radius:var(--radius-badge)}
+.wake-event>i::before {content:"";position:absolute;left:-4px;top:-1px;width:8px;height:8px;border-radius:50%;background:var(--gap-color,var(--accent-text))}
+.wake-boundary {position:absolute;top:7px;transform:translateY(-50%);background:var(--gap-color,var(--accent-text));opacity:.55}
 .wake-event>div {position:absolute;top:12px;width:17%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;line-height:20px}
-.wake-event strong {display:block;color:var(--gap-color);font-weight:500}
+.wake-event strong {display:block;color:var(--gap-color,var(--accent-text));font-weight:500}
 .wake-event .run-state {display:inline;background:none;padding:0;color:var(--warn)}
 .wake-event .run-state[data-status=success] {color:var(--ok)}
 .wake-event .run-state[data-status=plan] {color:var(--accent-text)}
 .wake-tags,.wake-target,.wake-filters,.wake-task-identity {display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
-.wake-tag {display:inline-flex;align-items:center;gap:5px;border-radius:6px;padding:5px 8px;font-size:var(--font-secondary);font-weight:500;overflow-wrap:anywhere;max-width:100%}
+.wake-tag {display:inline-flex;align-items:center;gap:5px;border-radius:var(--radius-badge);padding:5px 8px;font-size:var(--font-secondary);font-weight:500;overflow-wrap:anywhere;max-width:100%}
 .wake-tag.agent {background:rgba(147,94,210,.15)}
 .wake-tag.account {background:rgba(55,133,232,.14)}
 .wake-tag.machine {background:rgba(0,168,145,.18);font-weight:600}
