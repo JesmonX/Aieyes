@@ -138,14 +138,15 @@ function fixture(){
    assert(await page.evaluate(()=>Boolean(document.querySelector('#wake-agent').compareDocumentPosition(document.querySelector('#wake-account'))&Node.DOCUMENT_POSITION_FOLLOWING)),'Agent is chosen before account');
    assert.equal(await page.locator('#wake-agent').inputValue(),'codex');
    assert.deepEqual(await page.locator('#wake-account option').evaluateAll(es=>es.map(e=>e.value)),['codex:a']);
-   await page.locator('#field-name').fill('Agent-first draft');
+   assert.equal(await page.locator('#field-name').count(),0);
+   await page.locator('#wake-prompt').fill('Agent-first draft');
    await page.locator('#editor summary').filter({hasText:'执行选项'}).click();
    await page.locator('#field-binary').fill('/custom/codex');await page.locator('#wake-model').fill('previous-model');
    await page.locator('#wake-agent').selectOption('claude');
    assert.deepEqual(await page.locator('#wake-account option').evaluateAll(es=>es.map(e=>e.value)),['claude:c']);
    assert.equal(await page.locator('#wake-source').inputValue(),'claude-source');
    assert.equal(await page.locator('#wake-model').inputValue(),'');assert.equal(await page.locator('#field-binary').inputValue(),'');
-   assert.equal(await page.locator('#field-name').inputValue(),'Agent-first draft','Agent changes preserve other draft fields');
+   assert.equal(await page.locator('#wake-prompt').inputValue(),'Agent-first draft','Agent changes preserve other draft fields');
    await page.locator('#wake-agent').selectOption('antigravity');
    assert(await page.locator('#wake-account').isDisabled());assert(await page.locator('#wake-probe').isDisabled());
    assert.equal(await page.locator('#wake-source').inputValue(),'');
@@ -192,7 +193,7 @@ function fixture(){
    await page.setViewportSize({width:1120,height:850});
 await page.locator('#editor-form button[type=submit]').click();await page.waitForFunction(()=>!document.querySelector('#editor').open);
    assert.deepEqual(await page.evaluate(()=>testFeature.tasks[0].task.times),['00:00','13:30'],'Selected components save as target-machine wall clock times');
-   assert.equal(await page.locator('[data-wake-row="wake-test"] .wake-task-identity').textContent(),'Codex · 订阅账户','Wakeup list displays agent and account name');
+   assert.equal(await page.locator('[data-wake-row="wake-test"] .wake-task-identity').textContent(),'Codex订阅账户','Wakeup list displays agent and account name');
    assert.equal(await page.locator('[data-wake-row="wake-test"] .wake-task-identity .provider-mark').count(),1,'Wakeup list displays provider icon');
    await page.locator('[data-wake-action=edit]').click();
    assert.equal(await page.locator('[data-wake-time="0"][data-time-part="hour"]').inputValue(),'00');

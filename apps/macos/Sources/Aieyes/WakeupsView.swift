@@ -3,6 +3,7 @@ import SwiftUI
 struct WakeupsView: View {
     @SurfaceModel var model: AppModel
     @StateObject private var store = WakeupsStore()
+    @State private var filters: [String:String] = [:]
     @State private var quickWake = false
     @State private var editing: WakeTask?
     @State private var removal: WakeRecord?
@@ -35,55 +36,70 @@ struct WakeupsView: View {
                     }
                 }
             }
-            ForEach(store.records) { record in Section { taskCard(record) } }
+            if !store.records.isEmpty {
+                let items = store.records.map { WakeItem($0, model.settings) }
+                let matches = items.filter { item in filters.allSatisfy { item.value($0.key) == $0.value } }
+                Section {
+                    FlowLayout(spacing: 8) {
+                        ForEach(["agent", "account", "machine", "model", "deployment"], id: \.self) { key in
+                            filterMenu(key, items)
+                        }
+                        Text("\(matches.count) / \(items.count)").foregroundStyle(.secondary)
+                        if !filters.isEmpty { Button(L("清除筛选")) { filters.removeAll() } }
+                    }
+                    if matches.isEmpty { Text(L("没有匹配项")).foregroundStyle(.secondary) }
+                }
+                ForEach(matches) { item in Section { taskCard(item) } }
+            }
         }.formStyle(AdaptiveGroupedFormStyle()).background(OverlayScrollStyle()).font(AppFont.body).disabled(model.installingUpdate).task { await store.load() }
         .updateOperation(L("定时唤醒任务"), active: !store.operating.isEmpty)
         .sheet(isPresented: $quickWake) { QuickWakeView(accounts: model.settings.accounts) }
         .sheet(item: $removal) { record in
-            DangerConfirmation(title: record.deployment == nil ? L("删除任务草稿？") : L("移除自动任务？"), explanation: record.deployment == nil ? L("删除「") + record.task.name + L("」的任务草稿。") : L("将从目标机器移除「") + record.task.name + L("」的定时部署，后续自动唤醒会停止。运行历史保留。"), affected: [], confirmLabel: L("确认移除"), cancel: { removal = nil }, confirm: { removal = nil; store.perform(record.deployment == nil ? "delete" : "remove", record.id) })
+            let target = WakeItem(record, model.settings).description
+            DangerConfirmation(title: record.deployment == nil ? L("删除任务草稿？") : L("移除自动任务？"), explanation: record.deployment == nil ? L("删除「") + target + L("」的任务草稿。") : L("将从目标机器移除「") + target + L("」的定时部署，后续自动唤醒会停止。运行历史保留。"), affected: [], confirmLabel: L("确认移除"), cancel: { removal = nil }, confirm: { removal = nil; store.perform(record.deployment == nil ? "delete" : "remove", record.id) })
         }
         .confirmationDialog(L("立即运行任务？"), isPresented: Binding(get: { runConfirm != nil }, set: { if !$0 { runConfirm = nil } }), titleVisibility: .visible, presenting: runConfirm) { record in
             Button(L("确认运行")) { runConfirm = nil; store.perform("run", record.id) }
             Button(L("取消"), role: .cancel) { runConfirm = nil }
-        } message: { record in Text(L("将立即调用「{0}」的模型，可能消耗订阅额度。", record.task.name)) }
+        } message: { record in Text(L("将立即调用「{0}」的模型，可能消耗订阅额度。", WakeItem(record, model.settings).description)) }
         .sheet(item: $editing) { task in
             WakeEditor(model: model, task: task, deployed: store.records.first { $0.id == task.id }?.deployment != nil) { value in
                 try await store.save(value); editing = nil
             }
         }
     }
-    private func taskCard(_ r: WakeRecord) -> some View {
+    private func filterMenu(_ key: String, _ items: [WakeItem]) -> some View {
+        let titles = ["agent": L("全部 Agent"), "account": L("全部账户"), "model": L("全部模型"),
+                      "machine": L("全部 {0}", L("机器")), "deployment": L("全部 {0}", L("定时唤醒任务"))]
+        let options = Dictionary(items.map { ($0.value(key), $0.label(key)) }, uniquingKeysWith: { first, _ in first })
+        let title = titles[key] ?? ""
+        return Menu {
+            Button(title) { filters[key] = nil }
+            ForEach(options.keys.sorted { options[$0]! < options[$1]! }, id: \.self) { value in
+                Button(options[value] ?? value) { filters[key] = value }
+            }
+        } label: {
+            Text(filters[key].map { options[$0] ?? L("没有匹配项") } ?? title).lineLimit(1)
+        }.fixedSize().accessibilityLabel(title)
+    }
+    private func taskCard(_ item: WakeItem) -> some View {
+        let r = item.record
         let pending = r.deployment?.state == "settings-pending"
         let needsDeploy = pending || r.deployment == nil || r.deployment?.state == "deployment-unconfirmed" || store.statuses[r.id]?.installed == false
-        let identity = r.task.identity(in: model.settings)
         let status = store.statuses[r.id]
         let health = WakeTaskHealth.resolve(r.deployment, status: status)
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(r.task.name).font(AppFont.section); Spacer()
+                WakeTags(item: item)
+                Spacer(minLength: 0)
                 if store.operating.contains(r.id) || store.refreshing.contains(r.id) { ProgressView().controlSize(.small) }
                 Text(health.label).font(AppFont.caption).foregroundStyle(health.color)
                     .padding(.horizontal, 8).padding(.vertical, 3)
                     .background(health.color.opacity(0.12), in: Capsule())
             }
-            if r.deployment != nil {
-                SurfaceTimeline(interval: 60) { context in
-                    WakeRunSummary(deployment: r.deployment, status: status, now: context.date)
-                }
-            }
-            if !identity.label.isEmpty {
-                HStack(spacing: 6) {
-                    if let provider = identity.provider { ProviderMark(provider: provider, size: 16) }
-                    Text(identity.label).textSelection(.enabled)
-                }.font(AppFont.secondary).foregroundStyle(.secondary)
-            }
-            Text("\(r.task.times.joined(separator: "、")) · \(r.task.model) · \(r.task.effort.isEmpty ? L("默认推理强度") : r.task.effort)").textSelection(.enabled)
-            if let d = r.deployment { Text(d.displayTarget + " · " + (store.statuses[r.id]?.timezone ?? d.timezone) + (d.changed ? L(" · 草稿待部署") : "")).font(AppFont.secondary).foregroundStyle(.secondary) }
+            if r.deployment?.changed == true { Text(L("更新部署以应用草稿修改")).foregroundStyle(Palette.warn) }
             SurfaceTimeline(interval: 60) { context in
-                VStack(alignment: .leading, spacing: 8) {
-                    WakeTimelineView(layout: WakeTimelineLayout(times: r.task.times, timezone: status?.timezone ?? r.deployment?.timezone, history: status?.history ?? [], now: context.date))
-
-                }
+                WakeTimelineView(layout: WakeTimelineLayout(times: item.task.times, timezone: status?.timezone ?? r.deployment?.timezone, history: status?.history ?? [], now: context.date))
             }
             HStack {
                 Button(L("编辑")) { editing = r.task }
@@ -106,6 +122,9 @@ struct WakeupsView: View {
             }
             if let status = store.statuses[r.id] {
                 DisclosureGroup(L("计划与实际运行")) {
+                    SurfaceTimeline(interval: 60) { context in
+                        WakeRunSummary(deployment: r.deployment, status: status, now: context.date)
+                    }
                     WakePairs(record: r, status: status)
                 }
                 DisclosureGroup(L("最近运行记录（{0}）" , status.history.count)) {
@@ -324,7 +343,6 @@ struct WakeEditor: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if task.id.isEmpty { Label(L("1 · 执行对象"), systemImage:"person.crop.circle").font(AppFont.section).readingBlock() }
-                    LabeledContent(L("名称")) { TextField(L("名称"), text: $task.name).labelsHidden() }
                     VStack(alignment: .leading, spacing: 10) {
                         if deployed {
                             Text(L("🔒 已部署，Agent、账户和运行位置已锁定。更换前请先移除部署。"))
@@ -515,7 +533,7 @@ private struct WakeSlot: Identifiable {
         var calendar = Calendar(identifier:.gregorian)
         calendar.timeZone = zone
         var result: [Self] = []
-        for delta in -1...2 {
+        for delta in -3...2 {
             guard let day = calendar.date(byAdding:.day,value:delta,to:calendar.startOfDay(for:now)) else { continue }
             let d = calendar.dateComponents([.year,.month,.day],from:day)
             for time in Set(times) {
@@ -529,95 +547,277 @@ private struct WakeSlot: Identifiable {
         return result.sorted { $0.date < $1.date }
     }
     static func today(_ record: WakeRecord, _ status: WakeStatus?, _ now: Date) -> [Self] {
+        schedule(record, status, now).filter { Calendar.current.isDate($0.date,inSameDayAs:now) }
+    }
+    static func schedule(_ record: WakeRecord, _ status: WakeStatus?, _ now: Date) -> [Self] {
         guard let d=record.deployment, d.enabled, status?.installed != false, status?.enabled != false,
               let zone = WakeupTime.timezone(status?.timezone ?? d.timezone)?.zone else { return [] }
-        return slots(d.task.times,zone:zone,history:status?.history ?? [],now:now).filter { Calendar.current.isDate($0.date,inSameDayAs:now) }
+        return slots(d.task.times,zone:zone,history:status?.history ?? [],now:now)
     }
 }
+private struct WakeItem: Identifiable {
+    let record: WakeRecord, task: WakeTask, owner: WakeTaskIdentity
+    let machine: String, machineKey: String
+    var id: String { record.id }
+    var account: String { owner.accountName ?? task.codexProfileId ?? task.sourceId }
+    var accountKey: String { (owner.provider ?? "") + ":" + (owner.accountId ?? task.codexProfileId ?? task.sourceId) }
+    var description: String { [owner.agentName, account, machine, task.model].compactMap { $0 }.joined(separator: " · ") }
+
+    init(_ r: WakeRecord, _ settings: Settings) {
+        record = r
+        let t = r.deployment?.task ?? r.task
+        task = t
+        owner = t.identity(in: settings)
+        let source = settings.sources.first { $0.id == t.sourceId }
+        let sourceKey = source.flatMap { $0.unbound ? nil : ($0.hostId ?? "local") }
+        let key = r.deployment?.machineId ?? (r.deployment == nil ? sourceKey : nil)
+        let host = settings.hosts.first { $0.id == key }
+        machineKey = key ?? r.deployment?.target ?? t.sourceId
+        machine = key == "local" ? L("本机") : host.flatMap { $0.name.isEmpty ? $0.target : $0.name }
+            ?? r.deployment?.target ?? source?.lastMachineName ?? key ?? L("未知")
+    }
+    func value(_ key: String) -> String {
+        switch key {
+        case "account": return accountKey
+        case "agent": return owner.provider ?? "?"
+        case "machine": return machineKey
+        case "model": return task.model
+        default: return record.deployment == nil ? "draft" : "deployed"
+        }
+    }
+    func label(_ key: String) -> String {
+        switch key {
+        case "account": return account
+        case "agent": return owner.agentName ?? L("未知")
+        case "machine": return machine
+        case "model": return task.model.isEmpty ? L("未选择模型") : task.model
+        default: return record.deployment == nil ? L("未部署") : L("已部署")
+        }
+    }
+}
+
+private struct WakeTags: View {
+    let item: WakeItem
+    var showModel = true
+    var body: some View {
+        FlowLayout(spacing: 6) {
+            Group {
+                HStack(spacing: 4) {
+                    if let provider = item.owner.provider { ProviderMark(provider: provider, size: 15) }
+                    Text(item.label("agent"))
+                }.wakeTag(.purple)
+                Text(item.account).wakeTag(.blue)
+            }
+            Group {
+                Label(item.machine, systemImage: item.machineKey == "local" ? "desktopcomputer" : "server.rack")
+                    .wakeTag(.teal).help(item.record.deployment?.displayTarget ?? item.machine)
+                if showModel { Text(item.label("model")).wakeTag(.orange).help(item.task.effort.isEmpty ? L("默认推理强度") : item.task.effort) }
+            }
+        }
+    }
+}
+private extension View {
+    func wakeTag(_ tint: Color) -> some View {
+        font(AppFont.secondary).fontWeight(.medium).textSelection(.enabled)
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(tint.opacity(0.15), in: RoundedRectangle(cornerRadius: 6))
+    }
+}
+
+private struct WakeDayEvent: Identifiable {
+    let item: WakeItem, slot: WakeSlot
+    var id: String { item.id + ":" + slot.key }
+    var gap: Int?
+    var lane = 0
+    var start: Double = 0
+    var end: Double = 0
+    var labelStart: Double { min(start, 0.83) }
+    var gapColor: Color {
+        guard let gap else { return .secondary }
+        return gap <= 0 ? Palette.danger : gap <= 5 ? Palette.ok : Palette.warn
+    }
+    var gapLabel: String {
+        guard let gap else { return "" }
+        if gap < 0 { return L("重叠 {0} 分钟", -gap) }
+        if gap == 0 { return L("压线 · 0 分钟") }
+        return L("空档 {0} 分钟", gap)
+    }
+}
+
+private struct WakeDayRow: Identifiable {
+    let item: WakeItem, showOwner: Bool
+    var id: String { item.id }
+    var events: [WakeDayEvent] = []
+    var counts: [Date:Int] = [:]
+    var laneEnds: [Double] = []
+    var carry: Double = 0
+
+    mutating func append(_ event: WakeDayEvent) {
+        var e = event
+        e.lane = laneEnds.firstIndex { $0 <= e.labelStart } ?? laneEnds.count
+        if e.lane == laneEnds.count { laneEnds.append(0) }
+        laneEnds[e.lane] = e.labelStart + 0.17
+        counts[e.slot.date, default: 0] += 1
+        events.append(e)
+    }
+}
+
+private struct WakeDayLayout {
+    let day: DateInterval
+    var rows: [WakeDayRow] = []
+    var inactive: [WakeItem] = []
+    var ticks: [(Double, String)] {
+        let hours = Int(day.duration / 3600)
+        return (0..<hours).compactMap { hour in
+            let date = day.start.addingTimeInterval(Double(hour * 3600))
+            let h = Calendar.current.component(.hour, from: date)
+            return h % 3 == 0 ? (date.timeIntervalSince(day.start) / day.duration, String(format: "%02d:00", h)) : nil
+        } + [(1, "24:00")]
+    }
+
+    init(_ records: [WakeRecord], _ statuses: [String:WakeStatus], _ settings: Settings, _ now: Date) {
+        let interval = Calendar.current.dateInterval(of: .day, for: now)!
+        day = interval
+        var events: [WakeDayEvent] = []
+        for record in records {
+            let item = WakeItem(record, settings)
+            let slots = WakeSlot.schedule(record, statuses[record.id], now)
+            if !slots.contains(where: { $0.date >= interval.start && $0.date < interval.end }) { inactive.append(item) }
+            events += slots.filter { $0.date < interval.end }.map { WakeDayEvent(item: item, slot: $0) }
+        }
+        events.sort { $0.slot.date == $1.slot.date ? $0.id < $1.id : $0.slot.date < $1.slot.date }
+        // Each account and machine row has its own previous slot, including overnight.
+        var previous: [String:[String:Date]] = [:], order: [String] = []
+        var groups: [String:[WakeDayRow]] = [:]
+        for var event in events {
+            let key = event.item.accountKey, date = event.slot.date
+            let prior = previous[key, default: [:]].updateValue(date, forKey: event.item.machineKey)
+            guard date >= interval.start else { continue }
+            event.start = date.timeIntervalSince(interval.start) / interval.duration
+            event.end = min(1, event.start + 18000 / interval.duration)
+            event.gap = prior.map { Int(date.timeIntervalSince($0) / 60) - 300 }
+            if groups[key] == nil { order.append(key) }
+            var account = groups[key] ?? []
+            let i = account.firstIndex { $0.item.machineKey == event.item.machineKey } ?? account.count
+            if i == account.count { account.append(WakeDayRow(item: event.item, showOwner: i == 0)) }
+            account[i].append(event)
+            groups[key] = account
+        }
+        rows = order.flatMap { groups[$0] ?? [] }
+        for event in events where event.slot.date < interval.start {
+            let end = event.slot.date.addingTimeInterval(18000).timeIntervalSince(interval.start)
+            if end > 0, let i = rows.firstIndex(where: { $0.item.accountKey == event.item.accountKey && $0.item.machineKey == event.item.machineKey }) {
+                rows[i].carry = max(rows[i].carry, end / interval.duration)
+            }
+        }
+    }
+}
+
 private struct WakeDay: View {
     let records: [WakeRecord], statuses: [String:WakeStatus], now: Date
     let settings: Settings
 
-    private func identity(_ record: WakeRecord) -> some View {
-        let task = record.deployment?.task ?? record.task
-        let owner = task.identity(in: settings)
-        let machine = record.deployment?.displayTarget
-        let name = owner.accountName ?? task.name
-        let details = [owner.accountName == nil ? nil : task.name, machine, task.model.isEmpty ? nil : task.model]
-            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-        return HStack(spacing: 7) {
-            if let provider = owner.provider { ProviderMark(provider: provider, size: 18) }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(name).fontWeight(.semibold)
-                if !details.isEmpty { Text(details).font(AppFont.secondary).foregroundStyle(.secondary) }
-            }
-        }.frame(minWidth: 120, maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func result(_ point: WakeSlot) -> some View {
+    private func eventLabel(_ event: WakeDayEvent, count: Int) -> some View {
+        let point = event.slot
         let done = point.run?.status == "success"
         let future = point.date > now && point.run == nil
-        let label: String
-        if done {
-            label = L("已完成")
-        } else if point.run?.status == "failed" {
-            label = L("运行失败")
-        } else {
-            label = point.run?.label ?? (future ? L("计划") : L("暂无记录"))
+        let status = done ? L("已完成") : point.run?.status == "failed" ? L("运行失败") : point.run?.label ?? (future ? L("计划") : L("暂无记录"))
+        let tint = done ? Palette.ok : future ? Palette.accent : Palette.warn
+        let concurrent = count > 1 ? " · " + L("{0} 项同时执行", count) : ""
+        let help = [event.item.machine, point.local + " " + status + concurrent, event.gapLabel,
+                    L("目标时刻") + " " + point.key].joined(separator: " · ")
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                Text(point.local).bold()
+                Text(status).foregroundStyle(tint)
+            }
+            Text(event.gapLabel).foregroundStyle(event.gapColor).fontWeight(.medium)
+        }.font(AppFont.caption).lineLimit(1).minimumScaleFactor(0.8).help(help).accessibilityLabel(help)
+    }
+
+    private func track(_ row: WakeDayRow, _ layout: WakeDayLayout) -> some View {
+        GeometryReader { g in
+            let w = g.size.width
+            ZStack(alignment: .topLeading) {
+                Color.clear
+                ForEach(layout.ticks, id: \.0) { tick in
+                    Rectangle().fill(Color.primary.opacity(0.08)).frame(width: 1).offset(x: tick.0 * w)
+                }
+                if row.carry > 0 {
+                    Rectangle().fill(Palette.accent.opacity(0.14)).frame(width: w * row.carry, height: 6).offset(y: 4)
+                }
+                ForEach(row.events) { event in
+                    let y = CGFloat(event.lane * 56) + 4
+                    RoundedRectangle(cornerRadius: 3).fill(Palette.accent.opacity(0.22))
+                        .frame(width: (event.end - event.start) * w, height: 6).offset(x: event.start * w, y: y)
+                    if let gap = event.gap, gap != 0 {
+                        let boundary = max(0, min(1, event.start - Double(gap * 60) / layout.day.duration))
+                        Rectangle().fill(event.gapColor.opacity(gap < 0 ? 0.7 : 0.35))
+                            .frame(width: abs(boundary - event.start) * w, height: gap < 0 ? 6 : 2)
+                            .offset(x: min(event.start, boundary) * w, y: y + (gap < 0 ? 0 : 2))
+                    }
+                    Circle().fill(event.gapColor).frame(width: 8, height: 8).offset(x: event.start * w - 4, y: y - 1)
+                    eventLabel(event, count: row.counts[event.slot.date] ?? 1)
+                        .frame(width: w * 0.17, alignment: event.start > 0.83 ? .trailing : .leading)
+                        .offset(x: event.labelStart * w, y: y + 10)
+                }
+                Rectangle().fill(Color.primary.opacity(0.4)).frame(width: 1)
+                    .offset(x: w * now.timeIntervalSince(layout.day.start) / layout.day.duration).help(L("现在"))
+            }
+        }.frame(height: CGFloat(row.laneEnds.count * 56))
+    }
+
+    private func chart(_ layout: WakeDayLayout) -> some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 14) {
+                Text(L("账户")).frame(width: 210, alignment: .leading)
+                GeometryReader { g in
+                    ForEach(layout.ticks, id: \.0) { tick in
+                        Text(tick.1).font(AppFont.caption)
+                            .position(x: min(g.size.width - 19, max(19, tick.0 * g.size.width)), y: 10)
+                    }
+                }.frame(height: 20)
+            }
+            ForEach(layout.rows) { row in
+                if row.showOwner { Divider() }
+                HStack(spacing: 14) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        if row.showOwner {
+                            HStack(spacing: 5) {
+                                if let provider = row.item.owner.provider { ProviderMark(provider: provider, size: 16).help(row.item.label("agent")) }
+                                Text(row.item.account).fontWeight(.medium).textSelection(.enabled)
+                            }
+                        }
+                        Label(row.item.machine, systemImage: row.item.machineKey == "local" ? "desktopcomputer" : "server.rack").wakeTag(.teal)
+                    }.frame(width: 210, alignment: .leading)
+                    track(row, layout)
+                }
+            }
         }
-        let tint: Color = done ? Palette.ok : future ? Palette.accent : Palette.warn
-        let help: String = L("目标时刻") + " " + String(point.key.prefix(10)) + " " + String(point.key.suffix(5))
-        return Text(label).stateLabel(tint).help(help)
     }
 
     var body: some View {
-        let plans = records.map { WakeSlot.today($0, statuses[$0.id], now) }
-        let times = Dictionary(grouping: plans.flatMap { $0 }, by: \.date)
-        let stamps = times.keys.sorted()
-        let inactive = records.indices.filter { plans[$0].isEmpty }
-        VStack(alignment: .leading, spacing: 9) {
-            ForEach(Array(stride(from: 0, to: stamps.count, by: 4)), id: \.self) { base in
-                let columns = Array(stamps.dropFirst(base).prefix(4))
-                let counts = Set(columns.map { times[$0]?.count ?? 0 })
-                Grid(alignment: .center, horizontalSpacing: 14, verticalSpacing: 7) {
-                    GridRow {
-                        HStack {
-                            Text(L("账户")).fontWeight(.medium)
-                            if counts.count == 1, let count = counts.first, count > 1 {
-                                Text(L("{0} 项同时执行", count)).font(AppFont.secondary).foregroundStyle(Palette.warn)
-                            }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                        ForEach(columns, id: \.self) { date in
-                            let slots = times[date] ?? []
-                            VStack(spacing: 2) {
-                                Text(slots.first?.local ?? "").font(AppFont.section)
-                                if counts.count > 1 && slots.count > 1 {
-                                    Text(L("{0} 项同时执行", slots.count)).font(AppFont.secondary).foregroundStyle(Palette.warn)
-                                }
-                            }.frame(minWidth: 72, maxWidth: 140)
-                        }
-                    }
-                    ForEach(records.indices, id: \.self) { i in
-                        if plans[i].contains(where: { columns.contains($0.date) }) {
-                            Divider().gridCellUnsizedAxes(.horizontal)
-                            GridRow {
-                                identity(records[i])
-                                ForEach(columns, id: \.self) { date in
-                                    if let point = plans[i].first(where: { $0.date == date }) { result(point) }
-                                    else { Text("—").foregroundStyle(.secondary) }
-                                }
-                            }
-                        }
-                    }
+        let layout = WakeDayLayout(records, statuses, settings, now)
+        VStack(alignment: .leading, spacing: 8) {
+            if !layout.rows.isEmpty {
+                Text(L("约 5 小时参考窗口 · 与上次唤醒比较（含跨日）")).font(AppFont.secondary).foregroundStyle(.secondary)
+                FlowLayout(spacing: 8) {
+                    Text(L("重叠或压线")).stateLabel(Palette.danger)
+                    Text(L("窄空档 1–5 分钟")).stateLabel(Palette.ok)
+                    Text(L("空档超过 5 分钟")).stateLabel(Palette.warn)
+                }
+                ViewThatFits(in: .horizontal) {
+                    chart(layout).frame(minWidth: 840)
+                    ScrollView(.horizontal) { chart(layout).frame(width: 840) }
                 }
             }
-            if !inactive.isEmpty {
-                DisclosureGroup(L("无可确认日程 · {0} 项", inactive.count)) {
-                    ForEach(inactive, id: \.self) { i in
-                        let r = records[i], s = statuses[r.id]
-                        let health = WakeTaskHealth.resolve(r.deployment, status: s)
+            if !layout.inactive.isEmpty {
+                DisclosureGroup(L("无可确认日程 · {0} 项", layout.inactive.count)) {
+                    ForEach(layout.inactive) { item in
+                        let s = statuses[item.id]
+                        let health = WakeTaskHealth.resolve(item.record.deployment, status: s)
                         HStack {
-                            identity(r)
+                            WakeTags(item: item, showModel: false)
                             Text(s?.enabled == false ? L("已停用") : health == .deployed ? L("待确认") : health.label)
                         }
                     }

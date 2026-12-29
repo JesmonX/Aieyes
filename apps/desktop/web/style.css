@@ -430,7 +430,6 @@ body.editor-open { overflow: hidden; }
 .wake-tick { top:31px; color:var(--muted); }
 .wake-tick:first-of-type { transform:none; }
 .wake-tick:last-of-type { transform:translateX(-100%); }
-.wake-task > p.wake-legend { margin-top:0; }
 .wake-result { font-weight:var(--weight-medium); }
 .wake-result[data-tone=ok] { color:var(--ok); }
 .wake-result[data-tone=warn] { color:var(--warn); }
@@ -1273,12 +1272,40 @@ body:not([data-platform=windows]):not([data-platform=linux]) .font-notice { disp
 #wake-day summary,.wake-pairs summary {cursor:pointer;font-size:var(--font-body);font-weight:600;padding-block:6px}
 #wake-day > div {min-width:0}
 #wake-day small {display:block;font-size:var(--font-secondary);color:var(--muted);font-weight:400}
-.wake-grid {overflow:auto}
-.wake-grid table {border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
-.wake-grid :is(td,th) {padding:10px;text-align:center;border-block-end:1px solid var(--border);white-space:nowrap}
-.wake-grid th:first-child {width:45%;min-width:140px;white-space:normal;text-align:left;overflow-wrap:anywhere}
-.wake-grid thead {background:var(--soft);font-size:var(--font-section)}
-.wake-grid thead small {color:var(--warn)}
+.wake-scroll {overflow-x:auto}
+.wake-chart {min-width:790px;font-variant-numeric:tabular-nums;font-size:var(--font-secondary);padding:0 4px}
+.wake-key {display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:var(--font-secondary);margin:8px 0 14px;color:var(--muted)}
+.wake-key span {padding:3px 7px;background:color-mix(in srgb,currentColor 10%,transparent);border-radius:5px;color:var(--danger)}
+.wake-key span:nth-child(2) {color:var(--ok)}
+.wake-key span:nth-child(3) {color:var(--warn)}
+.wake-account {border-top:1px solid var(--border);padding:5px 0}
+.wake-plan {display:grid;grid-template-columns:190px 1fr;align-items:center;gap:12px;padding:4px 0}
+.wake-plan .wake-task-identity {margin-bottom:5px}
+.wake-axis,.wake-track-day {position:relative;min-width:0}
+.wake-axis {height:22px;color:var(--muted)}
+.wake-axis span {position:absolute;transform:translateX(-50%)}
+.wake-axis span:first-child {transform:none}
+.wake-axis span:last-child {transform:translateX(-100%)}
+.wake-track-day>i {position:absolute;inset-block:0;width:1px;background:var(--border)}
+.wake-track-day>i.current {background:var(--ink);opacity:.45}
+.wake-event {position:absolute;inset-inline:0;height:56px}
+.wake-event>i,.wake-carry {position:absolute;top:4px;height:6px;background:color-mix(in srgb,var(--accent) 23%,transparent);border-radius:4px}
+.wake-event>i::before {content:"";position:absolute;left:-4px;top:-1px;width:8px;height:8px;border-radius:50%;background:var(--gap-color)}
+.wake-boundary {position:absolute;top:7px;transform:translateY(-50%);background:var(--gap-color);opacity:.55}
+.wake-event>div {position:absolute;top:12px;width:17%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;line-height:20px}
+.wake-event strong {display:block;color:var(--gap-color);font-weight:500}
+.wake-event .run-state {display:inline;background:none;padding:0;color:var(--warn)}
+.wake-event .run-state[data-status=success] {color:var(--ok)}
+.wake-event .run-state[data-status=plan] {color:var(--accent-text)}
+.wake-tags,.wake-target,.wake-filters,.wake-task-identity {display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
+.wake-tag {display:inline-flex;align-items:center;gap:5px;border-radius:6px;padding:5px 8px;font-size:var(--font-secondary);font-weight:500;overflow-wrap:anywhere;max-width:100%}
+.wake-tag.agent {background:rgba(147,94,210,.15)}
+.wake-tag.account {background:rgba(55,133,232,.14)}
+.wake-tag.machine {background:rgba(0,168,145,.18);font-weight:600}
+.wake-tag.model {background:rgba(232,151,35,.16)}
+.wake-tag svg {width:16px;height:16px;flex:none}
+.wake-filters {gap:8px;margin-block:12px;font-size:var(--font-secondary)}
+.wake-filters :is(select,.win-select) {width:auto;max-width:min(240px,100%)}
 .run-state {display:inline-flex;align-items:center;gap:8px;background:var(--soft);border-radius:var(--radius-control);padding:5px 9px;font-size:var(--font-secondary);font-weight:500}
 .run-state[data-status=success] {background:color-mix(in srgb,var(--ok) 12%,transparent)}
 .run-state[data-status=plan] {background:color-mix(in srgb,var(--accent) 12%,transparent)}

@@ -136,8 +136,8 @@ struct WakeTimelineView: View {
                         }
                     }
                 }.frame(height: 75)
-                Text(L("浅色段为唤醒后约 5 小时的额度窗口，竖线为现在")).font(AppFont.caption).foregroundStyle(.secondary)
             }
+            .help(L("浅色段为唤醒后约 5 小时的额度窗口，竖线为现在"))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel([zoneLabel, L("24 小时时间轴：唤醒 {0}", layout.points.map(\.time).joined(separator: "、"))].compactMap { $0 }.joined(separator: " · "))
             .accessibilityIdentifier("wakeup-timeline")

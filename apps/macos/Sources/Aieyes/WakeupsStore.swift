@@ -32,12 +32,13 @@ struct WakeTask: Codable, Identifiable, Equatable {
             let trimmed = $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? $0.id : trimmed
         }
-        return WakeTaskIdentity(provider: provider, accountName: accountName)
+        return WakeTaskIdentity(provider: provider, accountName: accountName, accountId: account?.id)
     }
 }
 struct WakeTaskIdentity: Equatable {
     var provider: String?
     var accountName: String?
+    var accountId: String?
     var agentName: String? { provider.map { Format.provider($0) } }
     var label: String {
         [agentName, accountName].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")

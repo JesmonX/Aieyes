@@ -7,8 +7,8 @@ function fixture(){
   window.setInterval=()=>0;
   const now=Date.now()/1000,summary={tokens:{input:0,output:0,cacheRead:0,cacheWrite:0},total:0,cost:0,pricedTokens:0,events:0};
   const settings={version:7,agents:[{provider:'codex',enabled:true,machineIds:['local','remote','paused']}],accounts:[{id:'a',provider:'codex',name:'订阅账户',quotaEnabled:true}],sources:[{id:'local',provider:'codex',accountId:'a',name:'本机目录',path:'/fixture/local',enabled:true},{id:'remote',provider:'codex',accountId:'a',name:'远程目录',hostId:'remote',path:'/fixture/remote',enabled:true},{id:'paused',provider:'codex',accountId:'a',name:'暂停目录',hostId:'paused',path:'/fixture/paused',enabled:true}],hosts:[{id:'remote',name:'慢服务器',enabled:true},{id:'paused',name:'暂停服务器',enabled:false}],modelMappings:{},proxy:{mode:'direct'},refreshSeconds:300,historyRefreshSeconds:300,serverForegroundRefreshSeconds:3,serverRefreshSeconds:10};
-  const task=id=>({id,name:id,sourceId:id==='slow'?'remote':'local',codexProfileId:null,times:['08:00'],model:'test-model',effort:'low',prompt:'test',binary:''});
-  const tasks=['slow','fast','bad','pending'].map(id=>({task:task(id),deployment:{state:id==='pending'?'settings-pending':'deployed',enabled:id!=='pending',target:id==='slow'?'慢服务器':'本机',timezone:'UTC',changed:id==='slow'}}));
+  const task=id=>({id,name:id,sourceId:id==='slow'?'remote':'local',codexProfileId:null,times:id==='slow'?['00:00','05:01','15:00','20:05','23:00']:id==='fast'?['05:01','10:01']:['10:01'],model:id==='bad'?'other-model':'test-model',effort:'low',prompt:'test',binary:''});
+  const tasks=['slow','fast','bad','pending'].map(id=>({task:task(id),deployment:{state:id==='pending'?'settings-pending':'deployed',enabled:id!=='pending',machineId:id==='slow'?'remote':'local',target:id==='slow'?'慢服务器':'本机',timezone:'UTC',changed:id==='slow'}}));
   const f=window.wakeupFixture={settings,tasks,calls:[],holdSlow:true,holdSync:true,failSync:true,failRun:{fast:true,bad:true},failStatus:{}};
   window.__TAURI__={event:{async listen(){return()=>{};}},window:{getCurrentWindow:()=>({async isMaximized(){return false;},async onResized(){return()=>{};}})},core:{async invoke(command,args){
     if(command==='desktop_info')return {platform:'linux',mode:'tray',effectiveMode:'tray',sessions:[],panelOpen:true};
@@ -52,7 +52,7 @@ function fixture(){
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const browser=await chromium.launch({headless:true});
   try{
-    const page=await browser.newPage({locale:'zh-CN',viewport:{width:1120,height:850},reducedMotion:'reduce'}),errors=[];
+    const page=await browser.newPage({locale:'zh-CN',timezoneId:'UTC',viewport:{width:1120,height:850},reducedMotion:'reduce'}),errors=[];
     page.on('pageerror',error=>errors.push(String(error)));await page.addInitScript(fixture);await page.goto(`http://127.0.0.1:${server.address().port}`);await page.evaluate(()=>AieyesApp.ready);
     await page.evaluate(()=>{state.page='settings';state.settingsTab='wakeups';renderSettings();});
     await page.waitForFunction(()=>wakeupFixture.releaseSlow&&wakeupFixture.releaseSync);
@@ -60,9 +60,44 @@ function fixture(){
     assert(!await page.locator('#wake-refresh').isDisabled(),'the task list finishes loading before slow status and sync calls');
     assert(await action('pending','edit').isDisabled(),'only the task being synchronized is locked');
     assert(!await action('fast','edit').isDisabled());
-    await action('fast','edit').click();await page.locator('#field-name').fill('编辑不等待远程状态');await page.locator('#editor-form button[type=submit]').click();
+    await page.evaluate(()=>{ window.setInterval=(fn,ms)=>{ if(ms===60000) window.tickDay=fn; return 0; }; });
+    await page.locator('#wake-day summary').click();
+    await page.locator('.wake-account').first().waitFor();
+    assert.equal(await page.locator('.wake-account').count(),1);
+    assert.equal(await page.locator('.wake-account .run-state').count(),8);
+    assert.equal(await page.locator('.wake-account .machine').count(),2);
+    assert.equal(await page.locator('#wake-day .model').count(),0);
+    assert.equal(await page.locator('.wake-axis').count(),1);
+    // Both machines wake at 05:01. Only the two local 10:01 tasks overlap each other.
+    const gaps=await page.locator('.wake-track-day').evaluateAll(rows=>rows.map(row=>
+      [...row.querySelectorAll('.wake-event')].map(e=>Number(e.dataset.gap))));
+    assert.deepEqual(gaps,[[-240,1,299,5,-125],[840,0,-300]]);
+    assert.equal(await page.locator('.wake-event[title*="同时执行"]').count(),2);
+    assert.match(await page.locator('.wake-event[data-gap="0"]').innerText(),/压线/);
+    assert.match(await page.locator('.wake-event[data-gap="1"]').innerText(),/空档 1 分钟/);
+    assert(await page.evaluate(()=>{
+      const current=()=>document.querySelector('.wake-track-day .current').style.left;
+      const before=current(), original=Date.now;
+      try {
+        Date.now=()=>original()+60000;
+        window.tickDay();
+        return current()!==before;
+      } finally { Date.now=original; window.tickDay(); }
+    }));
+    if (process.env.AIEYES_WAKE_PREVIEW) await page.screenshot({path:'.local/wakeup-review/web-tasks.png'});
+    await page.locator('[data-wake-filter=machine]').selectOption('remote');
+    assert.equal(await page.locator('[data-wake-row]').count(),1);
+    assert.equal(await row('slow').locator('.machine').innerText(),'慢服务器');
+    await page.locator('[data-wake-filter=model]').selectOption('test-model');
+    assert.equal(await page.locator('[data-wake-row]').count(),1);
+    await page.locator('[data-wake-filter=model]').selectOption('other-model');
+    assert.equal(await page.locator('[data-wake-row]').count(),0);
+    assert.equal(await page.locator('.wake-account .run-state').count(),8);
+    await page.locator('#wake-clear').click();
+    assert.equal(await page.locator('[data-wake-row]').count(),4);
+    await action('fast','edit').click();await page.locator('#wake-prompt').fill('编辑不等待远程状态');await page.locator('#editor-form button[type=submit]').click();
     await page.waitForFunction(()=>!document.querySelector('#editor').open);
-    assert.match(await row('fast').textContent(),/编辑不等待远程状态/);
+    assert.equal(await page.evaluate(()=>wakeupFixture.tasks.find(r=>r.task.id==='fast').task.prompt),'编辑不等待远程状态');
     assert.equal(await page.evaluate(()=>wakeupFixture.calls.filter(c=>c.method==='accounts.deployments.sync').length),1,'list refreshes do not repeatedly start the same pending synchronization');
 
     await page.locator('#wake-add').click();await page.locator('#wake-source').selectOption('paused');await page.locator('#wake-model').fill('saved-offline');await page.locator('#editor-form button[type=submit]').click();
