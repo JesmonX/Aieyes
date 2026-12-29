@@ -61,7 +61,7 @@ impl Memory {
     }
 }
 
-pub(crate) fn setup(db: &Connection) -> Result<()> {
+pub(crate) fn register_functions(db: &Connection) -> Result<()> {
     use rusqlite::functions::FunctionFlags;
     db.create_scalar_function(
         "usage_model",
@@ -74,6 +74,10 @@ pub(crate) fn setup(db: &Connection) -> Result<()> {
             )
         },
     )?;
+    Ok(())
+}
+
+pub(crate) fn setup(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS usage_day_revision(bucket INTEGER PRIMARY KEY,revision INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS usage_day_cache(cache_key TEXT PRIMARY KEY,start INTEGER NOT NULL,end INTEGER NOT NULL,version TEXT NOT NULL,valid_until INTEGER NOT NULL,payload TEXT NOT NULL,bytes INTEGER NOT NULL,accessed INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS usage_cache_access ON usage_day_cache(accessed);")?;

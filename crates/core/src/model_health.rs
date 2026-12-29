@@ -391,6 +391,10 @@ mod tests {
             assert_eq!(group.speed.as_ref().unwrap().mean, 40.);
             assert_eq!(group.ttft.as_ref().unwrap().mean, 3500.);
         }
+        // Multiplex readers must rank models on their own SQLite connection.
+        let lane = Store::open_lane(&root.path().join("db"), 1024).unwrap();
+        let ranked = report(&lane.db).unwrap();
+        assert_eq!(ranked.default_models["codex"], "fixture");
         store
             .db
             .execute("UPDATE model_samples SET stamp=?1", [start() - 1])

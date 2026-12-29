@@ -97,11 +97,18 @@ pub(crate) fn quota_history_same(a: &QuotaSnapshot, b: &QuotaSnapshot) -> Result
 }
 
 impl Store {
-    pub fn open(root: &Path) -> Result<Self> {
-        std::fs::create_dir_all(root)?;
+    // SQLite functions belong to each connection, including multiplex lanes.
+    fn open_connection(root: &Path) -> Result<Connection> {
         let db = Connection::open(root.join("aieyes.sqlite"))?;
         db.busy_timeout(std::time::Duration::from_millis(5000))?;
         crate::archive::setup(&db)?;
+        crate::usage_cache::register_functions(&db)?;
+        Ok(db)
+    }
+
+    pub fn open(root: &Path) -> Result<Self> {
+        std::fs::create_dir_all(root)?;
+        let db = Self::open_connection(root)?;
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA journal_size_limit=33554432; PRAGMA temp_store=MEMORY;
         CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY,value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY,provider TEXT NOT NULL,account_id TEXT NOT NULL,model TEXT NOT NULL,stamp INTEGER NOT NULL,payload TEXT NOT NULL,cost REAL NOT NULL,priced_tokens INTEGER NOT NULL,price TEXT);
@@ -168,9 +175,7 @@ impl Store {
     }
     /// Lightweight per-lane connection for `--multiplex` after `Store::open` has initialized schema and migrations.
     pub fn open_lane(root: &Path, cache_kib: i64) -> Result<Self> {
-        let db = Connection::open(root.join("aieyes.sqlite"))?;
-        db.busy_timeout(std::time::Duration::from_millis(5000))?;
-        crate::archive::setup(&db)?;
+        let db = Self::open_connection(root)?;
         let cache_kib = cache_kib.clamp(256, 16384);
         db.execute_batch(&format!(
             "PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-{cache_kib};"
