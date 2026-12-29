@@ -113,6 +113,9 @@ fn run() -> anyhow::Result<()> {
     if args.iter().any(|arg| arg == "--quota-auto-resume") {
         aieyes_core::quota_resume::start(&root);
     }
+    if args.iter().any(|arg| arg == "--multiplex") {
+        return run_multiplex(root, engine);
+    }
     engine.set_host_event_sink(|state| {
         let mut out = io::stdout().lock();
         let _ = serde_json::to_writer(
@@ -228,6 +231,275 @@ fn run() -> anyhow::Result<()> {
         serde_json::to_writer(&mut out, &reply)?;
         out.write_all(b"\n")?;
         out.flush()?;
+    }
+    Ok(())
+}
+
+fn write_json_line(value: &Value) {
+    let mut out = io::stdout().lock();
+    let _ = serde_json::to_writer(&mut out, value);
+    let _ = out.write_all(b"\n");
+    let _ = out.flush();
+}
+
+fn dispatch_rpc_line(
+    engine: &mut Engine,
+    line: &str,
+    operation: Option<aieyes_core::operations::Context>,
+) {
+    let _operation = aieyes_core::operations::inherit(operation);
+    if line.trim().is_empty() {
+        return;
+    }
+    let parsed = serde_json::from_str::<Value>(line);
+    let reply = match parsed {
+        Ok(v) => {
+            let id = v.get("id").cloned().unwrap_or(Value::Null);
+            match v["method"].as_str() {
+                Some(method) => {
+                    let operation = v["params"]["operationId"].clone();
+                    let request_id = id.clone();
+                    let result = engine.call_with_progress(
+                        method,
+                        v.get("params").cloned().unwrap_or(json!({})),
+                        Box::new(move |mut progress| {
+                            progress["operationId"] = operation.clone();
+                            progress["requestId"] = request_id.clone();
+                            write_json_line(&json!({
+                                "jsonrpc": "2.0",
+                                "method": "operations.progress",
+                                "params": progress
+                            }));
+                        }),
+                    );
+                    if let Some(params) = engine.take_runtime_change() {
+                        write_json_line(&json!({
+                            "jsonrpc": "2.0",
+                            "method": "runtime.changed",
+                            "params": params
+                        }));
+                    }
+                    match result {
+                        Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
+                        Err(e) => {
+                            json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":e.to_string()}})
+                        }
+                    }
+                }
+                None => {
+                    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32600,"message":"请求缺少 method"}})
+                }
+            }
+        }
+        Err(_) => {
+            json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"JSON 格式不正确"}})
+        }
+    };
+    write_json_line(&reply);
+}
+
+fn lane_cache_kib(lane: &str) -> i64 {
+    if lane == "main" || lane.ends_with(".dashboard") || lane == "dashboard" || lane == "summary" {
+        4096
+    } else {
+        1024
+    }
+}
+
+struct LaneMessage {
+    line: String,
+    operation: Option<aieyes_core::operations::Context>,
+}
+
+struct LaneWorker {
+    tx: std::sync::mpsc::Sender<LaneMessage>,
+    handle: std::thread::JoinHandle<()>,
+}
+
+fn spawn_lane_worker(
+    root: PathBuf,
+    lane: String,
+    initial_engine: Option<Engine>,
+    idle_seconds: Option<u64>,
+) -> LaneWorker {
+    let (tx, rx) = std::sync::mpsc::channel::<LaneMessage>();
+    let thread_lane = lane.clone();
+    let thread_name = format!("aieyes-lane-{}", &lane[..lane.len().min(20)]);
+    let handle = std::thread::Builder::new()
+        .name(thread_name)
+        .spawn(move || {
+            let mut engine = match initial_engine {
+                Some(e) => e,
+                None => match Engine::open_lane(&root, lane_cache_kib(&thread_lane)) {
+                    Ok(e) => e,
+                    Err(err) => {
+                        while let Ok(msg) = rx.recv() {
+                            if let Ok(v) = serde_json::from_str::<Value>(&msg.line)
+                                && let Some(id) = v.get("id")
+                            {
+                                write_json_line(&json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "error": {"code": -32000, "message": err.to_string()}
+                                }));
+                            }
+                        }
+                        return;
+                    }
+                },
+            };
+            let sink_lane = thread_lane.clone();
+            engine.set_host_event_sink(move |state| {
+                write_json_line(&json!({
+                    "jsonrpc": "2.0",
+                    "method": "hosts.changed",
+                    "lane": sink_lane,
+                    "params": state
+                }));
+            });
+            let timeout = idle_seconds
+                .filter(|s| *s > 0)
+                .map(std::time::Duration::from_secs);
+            loop {
+                let next = match timeout {
+                    Some(d) => match rx.recv_timeout(d) {
+                        Ok(msg) => Some(msg),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                        | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => None,
+                    },
+                    None => rx.recv().ok(),
+                };
+                let Some(msg) = next else { break };
+                dispatch_rpc_line(&mut engine, &msg.line, msg.operation);
+            }
+        })
+        .expect("spawn lane worker thread");
+    LaneWorker { tx, handle }
+}
+
+/// Single-process multiplexed JSON-RPC daemon: isolates concurrent lanes in lightweight threads
+/// sharing one binary, one runtime::Signal, one reqwest pool, and bounded per-lane SQLite caches.
+fn run_multiplex(root: PathBuf, startup_engine: Engine) -> anyhow::Result<()> {
+    use std::collections::HashMap;
+    let mut initial_main = Some(startup_engine);
+    let mut lanes: HashMap<String, LaneWorker> = HashMap::new();
+    for line in io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let mut operation = None;
+        let mut lane = String::from("main");
+        let mut idle_seconds: Option<u64> = None;
+        if let Ok(v) = serde_json::from_str::<Value>(&line) {
+            if let Some(name) = v
+                .get("lane")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                lane = name.to_owned();
+            }
+            idle_seconds = v.get("laneIdleSeconds").and_then(Value::as_u64);
+            if v["method"].as_str() == Some("lane.close") {
+                let target = v["params"]["lane"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&lane);
+                if let Some(worker) = lanes.remove(target) {
+                    drop(worker.tx);
+                    // Detach join to avoid blocking stdin reader if a lane is winding down.
+                    let _ = std::thread::Builder::new()
+                        .name("aieyes-lane-reap".into())
+                        .spawn(move || {
+                            let _ = worker.handle.join();
+                        });
+                }
+                if let Some(id) = v.get("id") {
+                    write_json_line(&json!({"jsonrpc":"2.0","id":id,"result":{"closed":true}}));
+                }
+                continue;
+            }
+            let control = match v["method"].as_str() {
+                Some("dashboard.cancel") => Some(aieyes_core::operations::cancel_query(
+                    v["params"]["operationId"].as_str().unwrap_or(""),
+                )),
+                Some("operations.prepareUpdate") => Some(aieyes_core::operations::prepare()),
+                Some("operations.resume") => Some(aieyes_core::operations::resume()),
+                Some("operations.status") => Some(aieyes_core::operations::status()),
+                _ => None,
+            };
+            if let Some(result) = control {
+                if let Some(id) = v.get("id") {
+                    write_json_line(&json!({"jsonrpc":"2.0","id":id,"result":result}));
+                }
+                continue;
+            }
+            if let Some(method) = v["method"].as_str() {
+                match aieyes_core::operations::enter(method) {
+                    Ok(_scope) => {
+                        aieyes_core::operations::identify_query(
+                            v["params"]["operationId"].as_str().unwrap_or(""),
+                        );
+                        operation = aieyes_core::operations::context();
+                    }
+                    Err(error) => {
+                        if let Some(id) = v.get("id") {
+                            write_json_line(&json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": {"code": -32000, "message": error.to_string()}
+                            }));
+                        }
+                        continue;
+                    }
+                }
+            }
+        }
+        // Reap finished idle workers before routing.
+        let expired: Vec<String> = lanes
+            .iter()
+            .filter(|(_, w)| w.handle.is_finished())
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in expired {
+            if let Some(w) = lanes.remove(&key) {
+                let _ = w.handle.join();
+            }
+        }
+        let msg = LaneMessage { line, operation };
+        if let Some(worker) = lanes.get(&lane) {
+            if let Err(std::sync::mpsc::SendError(unsent)) = worker.tx.send(msg) {
+                if let Some(old) = lanes.remove(&lane) {
+                    let _ = old.handle.join();
+                }
+                let initial = if lane == "main" {
+                    initial_main.take()
+                } else {
+                    None
+                };
+                let fresh = spawn_lane_worker(root.clone(), lane.clone(), initial, idle_seconds);
+                let _ = fresh.tx.send(unsent);
+                lanes.insert(lane, fresh);
+            }
+        } else {
+            let initial = if lane == "main" {
+                initial_main.take()
+            } else {
+                None
+            };
+            let fresh = spawn_lane_worker(root.clone(), lane.clone(), initial, idle_seconds);
+            let _ = fresh.tx.send(msg);
+            lanes.insert(lane, fresh);
+        }
+    }
+    drop(initial_main);
+    let mut handles = Vec::with_capacity(lanes.len());
+    for (_, worker) in lanes {
+        drop(worker.tx);
+        handles.push(worker.handle);
+    }
+    for handle in handles {
+        let _ = handle.join();
     }
     Ok(())
 }

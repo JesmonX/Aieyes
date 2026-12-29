@@ -57,7 +57,7 @@ fn run_internal(
     prepare(&mut cmd);
     let mut child = cmd.spawn().context("启动命令失败")?;
     let _registration = track_child(&mut child)?;
-    let mut stdin = child.stdin.take().unwrap();
+    let stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
     let (error_tx, error_rx) = std::sync::mpsc::channel();
@@ -73,10 +73,15 @@ fn run_internal(
         }
         let _ = error_tx.send(captured);
     });
-    std::thread::spawn(move || {
-        let _ = stdin.write_all(&input);
+    if input.is_empty() {
         drop(stdin);
-    });
+    } else {
+        let mut stdin = stdin;
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+            drop(stdin);
+        });
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut data = Vec::new();
@@ -87,6 +92,7 @@ fn run_internal(
         let _ = tx.send(result);
     });
     let start = Instant::now();
+    let mut sleep_ms = 5u64;
     let status = loop {
         if let Err(error) = crate::operations::check() {
             kill(&mut child);
@@ -99,7 +105,12 @@ fn run_internal(
             kill(&mut child);
             anyhow::bail!("查询超时");
         }
-        std::thread::sleep(Duration::from_millis(25));
+        let remaining_ms = timeout
+            .saturating_sub(start.elapsed())
+            .as_millis()
+            .min(sleep_ms as u128) as u64;
+        std::thread::sleep(Duration::from_millis(remaining_ms.max(1)));
+        sleep_ms = (sleep_ms * 2).min(100);
     };
     let output = match rx.recv_timeout(timeout.saturating_sub(start.elapsed())) {
         Ok(result) => result?,
@@ -148,13 +159,19 @@ pub fn run_lines(
     prepare(&mut cmd);
     let mut child = cmd.spawn().context("启动命令失败")?;
     let _registration = track_child(&mut child)?;
-    let mut stdin = child.stdin.take().unwrap();
+    let stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
     let (tx, rx) = std::sync::mpsc::sync_channel(4);
-    let writer = std::thread::spawn(move || {
-        let _ = stdin.write_all(&input);
-    });
+    let writer = if input.is_empty() {
+        drop(stdin);
+        None
+    } else {
+        let mut stdin = stdin;
+        Some(std::thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        }))
+    };
     let errors = std::thread::spawn(move || {
         let mut captured = Vec::new();
         let mut buf = [0u8; 4096];
@@ -208,20 +225,24 @@ pub fn run_lines(
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
+        let mut exit_sleep_ms = 5u64;
         loop {
             if let Some(status) = child.try_wait()? {
                 anyhow::ensure!(status.success(), "命令执行失败（{}）", status);
                 break;
             }
             anyhow::ensure!(waiting_since.elapsed() < idle_timeout, "查询超时");
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(exit_sleep_ms));
+            exit_sleep_ms = (exit_sleep_ms * 2).min(50);
         }
         Ok(())
     })();
     drop(rx);
     // A successful launcher can still leave descendants holding a pipe open.
     kill(&mut child);
-    let _ = writer.join();
+    if let Some(writer) = writer {
+        let _ = writer.join();
+    }
     let _ = reader.join();
     let stderr = errors.join().unwrap_or_default();
     result.map_err(|error| {

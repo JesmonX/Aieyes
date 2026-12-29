@@ -71,18 +71,28 @@ mod unix {
         let _ = std::thread::Builder::new()
             .name("aieyes-quota-resume".into())
             .spawn(move || {
+                let signal = crate::runtime::signal(&root);
                 let mut store = None;
                 let mut monitor = SessionMonitor::default();
                 loop {
+                    let generation = signal.generation();
+                    let mut active = false;
                     if store.is_none() {
                         store = Store::open(&root).ok();
                     }
                     if let Some(store) = &store
                         && let Ok(settings) = store.settings()
                     {
+                        active = (settings.quota_auto_resume && settings.local_sessions_enabled())
+                            || failure_resume_enabled(&settings);
                         let _ = tick(store, &settings, &mut monitor);
                     }
-                    std::thread::sleep(Duration::from_secs(15));
+                    let wait = if active {
+                        Duration::from_secs(15)
+                    } else {
+                        Duration::from_secs(60)
+                    };
+                    signal.wait(generation, wait);
                 }
             });
     }
@@ -267,19 +277,40 @@ mod unix {
         let quota_enabled = settings.quota_auto_resume && settings.local_sessions_enabled();
         let failure_enabled = failure_resume_enabled(settings);
         if !quota_enabled {
-            store
-                .db
-                .execute("DELETE FROM quota_resume_turns WHERE attempted=0", [])?;
-            store.db.execute(
-                "DELETE FROM quota_resume_jobs WHERE attempted=0 AND account<>''",
+            let has_turns: bool = store.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM quota_resume_turns WHERE attempted=0)",
                 [],
+                |row| row.get(0),
             )?;
+            if has_turns {
+                store
+                    .db
+                    .execute("DELETE FROM quota_resume_turns WHERE attempted=0", [])?;
+            }
+            let has_jobs: bool = store.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM quota_resume_jobs WHERE attempted=0 AND account<>'')",
+                [],
+                |row| row.get(0),
+            )?;
+            if has_jobs {
+                store.db.execute(
+                    "DELETE FROM quota_resume_jobs WHERE attempted=0 AND account<>''",
+                    [],
+                )?;
+            }
         }
         if !failure_enabled {
-            store.db.execute(
-                "DELETE FROM quota_resume_jobs WHERE attempted=0 AND account=''",
+            let has_failure_jobs: bool = store.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM quota_resume_jobs WHERE attempted=0 AND account='')",
                 [],
+                |row| row.get(0),
             )?;
+            if has_failure_jobs {
+                store.db.execute(
+                    "DELETE FROM quota_resume_jobs WHERE attempted=0 AND account=''",
+                    [],
+                )?;
+            }
         }
         if !quota_enabled && !failure_enabled {
             *monitor = SessionMonitor::default();

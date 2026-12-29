@@ -166,6 +166,29 @@ impl Store {
         store.migrate_account_commands()?;
         Ok(store)
     }
+    /// Lightweight per-lane connection for `--multiplex` after `Store::open` has initialized schema and migrations.
+    pub fn open_lane(root: &Path, cache_kib: i64) -> Result<Self> {
+        let db = Connection::open(root.join("aieyes.sqlite"))?;
+        db.busy_timeout(std::time::Duration::from_millis(5000))?;
+        crate::archive::setup(&db)?;
+        let cache_kib = cache_kib.clamp(256, 16384);
+        db.execute_batch(&format!(
+            "PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-{cache_kib};"
+        ))?;
+        Ok(Self {
+            root: root.to_path_buf(),
+            db,
+            usage_memory: Default::default(),
+            estimate_display: Default::default(),
+            automatic_summary_memory: Default::default(),
+            settings_memory: Default::default(),
+            deleted_accounts_memory: Default::default(),
+            prices_memory: Default::default(),
+            lifetime_tokens_memory: Default::default(),
+            #[cfg(test)]
+            billing_memory: Default::default(),
+        })
+    }
     /// Acquire the writer before reading a snapshot; never upgrade a stale WAL reader.
     pub(crate) fn write_transaction(&self) -> Result<WriteTransaction<'_>> {
         let start = std::time::Instant::now();

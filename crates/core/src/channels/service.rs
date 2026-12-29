@@ -45,7 +45,7 @@ impl Service {
                     let store = receiver;
                     while !stopped.load(Ordering::Acquire) {
                         let generation = signal.generation();
-                        let mut wait = Duration::from_secs(2);
+                        let mut wait = Duration::from_secs(30);
                         if let Ok(c) = configuration(&store.db)
                             && c.enabled
                             && !c.secret_ref.is_empty()
@@ -87,12 +87,16 @@ impl Service {
                     let mut last_confirm = Instant::now();
                     let mut last_cleanup = Instant::now() - Duration::from_secs(60);
                     let mut last_hook_install = Instant::now() - Duration::from_secs(60);
+                    let mut had_worker_error = true;
                     while !worker_stop.load(Ordering::Acquire) {
                         let generation = signal.generation();
+                        let changes_before = store.db.total_changes();
+                        let mut channel_enabled = false;
                         let work = (|| -> Result<()> {
-                            if crate::operations::status()["preparing"] != true
-                                && configuration(&store.db)?.enabled
-                            {
+                            let enabled = crate::operations::status()["preparing"] != true
+                                && configuration(&store.db)?.enabled;
+                            channel_enabled = enabled;
+                            if enabled {
                                 db::process_inbox(&store)?;
                                 if last_hook_install.elapsed() >= Duration::from_secs(30) {
                                     last_hook_install = Instant::now();
@@ -130,24 +134,40 @@ impl Service {
                                     }
                                 }
                             }
-                            if last_cleanup.elapsed() >= Duration::from_secs(60) {
+                            let cleanup_interval = if enabled {
+                                Duration::from_secs(60)
+                            } else {
+                                Duration::from_secs(300)
+                            };
+                            if last_cleanup.elapsed() >= cleanup_interval {
                                 db::cleanup(&store.db)?;
                                 last_cleanup = Instant::now();
                             }
                             Ok(())
                         })();
                         if work.is_err() {
+                            had_worker_error = true;
                             let _ = config::worker_error(
                                 &store,
                                 "渠道处理暂时失败，请检查系统凭据库和本机数据库",
                             );
-                        } else {
-                            let _ = store
+                        } else if had_worker_error
+                            && store
                                 .db
-                                .execute("DELETE FROM kv WHERE key='channel.workerError'", []);
+                                .execute("DELETE FROM kv WHERE key='channel.workerError'", [])
+                                .is_ok()
+                        {
+                            had_worker_error = false;
                         }
                         if !worker_stop.load(Ordering::Acquire) {
-                            signal.wait(generation, Duration::from_millis(500));
+                            let wait = if !channel_enabled {
+                                Duration::from_secs(30)
+                            } else if store.db.total_changes() != changes_before {
+                                Duration::from_millis(500)
+                            } else {
+                                Duration::from_secs(2)
+                            };
+                            signal.wait(generation, wait);
                         }
                     }
                 });

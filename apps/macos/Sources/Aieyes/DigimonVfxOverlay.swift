@@ -257,17 +257,64 @@ final class DigimonVfxController {
             return
         }
 
-        ensureTimer(fast: !bursts.isEmpty)
+        if !bursts.isEmpty {
+            ensureBurstTimer()
+        } else {
+            scheduleNextTriggerCheck()
+        }
     }
 
-    private func ensureTimer(fast: Bool) {
-        let wanted: TimeInterval = fast ? (1.0 / 60.0) : (1.0 / 24.0)
+    private func ensureBurstTimer() {
+        let wanted: TimeInterval = 1.0 / 30.0
         if timer != nil && abs(timerInterval - wanted) < 0.002 { return }
         timer?.invalidate()
         timerInterval = wanted
         let t = Timer(timeInterval: wanted, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
+        t.tolerance = 0.004
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    private func delayUntilNextTrigger(now: CFTimeInterval) -> TimeInterval {
+        let primary = petState.primaryDurations
+        guard !primary.isEmpty else { return 0.25 }
+        let epoch = epochProvider?() ?? now
+        let elapsedMs = max(0.0, (now - epoch) * 1000.0)
+        let extras = petState.resolvedExtraRows
+        var segments: [(durations: [Int], vfx: DigimonVfxSpec?)] = [(primary, petState.vfx)]
+        for (idx, row) in extras.enumerated() {
+            let durs = row.frameDurationsMs ?? Array(repeating: max(1, Int(petState.frameMs)), count: max(1, row.frames))
+            segments.append((durs, idx == 0 ? petState.altVfx : nil))
+        }
+        let totalMs = Double(segments.reduce(0) { $0 + $1.durations.reduce(0, +) })
+        guard totalMs > 0 else { return 0.25 }
+        let pos = elapsedMs.truncatingRemainder(dividingBy: totalMs)
+        var bestDelayMs = totalMs
+        var offsetMs = 0.0
+        for seg in segments {
+            let segTotal = Double(seg.durations.reduce(0, +))
+            if let spec = seg.vfx {
+                let triggerFrame = min(max(0, spec.triggerFrame), max(0, seg.durations.count - 1))
+                let triggerOffset = offsetMs + Double(seg.durations.prefix(triggerFrame).reduce(0, +))
+                var delta = triggerOffset - pos
+                if delta <= 0 { delta += totalMs }
+                if delta < bestDelayMs { bestDelayMs = delta }
+            }
+            offsetMs += segTotal
+        }
+        return min(0.5, max(0.03, bestDelayMs / 1000.0))
+    }
+
+    private func scheduleNextTriggerCheck() {
+        timer?.invalidate()
+        timerInterval = 0
+        let delay = delayUntilNextTrigger(now: CACurrentMediaTime())
+        let t = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        t.tolerance = min(0.05, delay * 0.15)
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
@@ -319,14 +366,14 @@ final class DigimonVfxController {
             canvas.commands = []
             panel?.orderOut(nil)
             if active && (petState.vfx != nil || petState.altVfx != nil) {
-                ensureTimer(fast: false)
+                scheduleNextTriggerCheck()
             } else {
                 stop()
             }
             return
         }
 
-        ensureTimer(fast: true)
+        ensureBurstTimer()
         let overlayFrame = computeCorridorFrame()
         guard overlayFrame.width > 8, overlayFrame.height > 8 else {
             panel?.orderOut(nil)

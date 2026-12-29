@@ -128,7 +128,12 @@ pub struct Engine {
 }
 impl Engine {
     pub fn open(root: &Path) -> Result<Self> {
-        let store = store::Store::open(root)?;
+        Self::from_store(store::Store::open(root)?)
+    }
+    pub fn open_lane(root: &Path, cache_kib: i64) -> Result<Self> {
+        Self::from_store(store::Store::open_lane(root, cache_kib)?)
+    }
+    fn from_store(store: store::Store) -> Result<Self> {
         let (host_observer, alert_webhooks) = host_history::HostObserver::new();
         let host_monitor = host_monitor::HostMonitor::default();
         {

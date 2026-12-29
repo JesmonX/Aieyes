@@ -12,7 +12,7 @@ struct BuddyAuthView: View {
     @ObservedObject var model: AppModel
     let provider: String
     @Environment(\.dismiss) private var dismiss
-    @State private var engine = EngineClient(configurationOnly: true)
+    @State private var engine = EngineClient(configurationOnly: true, idleTimeout: 60)
     @State private var status: BuddyAuthState?
     @State private var error: String?
     @State private var sending = false

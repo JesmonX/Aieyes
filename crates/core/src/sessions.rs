@@ -874,6 +874,7 @@ impl Drop for DirectoryWatch {
 struct Discovery {
     at: u64,
     real_at: Instant,
+    last_full_stat: Instant,
     roots: Vec<(PathBuf, bool)>,
     paths: Vec<(PathBuf, bool, u64)>,
     error: Option<String>,
@@ -901,6 +902,7 @@ struct Reader {
     process_contexts: HashMap<String, (String, crate::session_processes::Context)>,
     // `internal-session:{provider}:{id|cwd}` keys written by Aieyes' own spawns.
     internal: HashSet<String>,
+    force_process_scan: bool,
 }
 fn seconds(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH)
@@ -1423,7 +1425,15 @@ impl Reader {
         db: Option<&rusqlite::Connection>,
     ) -> Snapshot {
         self.processes.clear();
-        self.process_snapshot.refresh(sources);
+        let tracked_pids: Vec<u32> = self
+            .cursors
+            .values()
+            .filter(|c| c.activity.pid > 0)
+            .map(|c| c.activity.pid)
+            .collect();
+        let force_full = self.discovery.is_empty() || std::mem::take(&mut self.force_process_scan);
+        self.process_snapshot
+            .refresh_with_hint(sources, &tracked_pids, force_full);
         let keys: HashSet<_> = sources
             .iter()
             .flat_map(|s| {
@@ -1677,6 +1687,7 @@ impl Reader {
         use std::sync::atomic::Ordering;
         let key = format!("{}:{}:{only_hooks}", source.provider, source.path);
         let mut lost = false;
+        let mut dirty_paths: HashSet<PathBuf> = HashSet::new();
         if let Some(discovery) = self.discovery.get_mut(&key) {
             lost = discovery.watch.overflow.swap(false, Ordering::AcqRel);
             while let Ok(event) = discovery.watch.changes.try_recv() {
@@ -1722,6 +1733,7 @@ impl Reader {
                             {
                                 continue;
                             }
+                            dirty_paths.insert(path.clone());
                             discovery.paths.retain(|(p, _, _)| p != &path);
                             let stamp = modified(&path);
                             if path.is_file()
@@ -1743,6 +1755,9 @@ impl Reader {
                         discovery.watch.state.store(2, Ordering::Release);
                     }
                 }
+            }
+            if !dirty_paths.is_empty() || lost {
+                self.force_process_scan = true;
             }
             let (snapshot, cursors) = (&self.process_snapshot, &self.cursors);
             discovery.paths.retain(|(path, _, stamp)| {
@@ -1866,22 +1881,62 @@ impl Reader {
                 Discovery {
                     at: now,
                     real_at: Instant::now(),
+                    last_full_stat: Instant::now(),
                     roots,
                     paths,
                     error,
                     watch,
                 },
             );
+            lost = true;
         }
-        let Discovery { paths, error, .. } = self.discovery.get(&key).unwrap();
+        let (reconcile_stat, paths, error) = {
+            let discovery = self.discovery.get_mut(&key).unwrap();
+            let reconcile = !discovery.watch.active()
+                || lost
+                || discovery.last_full_stat.elapsed() >= Duration::from_secs(10);
+            if reconcile {
+                discovery.last_full_stat = Instant::now();
+            }
+            (reconcile, discovery.paths.clone(), discovery.error.clone())
+        };
         let mut batch = SourceBatch {
             source_id: source.id.clone(),
-            error: error.clone(),
+            error,
             ..Default::default()
         };
         let mut reads = 0;
-        for (path, hook, stamp) in paths {
+        for (path, hook, stamp) in &paths {
             let name = path.to_string_lossy().into_owned();
+            // When the OS directory watcher is active and reported no event for an idle/terminal
+            // transcript, reuse its cached cursor summary between 10s reconciliation sweeps.
+            if !reconcile_stat
+                && !dirty_paths.contains(path)
+                && let Some(c) = self.cursors.get(&name)
+                && !c.activity.phase.is_some_and(|p| p.active())
+                && c.modified == *stamp
+            {
+                if c.non_interactive {
+                    batch.ignored.push(name);
+                    continue;
+                }
+                if reads == 256 {
+                    batch.overflow += 1;
+                    continue;
+                }
+                reads += 1;
+                batch.files.push(FileBatch {
+                    key: name,
+                    identity: c.identity.clone(),
+                    signature: c.signature.clone(),
+                    size: c.size,
+                    offset: c.offset,
+                    modified: c.modified,
+                    hook: *hook,
+                    ..Default::default()
+                });
+                continue;
+            }
             // Known non-interactive transcripts use no read slot until they change.
             if self.cursors.get(&name).is_some_and(|c| {
                 if !c.non_interactive || c.modified != *stamp {
@@ -2724,7 +2779,7 @@ impl RemoteWorker {
                     if crate::operations::check().is_err() {
                         break;
                     }
-                    match input.recv_timeout(Duration::from_millis(100)) {
+                    match input.recv_timeout(Duration::from_millis(500)) {
                         Ok(now) => {
                             let result =
                                 collect_remote(&mut reader, &mut observer, &host, &sources, now)

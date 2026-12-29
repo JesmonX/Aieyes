@@ -4,7 +4,7 @@ struct AntigravityLoginView: View {
     @ObservedObject var model: AppModel
     let source: AgentSource
     @Environment(\.dismiss) private var dismiss
-    @State private var engine = EngineClient(configurationOnly: true)
+    @State private var engine = EngineClient(configurationOnly: true, idleTimeout: 60)
     @State private var status: AntigravityLoginState?
     @State private var code = ""
     @State private var codeSubmitted = false

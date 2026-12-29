@@ -78,7 +78,7 @@ struct AntigravityAccountsView: View {
     @State private var codeSubmitted = false
     @State private var remoteLoginSource: AgentSource?
     @State private var removeProfile: AgyProfile?
-    private let engine = EngineClient()
+    private let engine = EngineClient(idleTimeout: 60)
 
     private var flowBusy: Bool { busy || operation != nil }
     private var trimmedLoginCode: String { loginCode.trimmingCharacters(in: .whitespacesAndNewlines) }

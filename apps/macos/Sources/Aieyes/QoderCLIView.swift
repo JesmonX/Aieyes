@@ -46,7 +46,7 @@ struct QoderCLIInstallView: View {
     var provider = "qoder"
     var changed: (QoderCLIStatus) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var engine = EngineClient(configurationOnly: true)
+    @State private var engine = EngineClient(configurationOnly: true, idleTimeout: 60)
     @State private var status: QoderCLIStatus?
     @State private var error: String?
     @State private var sending = false

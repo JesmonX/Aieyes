@@ -116,7 +116,7 @@ struct CodexAccountsView: View {
     @State private var loginSheet = false
     @State private var reauthID: String?
     @State private var removeProfile: CodexProfile?
-    private let engine = EngineClient()
+    private let engine = EngineClient(idleTimeout: 60)
     private var sources: [AgentSource] { model.settings.sources.filter { $0.provider == "codex" && model.settings.sourceEnabled($0) } }
     private var source: AgentSource? { sources.first { $0.id == sourceID } }
     private var accountID: String { targetAccountID ?? restoredAccountID }

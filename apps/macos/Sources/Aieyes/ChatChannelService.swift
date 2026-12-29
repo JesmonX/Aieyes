@@ -59,7 +59,7 @@ private struct ChatChannelJobResponse: Decodable { var job: ChatChannelJob? }
     @Published private(set) var busy = false
     var settingsVisible = false
     private weak var model: AppModel?
-    private let client = EngineClient(configurationOnly: true)
+    private let client = EngineClient(configurationOnly: true, lane: "channels")
     private var task: Task<Void, Never>?
     private var refreshing = false
 
@@ -70,7 +70,8 @@ private struct ChatChannelJobResponse: Decodable { var job: ChatChannelJob? }
             var tick = 0
             while !Task.isCancelled {
                 guard let self else { return }
-                if self.model?.installingUpdate != true {
+                let installing = self.model?.installingUpdate == true
+                if !installing {
                     if tick % 15 == 0 {
                         do { let _: ChatChannelEmpty = try await self.client.call("channels.start") }
                         catch { self.error = error.localizedDescription }
@@ -83,8 +84,19 @@ private struct ChatChannelJobResponse: Decodable { var job: ChatChannelJob? }
                         await self.automation()
                     }
                 }
-                tick += 1
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                let idleDisabled = !installing
+                    && !self.settingsVisible
+                    && self.status != nil
+                    && self.status?.enabled != true
+                    && self.model?.settings.quotaAutoResume != true
+                    && self.model?.settings.codexFailureAutoResume != true
+                if idleDisabled {
+                    tick += 15
+                    do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                } else {
+                    tick += 1
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                }
             }
         }
     }

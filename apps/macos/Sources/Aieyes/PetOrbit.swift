@@ -323,8 +323,9 @@ enum PetOrbitLayout {
     }
 }
 
-/// GPU-composited breathing glow behind each orbiting agent badge. Pauses when hidden or under Reduce Motion.
+/// GPU-composited breathing glow behind each orbiting agent badge. Pauses when hidden, under Reduce Motion, or in Low Power Mode.
 final class PetOrbitPulseLayerView: NSView {
+    private let softHaloLayer = CAShapeLayer()
     private let haloLayer = CAShapeLayer()
     private var tintColor: NSColor = .controlAccentColor
     private var duration: Double = 2.2
@@ -332,14 +333,20 @@ final class PetOrbitPulseLayerView: NSView {
     private var requested = false
     private var reduced = false
     private var visibility: AnyCancellable?
+    private var powerState: AnyCancellable?
     private(set) var animationStarts = 0
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         layer?.masksToBounds = false
+        softHaloLayer.fillColor = nil
+        softHaloLayer.lineCap = .round
         haloLayer.fillColor = nil
         haloLayer.lineCap = .round
+        // Composite soft outer stroke inside haloLayer so a single transform/opacity animation drives both
+        // without triggering per-frame offscreen shadow Gaussian blur passes in WindowServer.
+        haloLayer.addSublayer(softHaloLayer)
         layer?.addSublayer(haloLayer)
     }
     convenience init() { self.init(frame: .zero) }
@@ -350,18 +357,27 @@ final class PetOrbitPulseLayerView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         haloLayer.frame = bounds
+        softHaloLayer.frame = haloLayer.bounds
         let inset = max(2, min(bounds.width, bounds.height) * 0.16)
-        haloLayer.path = CGPath(ellipseIn: bounds.insetBy(dx: inset, dy: inset), transform: nil)
-        haloLayer.lineWidth = max(2.0, min(bounds.width, bounds.height) * 0.1)
+        let ellipse = CGPath(ellipseIn: bounds.insetBy(dx: inset, dy: inset), transform: nil)
+        let strokeWidth = max(2.0, min(bounds.width, bounds.height) * 0.1)
+        haloLayer.path = ellipse
+        haloLayer.lineWidth = strokeWidth
+        softHaloLayer.path = ellipse
+        softHaloLayer.lineWidth = strokeWidth * 2.4
         CATransaction.commit()
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         visibility = nil
+        powerState = nil
         if let window {
             visibility = NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification, object: window)
                 .sink { [weak self] _ in self?.sync() }
+            powerState = NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in self?.stop(); self?.sync() }
         }
         sync()
     }
@@ -392,10 +408,9 @@ final class PetOrbitPulseLayerView: NSView {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             haloLayer.strokeColor = cg
-            haloLayer.shadowColor = cg
-            haloLayer.shadowOpacity = 0.65
-            haloLayer.shadowRadius = 4
-            haloLayer.shadowOffset = .zero
+            haloLayer.shadowOpacity = 0
+            haloLayer.shadowRadius = 0
+            softHaloLayer.strokeColor = tintColor.withAlphaComponent(0.32).cgColor
             CATransaction.commit()
         }
     }
@@ -411,6 +426,7 @@ final class PetOrbitPulseLayerView: NSView {
             return
         }
         guard haloLayer.animation(forKey: "orbit.pulse") == nil else { return }
+        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         let opacity = CABasicAnimation(keyPath: "opacity")
         opacity.fromValue = 0.16
         opacity.toValue = 0.54
@@ -426,6 +442,9 @@ final class PetOrbitPulseLayerView: NSView {
         group.repeatCount = .infinity
         group.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         group.isRemovedOnCompletion = false
+        group.preferredFrameRateRange = lowPower
+            ? CAFrameRateRange(minimum: 8, maximum: 12, preferred: 10)
+            : CAFrameRateRange(minimum: 15, maximum: 24, preferred: 20)
         group.beginTime = haloLayer.convertTime(CACurrentMediaTime(), from: nil) - staggerOffset
         haloLayer.add(group, forKey: "orbit.pulse")
         animationStarts += 1

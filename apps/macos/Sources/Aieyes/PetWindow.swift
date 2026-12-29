@@ -88,7 +88,7 @@ private enum PetSprites {
     static func cached(_ asset: ImportedPet, row: Int) -> [CGImage]? {
         guard let value = cache.object(forKey: key(asset)), value.frames.indices.contains(row) else { return nil }; return value.frames[row]
     }
-    private static let cache: NSCache<NSString, Atlas> = { let cache = NSCache<NSString, Atlas>(); cache.totalCostLimit = 96 * 1024 * 1024; cache.countLimit = 8; return cache }()
+    private static let cache: NSCache<NSString, Atlas> = { let cache = NSCache<NSString, Atlas>(); cache.totalCostLimit = 32 * 1024 * 1024; cache.countLimit = 2; return cache }()
     static let queue = DispatchQueue(label: "app.aieyes.pet.decode", qos: .userInitiated)
     static func frames(for asset: ImportedPet, row: Int) -> [CGImage] {
         guard row >= 0, row < asset.rows else { return [] }
@@ -173,6 +173,11 @@ final class PetLayerImage: NSView {
     func matchingEpoch(_ key: String) -> CFTimeInterval? { identity == key ? epoch : nil }
     var currentEpoch: CFTimeInterval { epoch }
     private var visibility: AnyCancellable?
+    private var powerState: AnyCancellable?
+    private let glowLayer = CALayer()
+    private var glowImages: [CGImage] = []
+    private var glowIdentity = ""
+    private static let glowPad: CGFloat = 14
     private(set) var animationStarts = 0
     override init(frame: NSRect) {
         super.init(frame: frame); wantsLayer = true
@@ -183,21 +188,43 @@ final class PetLayerImage: NSView {
         layer?.edgeAntialiasingMask = []
         layer?.shadowOpacity = 0
         layer?.shadowRadius = 0
+        layer?.masksToBounds = false
         layer?.contentsGravity = .resize; layer?.magnificationFilter = .linear; layer?.minificationFilter = .trilinear
+        glowLayer.isOpaque = false
+        glowLayer.backgroundColor = nil
+        glowLayer.contentsGravity = .resize
+        glowLayer.magnificationFilter = .linear
+        glowLayer.minificationFilter = .linear
+        glowLayer.opacity = 0
+        glowLayer.isHidden = true
+        layer?.addSublayer(glowLayer)
     }
     convenience init() { self.init(frame: .zero) }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func layout() {
         super.layout()
         syncTransform()
+        syncGlowFrame()
     }
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         syncTransform()
+        syncGlowFrame()
+    }
+    private func syncGlowFrame() {
+        let target = bounds.insetBy(dx: -Self.glowPad, dy: -Self.glowPad)
+        if glowLayer.frame != target {
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            glowLayer.frame = target
+            CATransaction.commit()
+        }
     }
     override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow(); visibility = nil
-        if let window { visibility = NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification, object: window).sink { [weak self] _ in self?.sync() } }
+        super.viewDidMoveToWindow(); visibility = nil; powerState = nil
+        if let window {
+            visibility = NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification, object: window).sink { [weak self] _ in self?.sync() }
+            powerState = NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange).receive(on: DispatchQueue.main).sink { [weak self] _ in self?.glowLayer.removeAnimation(forKey: "pet.evolveGlow"); self?.sync() }
+        }
         syncTransform()
         sync()
     }
@@ -234,8 +261,18 @@ final class PetLayerImage: NSView {
             return (cached, maskSizes[frame])
         }
         let sample = Self.maskSampleImage(images[frame], crop: hitCropRect)
-        let w = sample.width, h = sample.height
-        guard w > 0, h > 0 else { return nil }
+        let srcW = sample.width, srcH = sample.height
+        guard srcW > 0, srcH > 0 else { return nil }
+        let maxDim = 128
+        let (w, h): (Int, Int)
+        if max(srcW, srcH) > maxDim {
+            let ratio = Double(maxDim) / Double(max(srcW, srcH))
+            w = max(1, Int((Double(srcW) * ratio).rounded()))
+            h = max(1, Int((Double(srcH) * ratio).rounded()))
+        } else {
+            w = srcW
+            h = srcH
+        }
         var alpha = [UInt8](repeating: 0, count: w * h)
         alpha.withUnsafeMutableBytes { bytes in
             if let context = CGContext(
@@ -247,6 +284,7 @@ final class PetLayerImage: NSView {
                 space: CGColorSpaceCreateDeviceGray(),
                 bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue
             ) {
+                context.interpolationQuality = .low
                 context.draw(sample, in: CGRect(x: 0, y: 0, width: w, height: h))
             }
         }
@@ -291,7 +329,9 @@ final class PetLayerImage: NSView {
             epoch = externalEpoch ?? resumed ?? CACurrentMediaTime()
             if state.behavior != "dragging" { workBeforeDrag = nil }
             layer?.removeAnimation(forKey: "pet.frames")
-            CATransaction.begin(); CATransaction.setDisableActions(true); layer?.contents = visualHidden ? nil : images.first; layer?.opacity = visualHidden ? 0 : 1; CATransaction.commit()
+            glowLayer.removeAnimation(forKey: "pet.evolveGlow.frames")
+            glowImages = []; glowIdentity = ""
+            CATransaction.begin(); CATransaction.setDisableActions(true); layer?.contents = visualHidden ? nil : images.first; layer?.opacity = visualHidden ? 0 : 1; glowLayer.contents = nil; CATransaction.commit()
         } else if self.visualHidden != visualHidden {
             CATransaction.begin(); CATransaction.setDisableActions(true); layer?.contents = visualHidden ? nil : images.first; layer?.opacity = visualHidden ? 0 : 1; CATransaction.commit()
         }
@@ -332,48 +372,103 @@ final class PetLayerImage: NSView {
         animation.repeatCount = .infinity; animation.isRemovedOnCompletion = false; animation.fillMode = .both
         return animation
     }
+    /// Pre-renders a white outer rim-glow bitmap (with the sprite interior punched out) at bounded
+    /// resolution so WindowServer only alpha-blends a static texture instead of running per-frame
+    /// CALayer alpha Gaussian blur passes.
+    private static func makeOuterGlowImage(from image: CGImage) -> CGImage? {
+        let maxSpriteDim = 160.0
+        let scale = min(1.0, maxSpriteDim / Double(max(1, max(image.width, image.height))))
+        let sw = max(1, Int((Double(image.width) * scale).rounded()))
+        let sh = max(1, Int((Double(image.height) * scale).rounded()))
+        let pad = max(8, Int((Double(glowPad) * max(scale, 0.75)).rounded()))
+        let cw = sw + pad * 2, ch = sh + pad * 2
+        guard let ctx = CGContext(
+            data: nil,
+            width: cw,
+            height: ch,
+            bitsPerComponent: 8,
+            bytesPerRow: cw * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        let drawRect = CGRect(x: pad, y: pad, width: sw, height: sh)
+        ctx.clear(CGRect(x: 0, y: 0, width: cw, height: ch))
+        ctx.saveGState()
+        ctx.setShadow(offset: .zero, blur: CGFloat(pad) * 0.72, color: NSColor.white.cgColor)
+        ctx.draw(image, in: drawRect)
+        ctx.restoreGState()
+        ctx.setBlendMode(.destinationOut)
+        ctx.draw(image, in: drawRect)
+        return ctx.makeImage()
+    }
+    private func ensureGlowImages() -> [CGImage] {
+        if glowIdentity == identity && glowImages.count == images.count && !glowImages.isEmpty {
+            return glowImages
+        }
+        glowIdentity = identity
+        glowImages = images.compactMap(Self.makeOuterGlowImage)
+        return glowImages
+    }
     private func syncGlow(visible: Bool) {
         guard let layer else { return }
-        guard evolveGlow, !visualHidden, requested, visible else {
-            layer.removeAnimation(forKey: "pet.evolveGlow")
-            if layer.shadowOpacity != 0 || layer.shadowRadius != 0 {
+        if layer.shadowOpacity != 0 || layer.shadowRadius != 0 {
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            layer.shadowOpacity = 0
+            layer.shadowRadius = 0
+            CATransaction.commit()
+        }
+        guard evolveGlow, !visualHidden, requested, visible, !images.isEmpty else {
+            glowLayer.removeAnimation(forKey: "pet.evolveGlow")
+            glowLayer.removeAnimation(forKey: "pet.evolveGlow.frames")
+            if !glowLayer.isHidden || glowLayer.opacity != 0 {
                 CATransaction.begin(); CATransaction.setDisableActions(true)
-                layer.shadowOpacity = 0
-                layer.shadowRadius = 0
+                glowLayer.isHidden = true
+                glowLayer.opacity = 0
+                glowLayer.contents = nil
                 CATransaction.commit()
             }
+            if !evolveGlow { glowImages = []; glowIdentity = "" }
             return
         }
-        layer.masksToBounds = false
-        layer.shadowColor = NSColor.white.cgColor
-        layer.shadowOffset = .zero
-        if reduced {
-            layer.removeAnimation(forKey: "pet.evolveGlow")
-            CATransaction.begin(); CATransaction.setDisableActions(true)
-            layer.shadowOpacity = 0.88
-            layer.shadowRadius = 7.5
-            CATransaction.commit()
-            return
-        }
-        guard layer.animation(forKey: "pet.evolveGlow") == nil else { return }
+        let preRendered = ensureGlowImages()
+        guard !preRendered.isEmpty else { return }
+        syncGlowFrame()
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        layer.shadowOpacity = 0.95
-        layer.shadowRadius = 8.5
+        glowLayer.isHidden = false
+        if glowLayer.contents == nil { glowLayer.contents = preRendered.first }
+        if reduced { glowLayer.opacity = 0.85 }
         CATransaction.commit()
-        let opacityAnim = CABasicAnimation(keyPath: "shadowOpacity")
-        opacityAnim.fromValue = 0.18
-        opacityAnim.toValue = 1.0
-        let radiusAnim = CABasicAnimation(keyPath: "shadowRadius")
-        radiusAnim.fromValue = 3.0
-        radiusAnim.toValue = 12.0
-        let group = CAAnimationGroup()
-        group.animations = [opacityAnim, radiusAnim]
-        group.duration = 1.15
-        group.autoreverses = true
-        group.repeatCount = .infinity
-        group.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        group.isRemovedOnCompletion = false
-        layer.add(group, forKey: "pet.evolveGlow")
+        if state.durations.count > 1 && !reduced && preRendered.count >= state.durations.count {
+            if glowLayer.animation(forKey: "pet.evolveGlow.frames") == nil,
+               let frameAnim = Self.keyframes(images: preRendered, durations: state.durations) {
+                let now = CACurrentMediaTime()
+                let elapsed = max(0, now - epoch)
+                if state.isWorkTransition { frameAnim.repeatCount = 1 }
+                let phase = state.isWorkTransition ? min(elapsed, frameAnim.duration) : elapsed.truncatingRemainder(dividingBy: frameAnim.duration)
+                frameAnim.beginTime = glowLayer.convertTime(now, from: nil) - phase
+                glowLayer.add(frameAnim, forKey: "pet.evolveGlow.frames")
+            }
+        } else {
+            glowLayer.removeAnimation(forKey: "pet.evolveGlow.frames")
+        }
+        if reduced {
+            glowLayer.removeAnimation(forKey: "pet.evolveGlow")
+            return
+        }
+        guard glowLayer.animation(forKey: "pet.evolveGlow") == nil else { return }
+        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        let opacityAnim = CABasicAnimation(keyPath: "opacity")
+        opacityAnim.fromValue = 0.22
+        opacityAnim.toValue = 0.95
+        opacityAnim.duration = 1.15
+        opacityAnim.autoreverses = true
+        opacityAnim.repeatCount = .infinity
+        opacityAnim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        opacityAnim.isRemovedOnCompletion = false
+        opacityAnim.preferredFrameRateRange = lowPower
+            ? CAFrameRateRange(minimum: 8, maximum: 12, preferred: 10)
+            : CAFrameRateRange(minimum: 12, maximum: 20, preferred: 15)
+        glowLayer.add(opacityAnim, forKey: "pet.evolveGlow")
     }
     private func sync() {
         let visible = window?.isVisible == true && window?.occlusionState.contains(.visible) == true
@@ -394,6 +489,8 @@ final class PetLayerImage: NSView {
     func stop() {
         layer?.removeAnimation(forKey: "pet.frames")
         layer?.removeAnimation(forKey: "pet.evolveGlow")
+        glowLayer.removeAnimation(forKey: "pet.evolveGlow")
+        glowLayer.removeAnimation(forKey: "pet.evolveGlow.frames")
     }
 }
 private struct PetLayerSprite: NSViewRepresentable {
@@ -912,6 +1009,8 @@ private final class PetHost: NSHostingView<PetView> {
     private var appliedPadding: (x: CGFloat, top: CGFloat) = (0, 0)
     private struct Preferences: Equatable { var enabled: Bool; var scale: Double; var language:String; var hideInFullscreen:Bool; var uniformTiming:Bool; var speed:PetPlaybackSpeed }
     private var mouseLocal:Any?, mouseGlobal:Any?, hitTimer:Timer?
+    private var hitUpdatePending = false
+    private var wasInsidePet = false
     private var fullscreen = false
 
     init(
@@ -989,11 +1088,18 @@ private final class PetHost: NSHostingView<PetView> {
             self?.publishVisibility()
         }.store(in: &subscriptions)
         mouseLocal = NSEvent.addLocalMonitorForEvents(matching:[.mouseMoved,.leftMouseDragged,.leftMouseUp]) { [weak self] event in
-            self?.updateHit()
+            self?.scheduleHitUpdate()
             return event
         }
-        mouseGlobal = NSEvent.addGlobalMonitorForEvents(matching:[.mouseMoved,.leftMouseDragged,.leftMouseUp]) { [weak self] _ in DispatchQueue.main.async { self?.updateHit() } }
-        Timer.publish(every:2,tolerance:0.5,on:.main,in:.common).autoconnect().sink { [weak self] _ in self?.pollFullscreen() }.store(in:&subscriptions)
+        mouseGlobal = NSEvent.addGlobalMonitorForEvents(matching:[.mouseMoved,.leftMouseDragged,.leftMouseUp]) { [weak self] _ in
+            guard let self else { return }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self.handleGlobalMouseEvent() }
+            } else {
+                DispatchQueue.main.async { self.handleGlobalMouseEvent() }
+            }
+        }
+        Timer.publish(every:3.5,tolerance:0.5,on:.main,in:.common).autoconnect().sink { [weak self] _ in self?.pollFullscreen() }.store(in:&subscriptions)
         // System events answer immediately; each also re-checks once after window animations settle.
         NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.activeSpaceDidChangeNotification).sink { [weak self] _ in self?.scheduleFullscreenCheck() }.store(in:&subscriptions)
         NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.didWakeNotification).sink { [weak self] _ in self?.scheduleFullscreenCheck() }.store(in:&subscriptions)
@@ -1093,10 +1199,28 @@ private final class PetHost: NSHostingView<PetView> {
         syncEvolvePrompt()
         syncDigimonEvolution()
     }
+    private func handleGlobalMouseEvent() {
+        guard panel.isVisible else { return }
+        let near = panel.frame.insetBy(dx: -8, dy: -8).contains(NSEvent.mouseLocation)
+        guard near || wasInsidePet || hoveringPet || orbit.hoveredProvider != nil || hitTimer != nil || !panel.ignoresMouseEvents else {
+            return
+        }
+        scheduleHitUpdate()
+    }
+    private func scheduleHitUpdate() {
+        guard !hitUpdatePending else { return }
+        hitUpdatePending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.hitUpdatePending = false
+            self.updateHit()
+        }
+    }
     private func updateHit() {
-        guard let host = panel.contentView as? PetHost,panel.isVisible else { hitTimer?.invalidate();hitTimer = nil;return }
+        guard let host = panel.contentView as? PetHost,panel.isVisible else { hitTimer?.invalidate();hitTimer = nil;wasInsidePet = false;return }
         let screenPoint = NSEvent.mouseLocation
         let inside = panel.frame.contains(screenPoint)
+        wasInsidePet = inside
         if !inside && !host.dragging && panel.ignoresMouseEvents && !hoveringPet && orbit.hoveredProvider == nil && hitTimer == nil {
             return
         }
@@ -1104,7 +1228,11 @@ private final class PetHost: NSHostingView<PetView> {
         host.updateHover(at: inside ? local : nil)
         let shouldIgnore = !host.dragging && (!inside || !host.opaque(at:local))
         if panel.ignoresMouseEvents != shouldIgnore { panel.ignoresMouseEvents = shouldIgnore }
-        if inside && hitTimer == nil { hitTimer = Timer.scheduledTimer(withTimeInterval:0.05,repeats:true) { [weak self] _ in MainActor.assumeIsolated { self?.updateHit() } } }
+        if inside && hitTimer == nil {
+            let t = Timer.scheduledTimer(withTimeInterval:0.10,repeats:true) { [weak self] _ in MainActor.assumeIsolated { self?.updateHit() } }
+            t.tolerance = 0.02
+            hitTimer = t
+        }
         else if !inside && !host.dragging { hitTimer?.invalidate();hitTimer = nil }
     }
     /// The display the pet occupies, when fullscreen surfaces should hide it.

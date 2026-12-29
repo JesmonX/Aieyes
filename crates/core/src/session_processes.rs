@@ -40,6 +40,10 @@ pub(crate) struct Snapshot {
     processes: Vec<Process>,
     /// Start time of every process seen by this scan, agent or not.
     running: HashMap<u32, u64>,
+    system: sysinfo::System,
+    last_full_scan: Option<Instant>,
+    last_providers: HashSet<String>,
+    open_files_cache: HashMap<(u32, u64), (Instant, HashSet<PathBuf>)>,
 }
 #[derive(Clone, Copy)]
 pub(crate) struct Evidence {
@@ -245,46 +249,113 @@ impl Process {
     }
 }
 impl Snapshot {
+    #[cfg(test)]
     pub(crate) fn refresh(&mut self, sources: &[Source]) {
-        let mut current = Self::read(sources, self);
+        self.refresh_with_hint(sources, &[], true);
+    }
+    pub(crate) fn refresh_with_hint(
+        &mut self,
+        sources: &[Source],
+        tracked_pids: &[u32],
+        force_full: bool,
+    ) {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate};
+        let providers: HashSet<&str> = sources.iter().map(|s| s.provider.as_str()).collect();
+        if providers.is_empty() {
+            self.processes.clear();
+            self.running.clear();
+            self.last_providers.clear();
+            self.last_full_scan = None;
+            self.open_files_cache.clear();
+            return;
+        }
+        let providers_same = self.last_providers.len() == providers.len()
+            && providers.iter().all(|p| self.last_providers.contains(*p));
+        let full_interval = if self.processes.is_empty() {
+            Duration::from_secs(5)
+        } else {
+            Duration::from_secs(3)
+        };
+        if !force_full
+            && providers_same
+            && self
+                .last_full_scan
+                .is_some_and(|at| at.elapsed() < full_interval)
+        {
+            let mut pids: Vec<Pid> = self
+                .processes
+                .iter()
+                .map(|p| Pid::from_u32(p.pid))
+                .chain(tracked_pids.iter().copied().map(Pid::from_u32))
+                .collect();
+            pids.sort_unstable();
+            pids.dedup();
+            if !pids.is_empty() {
+                self.system.refresh_processes_specifics(
+                    ProcessesToUpdate::Some(&pids),
+                    true,
+                    ProcessRefreshKind::nothing(),
+                );
+                let now = Instant::now();
+                for pid in &pids {
+                    let raw = pid.as_u32();
+                    if let Some(process) = self.system.process(*pid) {
+                        self.running.insert(raw, process.start_time());
+                    } else {
+                        self.running.remove(&raw);
+                    }
+                }
+                for p in &mut self.processes {
+                    if self.running.get(&p.pid).is_some_and(|s| *s == p.start) {
+                        p.observed = now;
+                    }
+                }
+                self.processes
+                    .retain(|p| p.observed.elapsed() <= Duration::from_secs(15));
+            }
+            return;
+        }
+
+        let mut current_processes = self.read_full(&providers, force_full);
         // Some clients flush their transcript while exiting. Keep normalized
         // evidence briefly so that the first complete file can still be tied
         // to its launch; the same uniqueness checks apply to these candidates.
         for previous in &self.processes {
-            if current.processes.len() >= 256 {
+            if current_processes.len() >= 256 {
                 break;
             }
             if previous.observed.elapsed() <= Duration::from_secs(15)
                 && sources.iter().any(|s| s.provider == previous.provider)
-                && !current.processes.iter().any(|p| {
+                && !current_processes.iter().any(|p| {
                     p.pid == previous.pid
                         && p.start == previous.start
                         && p.provider == previous.provider
                 })
             {
-                current.processes.push(previous.clone());
+                current_processes.push(previous.clone());
             }
         }
-        *self = current;
-    }
-    fn read(sources: &[Source], previous: &Self) -> Self {
-        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-        let providers: HashSet<&str> = sources.iter().map(|s| s.provider.as_str()).collect();
-        if providers.is_empty() {
-            return Self::default();
+        self.processes = current_processes;
+        self.last_full_scan = Some(Instant::now());
+        if !providers_same {
+            self.last_providers = providers.into_iter().map(str::to_string).collect();
         }
-        let mut system = System::new();
-        system.refresh_processes_specifics(
+    }
+    fn read_full(&mut self, providers: &HashSet<&str>, force_open_files: bool) -> Vec<Process> {
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
+        self.system.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
             ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
         );
-        let running = system
+        self.running = self
+            .system
             .processes()
             .iter()
             .map(|(pid, process)| (pid.as_u32(), process.start_time()))
             .collect();
-        let ids: Vec<_> = system
+        let ids: Vec<_> = self
+            .system
             .processes()
             .iter()
             .filter_map(|(pid, process)| {
@@ -299,7 +370,7 @@ impl Snapshot {
                     && (providers
                         .iter()
                         .any(|p| session_events::is_program(p, &argv))
-                        || previous.processes.iter().any(|p| {
+                        || self.processes.iter().any(|p| {
                             p.pid == pid.as_u32()
                                 && p.start == process.start_time()
                                 && providers.contains(p.provider.as_str())
@@ -309,9 +380,10 @@ impl Snapshot {
             .take(256)
             .collect();
         if ids.is_empty() {
-            return Self::default();
+            self.open_files_cache.clear();
+            return Vec::new();
         }
-        system.refresh_processes_specifics(
+        self.system.refresh_processes_specifics(
             ProcessesToUpdate::Some(&ids),
             true,
             ProcessRefreshKind::nothing()
@@ -320,31 +392,49 @@ impl Snapshot {
         );
         // Codex's TUI picker can resume an old exec log without an argv session ID.
         // DSH/Grok logs lack workspace headers. Other clients use metadata matching.
-        let writers: Vec<_> = ids
+        let writers: Vec<(u32, u64)> = ids
             .iter()
-            .filter(|id| {
-                system.process(**id).is_some_and(|p| {
-                    let argv: Vec<_> = p
-                        .cmd()
-                        .iter()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .collect();
-                    ["deepseek-harness", "grok"].iter().any(|provider| {
-                        providers.contains(provider) && session_events::is_program(provider, &argv)
-                    }) || providers.contains("codex")
-                        && session_events::headless_argv("codex", &argv).is_some()
-                })
+            .filter_map(|id| {
+                let p = self.system.process(*id)?;
+                let argv: Vec<_> = p
+                    .cmd()
+                    .iter()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .collect();
+                let is_writer = ["deepseek-harness", "grok"].iter().any(|provider| {
+                    providers.contains(provider) && session_events::is_program(provider, &argv)
+                }) || providers.contains("codex")
+                    && session_events::headless_argv("codex", &argv).is_some();
+                is_writer.then_some((id.as_u32(), p.start_time()))
             })
-            .map(|id| id.as_u32())
             .collect();
-        let files = if writers.is_empty() {
-            HashMap::new()
-        } else {
-            open_files(&writers)
-        };
+        self.open_files_cache.retain(|key, _| writers.contains(key));
+        let stale_writer_pids: Vec<u32> = writers
+            .iter()
+            .filter(|key| {
+                force_open_files
+                    || self
+                        .open_files_cache
+                        .get(key)
+                        .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(5))
+            })
+            .map(|(pid, _)| *pid)
+            .collect();
+        if !stale_writer_pids.is_empty() {
+            let fresh = open_files(&stale_writer_pids);
+            let now = Instant::now();
+            for (pid, start) in &writers {
+                if stale_writer_pids.contains(pid) {
+                    self.open_files_cache.insert(
+                        (*pid, *start),
+                        (now, fresh.get(pid).cloned().unwrap_or_default()),
+                    );
+                }
+            }
+        }
         let mut processes = Vec::new();
         for id in ids {
-            let Some(p) = system.process(id) else {
+            let Some(p) = self.system.process(id) else {
                 continue;
             };
             let argv: Vec<_> = p
@@ -374,8 +464,8 @@ impl Snapshot {
                     .then(|| (key.into(), value.into()))
                 })
                 .collect();
-            for provider in &providers {
-                let prior = previous.processes.iter().find(|old| {
+            for provider in providers {
+                let prior = self.processes.iter().find(|old| {
                     old.pid == id.as_u32()
                         && old.start == p.start_time()
                         && old.provider == *provider
@@ -452,7 +542,11 @@ impl Snapshot {
                     root_observed,
                     workspace,
                     internal: env.get("AIEYES_INTERNAL").is_some_and(|v| !v.is_empty()),
-                    files: files.get(&id.as_u32()).cloned().unwrap_or_default(),
+                    files: self
+                        .open_files_cache
+                        .get(&(id.as_u32(), p.start_time()))
+                        .map(|(_, f)| f.clone())
+                        .unwrap_or_default(),
                     observed: Instant::now(),
                 };
                 if let Some(previous) = prior {
@@ -461,7 +555,7 @@ impl Snapshot {
                 processes.push(process);
             }
         }
-        Self { processes, running }
+        processes
     }
     pub(crate) fn is_running(&self, pid: u32, start: u64) -> bool {
         self.running

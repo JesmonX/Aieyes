@@ -185,6 +185,12 @@ struct AieyesCommands: Commands {
         model.live.objectWillChange.sink { [weak self] _ in self?.scheduleTitleUpdate() }.store(in: &cancellables)
         model.objectWillChange.sink { [weak self] _ in self?.scheduleTitleUpdate() }.store(in: &cancellables)
         model.menuStatus.$snapshot.dropFirst().sink { [weak self] _ in self?.scheduleTitleUpdate() }.store(in: &cancellables)
+        Publishers.MergeMany([
+            model.$settings.map { _ in () }.eraseToAnyPublisher(),
+            model.$settingsDraft.map { _ in () }.eraseToAnyPublisher(),
+            model.$mappingModel.map { _ in () }.eraseToAnyPublisher(),
+            model.$mappingID.map { _ in () }.eraseToAnyPublisher(),
+        ]).sink { [weak self] _ in self?.scheduleDocumentEditedUpdate() }.store(in: &cancellables)
         NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).sink { [weak self] _ in self?.scheduleTitleUpdate() }.store(in: &cancellables)
         for name in [NSWindow.didChangeBackingPropertiesNotification, NSApplication.didChangeScreenParametersNotification] {
             NotificationCenter.default.publisher(for: name).sink { [weak self] _ in
@@ -475,6 +481,21 @@ struct AieyesCommands: Commands {
             item.label = L("刷新"); item.toolTip = L("刷新选项"); item.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: L("刷新选项"))
         }
     }
+    private var documentEditedPending = false
+    private func scheduleDocumentEditedUpdate() {
+        guard detailWindow != nil, !documentEditedPending else { return }
+        documentEditedPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.documentEditedPending = false
+            self.syncDocumentEdited()
+        }
+    }
+    private func syncDocumentEdited() {
+        if let window = detailWindow, window.isDocumentEdited != model.settingsDirty {
+            window.isDocumentEdited = model.settingsDirty
+        }
+    }
     private func updateTitle() {
         guard let button = statusItem?.button, let label = statusLabel else { return }
         let scale = button.window?.backingScaleFactor ?? 2
@@ -492,7 +513,6 @@ struct AieyesCommands: Commands {
         var tooltip = L("Aieyes · 今日全部数据 · ") + model.sessionSummary + (model.sessionPhase.map { " · " + $0.label } ?? "")
         if !model.runningEstimates.isEmpty { tooltip += " · " + model.samplingSummary }
         if button.toolTip != tooltip { button.toolTip = tooltip; button.setAccessibilityLabel(tooltip) }
-        if let window = detailWindow, window.isDocumentEdited != model.settingsDirty { window.isDocumentEdited = model.settingsDirty }
         DockBadge.update(waiting: model.sessions.filter { $0.phase == .needsInput }.count)
         // A width change in Settings also applies to a panel that is already open.
         let panelWidth = PanelWidth.current
@@ -514,7 +534,7 @@ struct AieyesCommands: Commands {
             window.setFrameAutosaveName("AieyesDetails"); detailWindow = window
         }
         if let window = detailWindow { fitToVisibleScreen(window) }
-        if let window = detailWindow { showWindow(window) }; model.setWindowVisible(true, window: "detail")
+        if let window = detailWindow { showWindow(window) }; model.setWindowVisible(true, window: "detail"); syncDocumentEdited()
     }
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.flexibleSpace, .init("refresh")] }
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarAllowedItemIdentifiers(toolbar) }

@@ -449,7 +449,7 @@ struct DigimonEvolveBubbleView: View {
                         lineWidth: 1.1
                     )
             )
-            .shadow(color: Color.white.opacity(pulsing ? 0.34 : 0.10), radius: pulsing ? 9 : 4)
+            .shadow(color: Color.white.opacity(0.24), radius: 6)
 
             if placedOnLeft {
                 BubblePointer(pointingLeft: false)
@@ -461,8 +461,8 @@ struct DigimonEvolveBubbleView: View {
         }
         .padding(8)
         .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 1.15).repeatForever(autoreverses: true)) {
+            guard !reduceMotion && !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
+            withAnimation(.easeInOut(duration: 1.5).repeatForever(autoreverses: true)) {
                 pulsing = true
             }
         }

@@ -12,8 +12,259 @@ final class EngineClient: @unchecked Sendable {
         var quota: (@Sendable (Quota) -> Void)?
         var account: (@Sendable (AccountDeviceStatus) -> Void)?
     }
+    private final class WeakClient {
+        weak var value: EngineClient?
+        init(_ value: EngineClient) { self.value = value }
+    }
+    /// Single shared `aieyes-core --multiplex` process per (executable, dataDir), replacing
+    /// 10-14 independent OS processes with lightweight in-process lane threads.
+    private final class CoreDaemon: @unchecked Sendable {
+        private static let tableLock = NSLock()
+        private static var daemons: [String: CoreDaemon] = [:]
+        private static var desktopWorkerKeys = Set<String>()
+
+        static func markDesktopWorkers(executable: String, dataDir: String?) {
+            let key = executable + "\0" + (dataDir ?? "")
+            tableLock.lock()
+            desktopWorkerKeys.insert(key)
+            if let existing = daemons[key] { existing.enableDesktopWorkers() }
+            tableLock.unlock()
+        }
+
+        static func shared(executable: String, dataDir: String?, desktopWorkers: Bool) -> CoreDaemon {
+            let key = executable + "\0" + (dataDir ?? "")
+            tableLock.lock(); defer { tableLock.unlock() }
+            if desktopWorkers { desktopWorkerKeys.insert(key) }
+            if let existing = daemons[key] {
+                if desktopWorkers { existing.enableDesktopWorkers() }
+                return existing
+            }
+            let created = CoreDaemon(
+                key: key,
+                executable: executable,
+                dataDir: dataDir,
+                desktopWorkers: desktopWorkers || desktopWorkerKeys.contains(key)
+            )
+            daemons[key] = created
+            return created
+        }
+
+        static func runningDaemons() -> [CoreDaemon] {
+            tableLock.lock(); let all = Array(daemons.values); tableLock.unlock()
+            return all.filter { $0.isRunning }
+        }
+
+        private let key: String
+        private let executable: String
+        private let dataDir: String?
+        private let queue = DispatchQueue(label: "app.aieyes.core.daemon", qos: .utility)
+        private let lifecycle = NSLock()
+        private var desktopWorkers: Bool
+        private var process: Process?
+        private var input: FileHandle?
+        private var pending: [Int: Pending] = [:]
+        private var nextID = 0
+        private var laneOwners: [String: WeakClient] = [:]
+        private var activeClients = Set<ObjectIdentifier>()
+
+        init(key: String, executable: String, dataDir: String?, desktopWorkers: Bool) {
+            self.key = key
+            self.executable = executable
+            self.dataDir = dataDir
+            self.desktopWorkers = desktopWorkers
+        }
+
+        private func enableDesktopWorkers() {
+            lifecycle.lock(); desktopWorkers = true; lifecycle.unlock()
+        }
+
+        var isRunning: Bool {
+            lifecycle.lock(); defer { lifecycle.unlock() }
+            return process?.isRunning == true
+        }
+
+        func attach(client: EngineClient, lane: String) {
+            lifecycle.lock()
+            activeClients.insert(ObjectIdentifier(client))
+            laneOwners[lane] = WeakClient(client)
+            lifecycle.unlock()
+        }
+
+        func detach(clientID: ObjectIdentifier, lane: String) {
+            lifecycle.lock()
+            activeClients.remove(clientID)
+            if let owner = laneOwners[lane], owner.value == nil || owner.value.map(ObjectIdentifier.init) == clientID {
+                laneOwners.removeValue(forKey: lane)
+            }
+            let shutdown = activeClients.isEmpty
+            let handle = input
+            let old = process
+            if shutdown {
+                process = nil
+                input = nil
+                let requests = Array(pending.values)
+                pending.removeAll()
+                lifecycle.unlock()
+                Self.tableLock.lock()
+                if Self.daemons[key] === self { Self.daemons.removeValue(forKey: key) }
+                Self.tableLock.unlock()
+                try? handle?.close()
+                if old?.isRunning == true {
+                    queue.asyncAfter(deadline: .now() + 1) { if old?.isRunning == true { old?.terminate() } }
+                }
+                for request in requests { request.complete(.failure(ClientError.message(L("核心连接已关闭")))) }
+            } else {
+                let running = process?.isRunning == true
+                lifecycle.unlock()
+                if running, let closeLine = try? JSONSerialization.data(withJSONObject: [
+                    "jsonrpc": "2.0", "method": "lane.close", "params": ["lane": lane]
+                ]) {
+                    queue.async {
+                        self.lifecycle.lock()
+                        try? self.input?.write(contentsOf: closeLine + Data([10]))
+                        self.lifecycle.unlock()
+                    }
+                }
+            }
+        }
+
+        private func startLocked() throws {
+            if process?.isRunning == true { return }
+            guard FileManager.default.isExecutableFile(atPath: executable) else { throw ClientError.message(L("未找到 Aieyes 核心")) }
+            let p = Process(), stdin = Pipe(), stdout = Pipe()
+            p.executableURL = URL(fileURLWithPath: executable)
+            if desktopWorkers {
+                p.arguments = ["--multiplex", "--sync-prices", "--quota-auto-resume"]
+            } else {
+                p.arguments = ["--multiplex", "--no-background-workers"]
+            }
+            p.standardInput = stdin; p.standardOutput = stdout; p.standardError = FileHandle.nullDevice
+            var environment = ProcessInfo.processInfo.environment
+            if let dataDir { environment["AIEYES_DATA_DIR"] = dataDir }
+            environment["PATH"] = EngineClient.enrichedPath(existing: environment["PATH"])
+            p.environment = environment
+            try p.run(); process = p; input = stdin.fileHandleForWriting
+            let output = stdout.fileHandleForReading
+            DispatchQueue(label: "app.aieyes.engine.read", qos: .utility).async { [weak self] in
+                var buffer = Data()
+                while autoreleasepool(invoking: { () -> Bool in
+                    let data = output.availableData
+                    guard !data.isEmpty else { return false }
+                    var remaining = data[...]
+                    while let end = remaining.firstIndex(of: 10) {
+                        buffer.append(remaining[..<end])
+                        self?.receive(buffer)
+                        buffer = Data()
+                        remaining = remaining[remaining.index(after: end)...]
+                    }
+                    buffer.append(remaining)
+                    return true
+                }) {}
+                self?.disconnected(p)
+            }
+        }
+
+        private func receive(_ line: Data) {
+            guard let response = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { return }
+            if response["method"] as? String == "hosts.changed", let value = response["params"],
+               let data = try? JSONSerialization.data(withJSONObject: value), let state = try? JSONDecoder().decode(HostMonitorState.self, from: data) {
+                let lane = response["lane"] as? String ?? ""
+                lifecycle.lock()
+                let owner = laneOwners[lane]?.value
+                lifecycle.unlock()
+                NotificationCenter.default.post(name: EngineClient.hostsChanged, object: owner, userInfo: ["state": state])
+                return
+            }
+            if response["method"] as? String == "runtime.changed", let value = response["params"] as? [String: Any] {
+                NotificationCenter.default.post(name: EngineClient.runtimeChanged, object: nil, userInfo: value); return
+            }
+            if response["method"] as? String == "operations.progress", let value = response["params"] as? [String: Any], value["kind"] as? String == "runtime.changed" {
+                NotificationCenter.default.post(name: EngineClient.runtimeChanged, object: nil, userInfo: value); return
+            }
+            lifecycle.lock()
+            if response["method"] as? String == "operations.progress", let value = response["params"] as? [String: Any] {
+                let request = (value["requestId"] as? Int).flatMap { pending[$0] }
+                lifecycle.unlock()
+                if value["kind"] as? String == "hosts.sample", let row = value["row"], let data = try? JSONSerialization.data(withJSONObject: row), let sample = try? JSONDecoder().decode(HostResult.self, from: data) { request?.sample?(sample) }
+                else if value["kind"] as? String == "quotas.refresh", let row = value["row"], let data = try? JSONSerialization.data(withJSONObject: row), let sample = try? JSONDecoder().decode(Quota.self, from: data) { request?.quota?(sample) }
+                else if value["kind"] as? String == "accounts.status.refresh", let row = value["row"], let data = try? JSONSerialization.data(withJSONObject: row), let sample = try? JSONDecoder().decode(AccountDeviceStatus.self, from: data) { request?.account?(sample) }
+                else if let stage = value["stage"] as? String { request?.progress?(stage) }
+                return
+            }
+            let request = (response["id"] as? Int).flatMap { pending.removeValue(forKey: $0) }
+            lifecycle.unlock()
+            guard let request else { return }
+            if let error = response["error"] as? [String: Any] { request.complete(.failure(ClientError.message(error["message"] as? String ?? L("查询失败")))); return }
+            do { request.complete(.success(try JSONSerialization.data(withJSONObject: ProviderBoundary.normalize(response["result"] ?? [:]), options: .fragmentsAllowed))) }
+            catch { request.complete(.failure(error)) }
+        }
+
+        private func disconnected(_ old: Process) {
+            lifecycle.lock()
+            guard process === old else { lifecycle.unlock(); return }
+            process = nil; input = nil
+            let requests = Array(pending.values); pending.removeAll(); lifecycle.unlock()
+            for request in requests { request.complete(.failure(ClientError.message(L("核心连接已断开")))) }
+        }
+
+        func send<T: Decodable>(
+            lane: String,
+            idleTimeout: TimeInterval?,
+            method: String,
+            params: [String: Any],
+            onProgress: (@Sendable (String) -> Void)? = nil,
+            onHostSample: (@Sendable (HostResult) -> Void)? = nil,
+            onQuotaSample: (@Sendable (Quota) -> Void)? = nil,
+            onAccountSample: (@Sendable (AccountDeviceStatus) -> Void)? = nil
+        ) async throws -> T {
+            let payload = try JSONSerialization.data(withJSONObject: params)
+            let data: Data = try await withCheckedThrowingContinuation { continuation in
+                queue.async {
+                    self.lifecycle.lock()
+                    var requestID: Int?
+                    do {
+                        guard EngineClient.allowedDuringUpdate(method) else { throw ClientError.message(L("正在准备更新，请稍候")) }
+                        try self.startLocked()
+                        self.nextID += 1; let id = self.nextID; requestID = id
+                        let parameters = try JSONSerialization.jsonObject(with: payload)
+                        var envelope: [String: Any] = ["jsonrpc": "2.0", "id": id, "lane": lane, "method": method, "params": parameters]
+                        if let idleTimeout, idleTimeout > 0 { envelope["laneIdleSeconds"] = Int(idleTimeout.rounded()) }
+                        let request = try JSONSerialization.data(withJSONObject: envelope)
+                        self.pending[id] = Pending(complete: { continuation.resume(with: $0) }, progress: onProgress, sample: onHostSample, quota: onQuotaSample, account: onAccountSample)
+                        try self.input?.write(contentsOf: request + Data([10]))
+                        self.lifecycle.unlock()
+                    } catch {
+                        if let id = requestID { self.pending.removeValue(forKey: id) }
+                        self.lifecycle.unlock()
+                        continuation.resume(throwing: error)
+                    }
+                }
+            }
+            return try JSONDecoder().decode(T.self, from: data)
+        }
+    }
+
     private static let registryLock = NSLock()
     private static let clients = NSHashTable<EngineClient>.weakObjects()
+    private static var laneCounter = 0
+    private static func nextLaneID() -> Int {
+        registryLock.lock(); defer { registryLock.unlock() }
+        laneCounter += 1; return laneCounter
+    }
+    private static func resolveExecutableAndDataDir() -> (executable: String, dataDir: String?)? {
+        let executable = ProcessInfo.processInfo.environment["AIEYES_CORE_PATH"]
+            ?? Bundle.main.url(forResource: "aieyes-core", withExtension: nil)?.path
+            ?? FileManager.default.currentDirectoryPath + "/target/debug/aieyes-core"
+        guard FileManager.default.isExecutableFile(atPath: executable) else { return nil }
+        let dataDir = ProcessInfo.processInfo.environment["AIEYES_DATA_DIR"]
+            ?? (Bundle.main.object(forInfoDictionaryKey: "AieyesDevelopmentDataDirectory") as? String)
+        return (executable, dataDir)
+    }
+    private static func supportsMultiplex(executable: String) -> Bool {
+        if ProcessInfo.processInfo.environment["AIEYES_CORE_MULTIPLEX"] == "0" { return false }
+        let ext = URL(fileURLWithPath: executable).pathExtension.lowercased()
+        return !["py", "sh", "rb", "js", "cjs", "mjs"].contains(ext)
+    }
     private static var preparingUpdate = false
     private static func setPreparing(_ value: Bool) { registryLock.lock(); preparingUpdate = value; registryLock.unlock() }
     private static func allowedDuringUpdate(_ method: String) -> Bool {
@@ -64,13 +315,20 @@ final class EngineClient: @unchecked Sendable {
     private let quotas: EngineClient?
     private let desktopWorkers: Bool
     private let idleTimeout: TimeInterval?
+    private let laneName: String
     private var idleWorkItem: DispatchWorkItem?
-    init(configurationOnly: Bool = false, desktopWorkers: Bool = false, idleTimeout: TimeInterval? = nil) {
+    private var attachedDaemon: CoreDaemon?
+    init(configurationOnly: Bool = false, desktopWorkers: Bool = false, idleTimeout: TimeInterval? = nil, lane: String? = nil) {
         self.desktopWorkers = desktopWorkers
         self.idleTimeout = desktopWorkers ? nil : idleTimeout
-        configuration = configurationOnly ? nil : EngineClient(configurationOnly: true, idleTimeout: 60)
-        queries = configurationOnly ? nil : EngineClient(configurationOnly: true, idleTimeout: 180)
-        quotas = configurationOnly ? nil : EngineClient(configurationOnly: true, idleTimeout: 90)
+        let resolvedLane = lane ?? (desktopWorkers ? "main" : "lane-\(Self.nextLaneID())")
+        self.laneName = resolvedLane
+        configuration = configurationOnly ? nil : EngineClient(configurationOnly: true, idleTimeout: 60, lane: resolvedLane + ".configuration")
+        queries = configurationOnly ? nil : EngineClient(configurationOnly: true, idleTimeout: 180, lane: resolvedLane + ".dashboard")
+        quotas = configurationOnly ? nil : EngineClient(configurationOnly: true, idleTimeout: 90, lane: resolvedLane + ".quotas")
+        if desktopWorkers, let target = Self.resolveExecutableAndDataDir(), Self.supportsMultiplex(executable: target.executable) {
+            CoreDaemon.markDesktopWorkers(executable: target.executable, dataDir: target.dataDir)
+        }
         Self.registryLock.lock(); Self.clients.add(self); Self.registryLock.unlock()
     }
     private func startLocked() throws {
@@ -186,6 +444,27 @@ final class EngineClient: @unchecked Sendable {
         guard JSONSerialization.isValidJSONObject(params) else {
             throw EncodingError.invalidValue(method, .init(codingPath: [], debugDescription: "RPC parameters must contain only JSON-compatible values"))
         }
+        if let target = Self.resolveExecutableAndDataDir(), Self.supportsMultiplex(executable: target.executable) {
+            let daemon: CoreDaemon = try lifecycle.withLock {
+                guard !stopped else { throw ClientError.message(L("核心连接已关闭")) }
+                let value = attachedDaemon ?? CoreDaemon.shared(executable: target.executable, dataDir: target.dataDir, desktopWorkers: desktopWorkers)
+                if attachedDaemon !== value {
+                    attachedDaemon = value
+                    value.attach(client: self, lane: laneName)
+                }
+                return value
+            }
+            return try await daemon.send(
+                lane: laneName,
+                idleTimeout: idleTimeout,
+                method: method,
+                params: params,
+                onProgress: onProgress,
+                onHostSample: onHostSample,
+                onQuotaSample: onQuotaSample,
+                onAccountSample: onAccountSample
+            )
+        }
         let payload = try JSONSerialization.data(withJSONObject: params)
         let data: Data = try await withCheckedThrowingContinuation { continuation in
             queue.async {
@@ -217,8 +496,12 @@ final class EngineClient: @unchecked Sendable {
     static func coordinateUpdate(_ method: String) async -> [String] {
         if method == "operations.prepareUpdate" { setPreparing(true) }
         if method == "operations.resume" { setPreparing(false) }
-        let active: [EngineClient] = snapshot()
         var blockers: [String] = []
+        for daemon in CoreDaemon.runningDaemons() {
+            do { let state: UpdateOperations = try await daemon.send(lane: "main", idleTimeout: nil, method: method, params: [:]); blockers += state.protected }
+            catch { if daemon.isRunning { blockers.append(L("核心更新协调失败：") + L(error.localizedDescription)) } }
+        }
+        let active: [EngineClient] = snapshot()
         for client in active {
             do { let state: UpdateOperations = try await client.send(method, params: [:]); blockers += state.protected }
             catch { if snapshot().contains(where: { $0 === client }) { blockers.append(L("核心更新协调失败：") + L(error.localizedDescription)) } }
@@ -231,7 +514,8 @@ final class EngineClient: @unchecked Sendable {
     }
     func stop() {
         configuration?.stop(); queries?.stop(); quotas?.stop()
-        lifecycle.lock(); stopped = true; idleWorkItem?.cancel(); idleWorkItem = nil; try? input?.close(); let old = process; lifecycle.unlock()
+        lifecycle.lock(); stopped = true; idleWorkItem?.cancel(); idleWorkItem = nil; try? input?.close(); let old = process; let daemon = attachedDaemon; attachedDaemon = nil; lifecycle.unlock()
+        daemon?.detach(clientID: ObjectIdentifier(self), lane: laneName)
         if old?.isRunning == true { old?.terminate() }
     }
     deinit { stop() }
@@ -257,7 +541,7 @@ struct RemovalRequest: Identifiable { var kind: String, itemID: String, title: S
     private var revision = 0
 
     init(fetch: (() async throws -> [ModelPrice])? = nil) {
-        let reader = EngineClient(configurationOnly: true, idleTimeout: 60)
+        let reader = EngineClient(configurationOnly: true, idleTimeout: 60, lane: "prices")
         self.reader = reader
         self.fetch = fetch ?? { try await reader.call("prices.list") }
     }
@@ -376,7 +660,7 @@ struct AccountFlowResult {
     let outbound = OutboundEventService()
     let channels = ChatChannelService()
     let interaction = SessionInteractionStore()
-    private let automaticEngine = EngineClient(configurationOnly: true)
+    private let automaticEngine = EngineClient(configurationOnly: true, idleTimeout: 60, lane: "automatic")
     private var automaticTask: Task<Void, Never>?
     @Published var automaticSaving = false
     @Published var automaticError: String?
@@ -392,19 +676,25 @@ struct AccountFlowResult {
         } catch { automaticError = error.localizedDescription }
     }
     private func startAutomatic() {
+        automaticTask?.cancel(); automaticTask = nil
+        guard !stopped, settingsLoaded, settings.sources.contains(where: { $0.autoValuation?.enabled == true }) else { return }
         automaticTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, !self.stopped else { return }
+                if !self.settings.sources.contains(where: { $0.autoValuation?.enabled == true }) { return }
                 if self.settingsLoaded && !self.installingUpdate {
                     struct Changed: Decodable { var changed: Bool; var enabled: Bool? }
-                    if let value: Changed = try? await self.automaticEngine.call("autoEstimates.tick") { if value.changed { await self.reload() }; if value.enabled == false { do { try await Task.sleep(for: .seconds(55)) } catch { return } } }
+                    if let value: Changed = try? await self.automaticEngine.call("autoEstimates.tick") {
+                        if value.changed { await self.reload() }
+                        if value.enabled == false { return }
+                    }
                 }
                 do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch { return }
             }
         }
     }
-    let engine = EngineClient(desktopWorkers: true)
-    let accountEngine = EngineClient()
+    let engine = EngineClient(desktopWorkers: true, lane: "main")
+    let accountEngine = EngineClient(idleTimeout: 90, lane: "accounts")
     let accountStatusStore = AccountStatusStore()
     var accountStatuses: [AccountDeviceStatus] {
         get { accountStatusStore.rows }
@@ -421,8 +711,8 @@ struct AccountFlowResult {
     var deploymentSyncTask: Task<Void, Never>?
     var deploymentSyncRequested = false
     var settingsRefreshTask: Task<Void, Never>?
-    let metricsEngine = EngineClient(configurationOnly: true)
-    let networkEngine = EngineClient(configurationOnly: true, idleTimeout: 120)
+    let metricsEngine = EngineClient(configurationOnly: true, lane: "metrics")
+    let networkEngine = EngineClient(configurationOnly: true, idleTimeout: 120, lane: "network")
     let priceCatalog = PriceCatalog()
     @Published var networkTest: NetworkTest?
     @Published var networkBusy = false { didSet { scheduleRefreshes() } }
@@ -511,7 +801,7 @@ struct AccountFlowResult {
         } catch { if revision == networkRevision { message = error.localizedDescription } }
     }
 
-    private let summaryEngine = EngineClient(configurationOnly: true)
+    private let summaryEngine = EngineClient(configurationOnly: true, lane: "summary")
     private var runtimeObserver: NSObjectProtocol?
     private var runtimeTask: Task<Void, Never>?
     private var runtimeRefresh: Task<Void, Never>?
@@ -622,7 +912,7 @@ struct AccountFlowResult {
             if let pet = selection.pet { if importedPet != pet { importedPet = pet }; selectionLoaded = true }
         } catch { /* Keep the last decoded resource and retry on the lightweight observer. */ }
     }
-    private let sessionEngine = EngineClient(configurationOnly: true)
+    private let sessionEngine = EngineClient(configurationOnly: true, lane: "sessions")
     private var sessionTask: Task<Void, Never>?
     let live = LiveSessionState()
     lazy var menuStatus = MenuStatusStore(model: self)
@@ -654,7 +944,7 @@ struct AccountFlowResult {
     @Published var digimonDevAnimIndex: Int? = nil
     private var digimonDevTimer: Timer?
     private var lastNaturalDigimonStage: Int?
-    private let petEngine = EngineClient(configurationOnly: true, idleTimeout: 60)
+    private let petEngine = EngineClient(configurationOnly: true, idleTimeout: 60, lane: "pets")
     private var petSelectionRevision = 0
     private var petLibraryRevision = 0
     private var petLibraryTask: Task<Void, Never>?
@@ -908,14 +1198,22 @@ struct AccountFlowResult {
         } catch { petImportError = error.localizedDescription }
     }
     private var sessionBusy = false
+    private var lastActiveSessionAt = Date.distantPast
     // Live state has its own clock and IPC stream, independent of history, quotas and configuration work.
     private func startSessionMonitoring() {
         guard schedulingEnabled, !stopped, sessionTask == nil else { return }
         sessionTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, !self.stopped else { return }
-                let next = ContinuousClock.now.advanced(by: .seconds(1))
+                let started = ContinuousClock.now
                 if self.settingsLoaded && !self.installingUpdate { await self.refreshSessions() }
+                if !self.activeSessions.isEmpty { self.lastActiveSessionAt = Date() }
+                let activePoll = !self.activeSessions.isEmpty
+                    || self.panelVisible
+                    || self.isWindowVisible("detail")
+                    || Date().timeIntervalSince(self.lastActiveSessionAt) < 10
+                let interval: Duration = activePoll ? .seconds(1) : .seconds(3)
+                let next = started.advanced(by: interval)
                 do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
             }
         }
@@ -1109,7 +1407,14 @@ struct AccountFlowResult {
     var panelVisible: Bool { !visibleWindows.isEmpty }
     func setWindowVisible(_ visible: Bool, window: String) {
         guard visibleWindows.contains(window) != visible else { return }
-        if visible { visibleWindows.insert(window); requestDashboardReload() } else { visibleWindows.remove(window) }; scheduleRefreshes()
+        if visible {
+            visibleWindows.insert(window)
+            requestDashboardReload()
+            if schedulingEnabled && settingsLoaded && !stopped && !installingUpdate {
+                Task { await refreshSessions() }
+            }
+        } else { visibleWindows.remove(window) }
+        scheduleRefreshes()
     }
     private var visibleServerWindows = Set<String>()
     var serverTabVisible: Bool { !visibleServerWindows.intersection(visibleWindows).isEmpty }
@@ -1178,7 +1483,6 @@ struct AccountFlowResult {
         analysisFilters = saved
         filterPersistenceEnabled = true
         schedulingEnabled = true
-        startAutomatic()
         Task { await bootstrap(); scheduleRefreshes() }
     }
     func acceptCoreInfo(_ info: CoreInfo) throws {
@@ -1198,6 +1502,7 @@ struct AccountFlowResult {
                 }
             }
             settings = try await engine.call("settings.get"); PanelAccountPreference.migrateAntigravity(settings.accountAliases ?? [:]); settingsDraft = settings; settingsLoaded = true
+            startAutomatic()
             resetNotifications.start()
             outbound.start(self)
             channels.start(self)
@@ -1565,6 +1870,8 @@ struct AccountFlowResult {
     private var hostMonitorObserver: NSObjectProtocol?
     private var hostMonitorTask: Task<Void, Never>?
     private var hostMonitorConfiguration = ""
+    private var cachedMonitoredHosts: [Host]?
+    private var cachedMonitoredHostsKey = ""
     private var hostMonitorRetryAt = Date.distantPast
     private var hostMonitorVersion: (String, UInt64)?
     @Published private var hostMonitorBusy = Set<String>()
@@ -1589,8 +1896,16 @@ struct AccountFlowResult {
         guard hostMonitoringSupported, settingsLoaded, !stopped, hostMonitorTask == nil, Date() >= hostMonitorRetryAt else { return }
         let interval = serverTabVisible ? settings.foregroundInterval : settings.serverRefreshSeconds
         let paused = installingUpdate
-        let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
-        let key = (try? String(data: encoder.encode(settings.monitoredHosts), encoding: .utf8)) ?? ""
+        let monitored = settings.monitoredHosts
+        let key: String
+        if cachedMonitoredHosts == monitored {
+            key = cachedMonitoredHostsKey
+        } else {
+            let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
+            key = (try? String(data: encoder.encode(monitored), encoding: .utf8)) ?? ""
+            cachedMonitoredHosts = monitored
+            cachedMonitoredHostsKey = key
+        }
         let configuration = key + ":\(interval):\(paused)"
         guard configuration != hostMonitorConfiguration else { return }
         hostMonitorTask = Task { @MainActor in

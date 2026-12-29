@@ -243,15 +243,20 @@ pub(super) fn connection(
     let mut heartbeat = Instant::now();
     let mut checked = Instant::now();
     let policy = serde_json::to_string(proxy)?;
+    let mut settings_rev = crate::runtime::revision(&store.db, "settings").ok();
     config::connection(&store.db, &c.epoch, "connected", None)?;
     while !stopped.load(Ordering::Acquire) {
-        if checked.elapsed() >= Duration::from_secs(1) {
+        if checked.elapsed() >= Duration::from_secs(5) {
             let current = configuration(&store.db)?;
-            if !current.enabled
-                || current.epoch != c.epoch
-                || serde_json::to_string(&store.settings()?.proxy)? != policy
-            {
+            if !current.enabled || current.epoch != c.epoch {
                 break;
+            }
+            let next_rev = crate::runtime::revision(&store.db, "settings").ok();
+            if next_rev != settings_rev {
+                settings_rev = next_rev;
+                if serde_json::to_string(&store.settings()?.proxy)? != policy {
+                    break;
+                }
             }
             checked = Instant::now();
         }

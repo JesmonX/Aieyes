@@ -24,7 +24,7 @@ struct AccountSwitchRequest: Equatable {
     private var generation = 0
     func load(_ model: AppModel, accountKey: String? = nil, provider: String? = nil, includeUnavailable: Bool = false, onSourceReconciled: ((String) -> Void)? = nil) async {
         generation += 1
-        let revision = generation, reader = EngineClient(configurationOnly: true)
+        let revision = generation, reader = EngineClient(configurationOnly: true, idleTimeout: 60)
         var params: [String: Any] = accountKey.map { ["accountKey": $0] } ?? [:]
         if includeUnavailable { params["includeUnavailable"] = true }
         errors = []
@@ -46,7 +46,7 @@ struct AccountSwitchRequest: Equatable {
             await withTaskGroup(of: (String, String?).self) { group in
                 for (source, prov) in sourceProviders {
                     group.addTask {
-                        let client = EngineClient(configurationOnly: true)
+                        let client = EngineClient(configurationOnly: true, idleTimeout: 60)
                         do {
                             let method = prov == "antigravity" ? "agyAuth.reconcile" : "codexAuth.reconcile"
                             let prefix = prov + ":"
@@ -260,7 +260,7 @@ struct AccountTargetsView: View {
     @State private var revision = 0
     @State private var selectionGen = 0
     @State private var visible = false
-    private let engine = EngineClient()
+    private let engine = EngineClient(idleTimeout: 60)
 
     @AppStorage("aieyes.language") private var interfaceLanguage = "zh-CN"
 

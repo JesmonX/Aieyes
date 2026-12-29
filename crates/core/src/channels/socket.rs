@@ -126,7 +126,7 @@ pub(super) fn connect(url: &str, proxy: &ProxyConfig) -> Result<Socket> {
     stream = tls(stream, host)?;
     let (ws, _) = tungstenite::client::client_with_config(url.as_str(), stream, Some(config()))
         .map_err(|_| anyhow::anyhow!("飞书长连接握手失败"))?;
-    timer.set_read_timeout(Some(Duration::from_millis(250)))?;
+    timer.set_read_timeout(Some(Duration::from_secs(1)))?;
     timer.set_write_timeout(Some(Duration::from_secs(3)))?;
     Ok(ws)
 }
