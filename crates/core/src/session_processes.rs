@@ -248,6 +248,52 @@ impl Process {
         }
     }
 }
+#[cfg(target_os = "macos")]
+fn list_live_pids() -> Option<Vec<u32>> {
+    // SAFETY: proc_listallpids writes at most `bytes` bytes of pid_t (i32) into `buf`
+    // and returns the number of PIDs written (or <= 0 on error).
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    if count <= 0 {
+        return None;
+    }
+    let capacity = (count as usize).saturating_add(64);
+    let mut buf = vec![0i32; capacity];
+    let bytes = i32::try_from(buf.len().saturating_mul(std::mem::size_of::<i32>())).ok()?;
+    let filled = unsafe { libc::proc_listallpids(buf.as_mut_ptr() as *mut libc::c_void, bytes) };
+    if filled <= 0 {
+        return None;
+    }
+    let len = (filled as usize).min(buf.len());
+    Some(
+        buf[..len]
+            .iter()
+            .filter_map(|&pid| (pid > 0).then_some(pid as u32))
+            .collect(),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn list_live_pids() -> Option<Vec<u32>> {
+    let entries = std::fs::read_dir("/proc").ok()?;
+    let mut pids = Vec::with_capacity(256);
+    for entry in entries.flatten() {
+        if let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+            && pid > 0
+        {
+            pids.push(pid);
+        }
+    }
+    Some(pids)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn list_live_pids() -> Option<Vec<u32>> {
+    None
+}
+
 impl Snapshot {
     #[cfg(test)]
     pub(crate) fn refresh(&mut self, sources: &[Source]) {
@@ -259,7 +305,7 @@ impl Snapshot {
         tracked_pids: &[u32],
         force_full: bool,
     ) {
-        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate};
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
         let providers: HashSet<&str> = sources.iter().map(|s| s.provider.as_str()).collect();
         if providers.is_empty() {
             self.processes.clear();
@@ -282,38 +328,80 @@ impl Snapshot {
                 .last_full_scan
                 .is_some_and(|at| at.elapsed() < full_interval)
         {
-            let mut pids: Vec<Pid> = self
-                .processes
-                .iter()
-                .map(|p| Pid::from_u32(p.pid))
-                .chain(tracked_pids.iter().copied().map(Pid::from_u32))
-                .collect();
-            pids.sort_unstable();
-            pids.dedup();
-            if !pids.is_empty() {
-                self.system.refresh_processes_specifics(
-                    ProcessesToUpdate::Some(&pids),
-                    true,
-                    ProcessRefreshKind::nothing(),
-                );
-                let now = Instant::now();
-                for pid in &pids {
-                    let raw = pid.as_u32();
-                    if let Some(process) = self.system.process(*pid) {
-                        self.running.insert(raw, process.start_time());
-                    } else {
-                        self.running.remove(&raw);
+            // Fast path: detect any newly spawned PID via a single cheap OS PID listing
+            // so short-lived agents (including those that flush transcripts only at exit)
+            // are never missed between periodic full scans.
+            let mut new_agent_spawned = false;
+            if let Some(live_pids) = list_live_pids() {
+                let live_set: HashSet<u32> = live_pids.iter().copied().collect();
+                self.running.retain(|pid, _| live_set.contains(pid));
+                let new_pids: Vec<Pid> = live_pids
+                    .into_iter()
+                    .filter(|pid| !self.running.contains_key(pid))
+                    .map(Pid::from_u32)
+                    .collect();
+                if !new_pids.is_empty() {
+                    self.system.refresh_processes_specifics(
+                        ProcessesToUpdate::Some(&new_pids),
+                        true,
+                        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+                    );
+                    for pid in &new_pids {
+                        let Some(process) = self.system.process(*pid) else {
+                            continue;
+                        };
+                        self.running.insert(pid.as_u32(), process.start_time());
+                        let argv: Vec<_> = process
+                            .cmd()
+                            .iter()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .collect();
+                        if !argv
+                            .iter()
+                            .any(|s| s.contains(crate::session_hooks::MARKER))
+                            && providers
+                                .iter()
+                                .any(|p| session_events::is_program(p, &argv))
+                        {
+                            new_agent_spawned = true;
+                        }
                     }
                 }
-                for p in &mut self.processes {
-                    if self.running.get(&p.pid).is_some_and(|s| *s == p.start) {
-                        p.observed = now;
-                    }
-                }
-                self.processes
-                    .retain(|p| p.observed.elapsed() <= Duration::from_secs(15));
             }
-            return;
+            if !new_agent_spawned {
+                let mut pids: Vec<Pid> = self
+                    .processes
+                    .iter()
+                    .map(|p| Pid::from_u32(p.pid))
+                    .chain(tracked_pids.iter().copied().map(Pid::from_u32))
+                    .collect();
+                pids.sort_unstable();
+                pids.dedup();
+                if !pids.is_empty() {
+                    self.system.refresh_processes_specifics(
+                        ProcessesToUpdate::Some(&pids),
+                        true,
+                        ProcessRefreshKind::nothing(),
+                    );
+                    let now = Instant::now();
+                    for pid in &pids {
+                        let raw = pid.as_u32();
+                        if let Some(process) = self.system.process(*pid) {
+                            self.running.insert(raw, process.start_time());
+                        } else {
+                            self.running.remove(&raw);
+                        }
+                    }
+                    for p in &mut self.processes {
+                        if self.running.get(&p.pid).is_some_and(|s| *s == p.start) {
+                            p.observed = now;
+                        }
+                    }
+                    self.processes
+                        .retain(|p| p.observed.elapsed() <= Duration::from_secs(15));
+                }
+                return;
+            }
         }
 
         let mut current_processes = self.read_full(&providers, force_full);
