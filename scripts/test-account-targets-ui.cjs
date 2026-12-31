@@ -79,6 +79,27 @@ function fixture(){
     assert.equal(await workTile.getAttribute('aria-pressed'),'true','clicked account card is preselected');
     await page.locator('#account-targets [data-switch-action="commit"]:not([disabled])').waitFor();
     assert.equal(await page.locator('#account-targets [data-switch-action="commit"]').isEnabled(),true,'offline machine does not block a ready machine');
+    // Exercise both scroll panes with more entries than fit at natural height.
+    for(const width of [1100,450]){
+      await page.setViewportSize({width,height:720});
+      const panes=await page.locator('#account-targets .switch-tile-list').evaluateAll(lists=>lists.map(list=>{
+        const copies=Array.from(list.children,tile=>tile.cloneNode(true));
+        list.append(...copies);
+        const fits=[...list.children].every(tile=>{
+          const box=tile.getBoundingClientRect();
+          return [...tile.children].every(child=>{
+            const rect=child.getBoundingClientRect();
+            return rect.top>=box.top && rect.bottom<=box.bottom;
+          });
+        });
+        list.scrollTop=list.scrollHeight;
+        const reachable=list.scrollTop>0 && list.lastElementChild.getBoundingClientRect().bottom<=list.getBoundingClientRect().bottom+1;
+        list.scrollTop=0;
+        copies.forEach(tile=>tile.remove());
+        return {fits,reachable};
+      }));
+      assert.deepEqual(panes,[{fits:true,reachable:true},{fits:true,reachable:true}],'machine and account cards contain their content and scroll to the last entry');
+    }
     await page.evaluate(()=>targetsTest.releaseOffline());
     await page.locator('#target-refresh:not([disabled])').waitFor();
     await page.evaluate(()=>targetsTest.reconcileIssue=true);

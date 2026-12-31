@@ -1917,6 +1917,7 @@ globalThis.AieyesMessages = {
   "未知状态": "Unknown status",
   "无到期时间": "No expiration",
   "{0} 次可用": "{0} available",
+  "空额度卡片": "Empty quota cards",
   "暂无额度数据": "No quota data",
   "部分资源采集失败": "Some resource collection failed",
   "CPU 明细": "CPU details",

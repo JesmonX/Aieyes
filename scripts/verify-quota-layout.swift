@@ -182,6 +182,19 @@ private struct MasonryFixture: View {
             qoder.meters = [QuotaMeter(id: "userQuota", label: "Plan", used: 0, total: 0, remaining: 0, unit: "credits")]
             precondition(QuotaRingModel.items(qoder)[0].kind == .empty && qoder.visibleMeters.isEmpty)
             precondition(PetOrbitStore.project(sessions: [session], quotas: [qoder]).first?.quota == nil)
+            let emptyTypes = QuotaRingModel.items(qoder)[0].quotaTypes
+            precondition(emptyTypes.map(\.id) == ["empty"])
+            display.hiddenQuotaTypes = emptyTypes
+            precondition(display.visibleQuota(qoder) == nil)
+            var changed = qoder
+            changed.error = "offline"
+            precondition(display.visibleQuota(changed) != nil)
+            changed = qoder
+            changed.meters?[0].total = 100
+            precondition(display.visibleQuota(changed)?.visibleMeters.count == 1)
+            display.hiddenQuotaTypes = changed.quotaTypes
+            precondition(display.visibleQuota(changed) == nil)
+            precondition(display.visibleQuota(qoder) != nil)
         }
         var kiro = withoutAddon
         kiro.provider = "kiro"

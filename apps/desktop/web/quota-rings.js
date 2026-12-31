@@ -47,6 +47,9 @@
     if (q.balances?.length) types.push({ id: 'balance', label: "可用余额" });
     if (q.extraUsage) types.push({ id: 'extraUsage', label: "额外用量余额" });
     if (q.credits?.hasCredits || q.credits?.unlimited || q.credits?.balance != null) types.push({ id: 'credits', label: 'Credits' });
+    if (!types.length && isQoderCredits(q) && !q.error?.trim() && !q.notice?.trim() && q.metadataError == null) {
+      types.push({ id: 'empty', label: "空额度卡片" });
+    }
     return [...new Map(types.map(type => [type.id, type])).values()];
   }
   function visibleQuota(q, hidden) {
@@ -68,7 +71,10 @@
     };
   }
   function isFullyHidden(raw, shown) {
-    return raw !== shown && quotaTypes(raw).length > 0 && quotaTypes(shown).length === 0;
+    if (raw === shown) return false;
+    // Hiding the last meter must not create a new empty card.
+    const types = quotaTypes(raw);
+    return types.length > 0 && types.every(type => shown.hiddenQuotaTypes.has(type.id));
   }
   // Every group gets its own tile; ungrouped quotas are one set.
   function windowSets(q) {

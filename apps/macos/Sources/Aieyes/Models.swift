@@ -444,6 +444,10 @@ struct Quota: Codable, Equatable, Identifiable {
         if balances?.isEmpty == false { types.append(quotaType("balance", "可用余额")) }
         if extraUsage != nil { types.append(quotaType("extraUsage", "额外用量余额")) }
         if let credits, credits.hasCredits || credits.unlimited || credits.balance != nil { types.append(quotaType("credits", "Credits")) }
+        if types.isEmpty, ["qoder", "qoder-cn"].contains(provider),
+           queryFailure == nil, visibleNotice == nil, metadataError == nil {
+            types.append(quotaType("empty", "空额度卡片"))
+        }
         var seen = Set<String>()
         return types.filter { seen.insert($0.id).inserted }
     }
@@ -882,6 +886,9 @@ struct Settings: Codable, Equatable {
         let provider = CoreContract.agentProvider(quota.provider)
         let hidden = Set((hiddenQuotaTypes ?? []).filter { $0.provider == provider }.map(\.id))
         guard !hidden.isEmpty else { return quota }
+        // Decide from the original reading so hiding the last meter cannot create an empty card.
+        let types = quota.quotaTypes
+        if !types.isEmpty && types.allSatisfy({ hidden.contains($0.id) }) { return nil }
         var shown = quota
         shown.presentationHiddenTypes = hidden
         shown.presentationGroupsWindows = quota.groupsWindows
@@ -890,7 +897,7 @@ struct Settings: Codable, Equatable {
         if hidden.contains("balance") { shown.balances = []; shown.isAvailable = nil }
         if hidden.contains("extraUsage") { shown.extraUsage = nil }
         if hidden.contains("credits") { shown.credits = nil }
-        return shown.quotaTypes.isEmpty && !quota.quotaTypes.isEmpty ? nil : shown
+        return shown
     }
     /// An account's quota card is hidden only after its provider reported a free plan.
     func hidesFreeQuota(_ account: AgentAccount, quotas: [Quota]) -> Bool {

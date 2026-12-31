@@ -215,6 +215,17 @@ const {fixture}=require('./workspace-ui-fixture.cjs');
    assert.notDeepEqual(after,before,'Later groups are re-placed when only a heading grows');
    await page.evaluate(()=>{document.querySelector('.quota-group-shell .quota-group-heading').style.paddingBottom='';});await settle();
    assert.deepEqual(await placement(),before,'Placement returns once the heading shrinks back');
+   await page.locator('[data-quota-style=tile]').click();
+   const emptyTile=page.locator('.quota-tile[data-provider=qoder]');
+   await emptyTile.click({button:'right'});
+   await page.locator('#account-context').getByText('不再显示',{exact:true}).click();
+   await emptyTile.waitFor({state:'detached'});
+   await page.evaluate(()=>{
+    const q=state.dashboard.quotas.find(q=>q.provider==='qoder');
+    q.meters[0].total=100;
+    renderOverview();
+   });
+   await emptyTile.waitFor({state:'visible'});
    assert.deepEqual(errors,[]);await page.close();
   }
   console.log('Quota card layout: collapsed heights, panel width, partial-group alignment, heading hit areas, resize and masonry expansion passed.');
